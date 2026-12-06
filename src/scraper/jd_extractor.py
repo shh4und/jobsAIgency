@@ -1,0 +1,812 @@
+"""Extração de descrições de vagas (``raw_jd``, ``title``, ``company``) com Playwright.
+
+Usa o perfil persistente autenticado do Chromium (``CHROMIUM_USER_DATA_DIR``) com
+flags anti-automação e delays aleatórios entre páginas (3s–8s por padrão).
+
+Regras de transição de status:
+- Desafio transitório Cloudflare (``"um momento"``, ``"just a moment"``,
+  ``"attention required"``) -> espera ativa de até 12s (polling a cada 1.5s).
+- Bloqueio persistente de login / authwall / CAPTCHA -> ``AuthBlockError``
+  (log ``CRITICAL`` e aborta o lote SEM alterar o status ``NEW`` da vaga).
+- Vaga encerrada / indisponível -> ``EXPIRED``.
+- Título casando com ``TITLE_EXCLUDE_PATTERNS`` (sênior, estágio, suporte...) ->
+  salva dados extraídos e marca diretamente ``TRIAGED_OUT`` (pula LLM).
+- Caso contrário -> salva ``raw_jd``, ``title`` e ``company`` e marca ``JD_FETCHED``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import random
+import re
+import time
+from dataclasses import asdict, dataclass
+from typing import Any
+from urllib.parse import urlsplit
+
+from bs4 import BeautifulSoup
+from playwright.async_api import (
+    BrowserContext,
+    Page,
+    async_playwright,
+)
+from playwright.async_api import (
+    Error as PlaywrightError,
+)
+from playwright.async_api import (
+    TimeoutError as PlaywrightTimeoutError,
+)
+
+from src.config import (
+    JobPosting,
+    JobStatus,
+    Settings,
+    SourcePlatform,
+    match_excluded_title,
+)
+from src.db import JobRepository
+
+logger = logging.getLogger(__name__)
+
+_MIN_JD_CHARS = 80
+DEFAULT_CHALLENGE_TIMEOUT_SECONDS = 12.0
+DEFAULT_CHALLENGE_POLL_INTERVAL_SECONDS = 1.5
+
+# Títulos transitórios do Cloudflare Turnstile / JS Challenge que podem resolver sozinhos.
+_CLOUDFLARE_TRANSIENT_TITLES: tuple[str, ...] = (
+    "um momento",
+    "just a moment",
+    "attention required",
+)
+
+# Caminhos de URL final que indicam redirecionamento definitivo para login/checkpoint.
+_HARD_AUTH_REDIRECT_PATH_RE = re.compile(
+    r"(?:"
+    r"^/(?:uas/)?login(?:/|$)"
+    r"|^/authwall(?:/|$)"
+    r"|^/checkpoint(?:/|$)"
+    r"|^/challenge(?:/|$)"
+    r"|^/securitycheck(?:/|$)"
+    r"|/captcha(?:/|$)"
+    r"|^/signin(?:/|$)"
+    r")",
+    re.IGNORECASE,
+)
+
+_AUTH_BLOCK_PATH_RE = re.compile(
+    r"(?:"
+    r"^/(?:uas/)?login(?:/|$)"
+    r"|^/authwall(?:/|$)"
+    r"|^/checkpoint(?:/|$)"
+    r"|^/challenge(?:/|$)"
+    r"|^/securitycheck(?:/|$)"
+    r"|^/cdn-cgi/challenge"
+    r"|/captcha(?:/|$)"
+    r"|^/signin(?:/|$)"
+    r")",
+    re.IGNORECASE,
+)
+
+_AUTH_BLOCK_TITLES: tuple[str, ...] = (
+    *_CLOUDFLARE_TRANSIENT_TITLES,
+    "verify you are human",
+    "confirme que você é humano",
+    "security verification",
+    "verificação de segurança",
+    "help us protect glassdoor",
+    "ajude-nos a proteger o glassdoor",
+    "additional verification required",
+    "acesso negado",
+)
+
+_AUTH_BLOCK_TEXT_MARKERS: tuple[str, ...] = (
+    "verify you are human",
+    "confirme que você é humano",
+    "complete the security check",
+    "help us protect glassdoor",
+    "ajude-nos a proteger o glassdoor",
+    "unusual activity from your network",
+    "let's do a quick security check",
+    "faça uma verificação rápida de segurança",
+)
+
+_EXPIRED_PHRASES: tuple[str, ...] = (
+    "no longer accepting applications",
+    "vaga encerrada",
+    "esta vaga foi encerrada",
+    "oportunidade encerrada",
+    "esta vaga não está mais disponível",
+    "esta vaga nao esta mais disponivel",
+    "esta vaga não aceita mais candidaturas",
+    "não aceita mais candidaturas",
+    "candidaturas encerradas",
+    "inscrições encerradas",
+    "processo seletivo encerrado",
+    "this job has expired",
+    "this job is no longer available",
+    "this position has been filled",
+    "job is no longer available",
+)
+
+# Seletores de "Ver mais" para expandir descrições colapsadas antes da leitura.
+_EXPAND_SELECTORS: tuple[str, ...] = (
+    "button.jobs-description__footer-button",
+    "button.show-more-less-html__button--more",
+    "[data-test='show-more-cta']",
+    "button[aria-label*='Ver mais' i]",
+    "button[aria-label*='Show more' i]",
+    "button[aria-label*='mais detalhes' i]",
+)
+
+# Containers prioritários onde fica o texto principal da vaga por plataforma/ATS.
+_JD_CONTAINER_SELECTORS: tuple[str, ...] = (
+    "#job-details",
+    ".jobs-description__content",
+    ".jobs-box__html-content",
+    ".show-more-less-html__markup",
+    ".description__text",
+    "[data-test='jobDescriptionContent']",
+    "[class*='JobDetails_jobDescription']",
+    "#JobDescriptionContainer",
+    "#jobDescriptionText",
+    "[data-testid='job-description']",
+    "article",
+    "main",
+    "[role='main']",
+)
+
+_NOISE_SELECTORS = (
+    "script, style, noscript, svg, canvas, iframe, nav, footer, header, aside, "
+    "[role='navigation'], [role='contentinfo'], [role='banner'], [aria-hidden='true'], "
+    "[id*='cookie' i], [class*='cookie-banner' i], [class*='onetrust' i]"
+)
+
+_WHITESPACE_LINES_RE = re.compile(r"\n{3,}")
+_INLINE_SPACE_RE = re.compile(r"[ \t\f\v]+")
+_GLASSDOOR_RATING_SUFFIX_RE = re.compile(r"\s+\d[,.]\d(?:\s*★)?$")
+
+
+class AuthBlockError(RuntimeError):
+    """Sessão expirada, redirecionamento para login ou desafio anti-bot/CAPTCHA."""
+
+    def __init__(self, reason: str, *, url: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.url = url
+
+
+@dataclass(slots=True)
+class ExtractedJobPage:
+    raw_jd: str
+    title: str | None = None
+    company: str | None = None
+    expired: bool = False
+    expired_reason: str | None = None
+
+
+@dataclass(slots=True)
+class ExtractionReport:
+    jobs_pending: int = 0
+    jobs_fetched: int = 0
+    jobs_triaged_out_title: int = 0
+    jobs_expired: int = 0
+    jobs_failed: int = 0
+    aborted_by_auth_block: bool = False
+    auth_block_reason: str | None = None
+    duration_s: float = 0.0
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+# --------------------------------------------------------------------------- #
+# Heurísticas puras (testáveis offline sobre HTML + URL final)
+# --------------------------------------------------------------------------- #
+def is_transient_cloudflare_title(page_title: str) -> bool:
+    """Indica se o ``<title>`` atual é uma tela transitória do Cloudflare."""
+    lowered = page_title.casefold().strip()
+    return any(marker in lowered for marker in _CLOUDFLARE_TRANSIENT_TITLES)
+
+
+def is_hard_auth_redirect(url: str) -> bool:
+    """Indica se a URL já redirecionou para rota explícita de login/checkpoint."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    path = parts.path or "/"
+    if _HARD_AUTH_REDIRECT_PATH_RE.search(path):
+        return True
+    if host == "accounts.google.com" and "/signin" in path.lower():
+        return True
+    if "linkedin.com" in host and path.lower().startswith("/signup"):
+        return True
+    return False
+
+
+def detect_auth_block(
+    *,
+    final_url: str,
+    page_title: str = "",
+    visible_text: str = "",
+    has_captcha_widget: bool = False,
+    has_login_form: bool = False,
+    extracted_jd_len: int = 0,
+) -> str | None:
+    """Retorna a razão do bloqueio caso detecte login/authwall/CAPTCHA, ou ``None``."""
+    parts = urlsplit(final_url)
+    host = (parts.hostname or "").lower()
+    path = parts.path or "/"
+
+    if _AUTH_BLOCK_PATH_RE.search(path):
+        return f"redirecionado para rota de autenticação/desafio ({final_url})"
+    if host == "accounts.google.com" and "/signin" in path.lower():
+        return f"redirecionado para login Google ({final_url})"
+    if "linkedin.com" in host and path.lower().startswith("/signup"):
+        return f"redirecionado para cadastro/login do LinkedIn ({final_url})"
+
+    title_low = page_title.casefold().strip()
+    for marker in _AUTH_BLOCK_TITLES:
+        if marker in title_low:
+            return f"título de desafio anti-bot persistente ({page_title!r})"
+
+    text_low = visible_text.casefold()
+    for marker in _AUTH_BLOCK_TEXT_MARKERS:
+        if marker in text_low and extracted_jd_len < 250:
+            return f"desafio de verificação humana detectado ({marker!r})"
+
+    if has_captcha_widget and extracted_jd_len < 250:
+        return f"widget CAPTCHA ativo sem descrição acessível ({final_url})"
+
+    if has_login_form and extracted_jd_len < _MIN_JD_CHARS:
+        return f"formulário de login bloqueando acesso à vaga ({final_url})"
+
+    return None
+
+
+def detect_expired_job(
+    visible_text: str,
+    *,
+    http_status: int | None = None,
+    banner_text: str = "",
+) -> str | None:
+    """Retorna a frase/motivo se a vaga estiver encerrada, ou ``None``."""
+    if http_status in {404, 410}:
+        return f"HTTP {http_status} (vaga removida)"
+
+    haystack = f"{banner_text}\n{visible_text[:6000]}".casefold()
+    for phrase in _EXPIRED_PHRASES:
+        if phrase in haystack:
+            return phrase
+    return None
+
+
+def clean_jd_text(text: str) -> str:
+    """Normaliza quebras de linha, espaços e caracteres invisíveis."""
+    text = text.replace("\u200b", "").replace("\ufeff", "").replace("\xa0", " ")
+    lines = [_INLINE_SPACE_RE.sub(" ", line).strip() for line in text.splitlines()]
+    joined = "\n".join(lines).strip()
+    return _WHITESPACE_LINES_RE.sub("\n\n", joined)
+
+
+def extract_job_content_from_html(
+    html: str,
+    *,
+    platform: SourcePlatform = SourcePlatform.OTHER,
+) -> tuple[str, str | None, str | None]:
+    """Extrai ``(raw_jd, title, company)`` de um documento HTML estático."""
+    soup = BeautifulSoup(html, "lxml")
+
+    ld_title, ld_company, ld_desc = _extract_json_ld_job(soup)
+
+    # Remove elementos não pertencentes ao conteúdo principal.
+    for tag in soup.select(_NOISE_SELECTORS):
+        tag.decompose()
+
+    dom_title, dom_company = _extract_title_company_dom(soup, platform)
+    title = dom_title or ld_title or _fallback_page_title(soup)
+    company = dom_company or ld_company
+
+    # Procura container específico da descrição da vaga antes de cair no <body>.
+    jd_text = ""
+    if platform is SourcePlatform.GUPY:
+        sections = soup.select("[data-testid='text-section']")
+        if sections:
+            jd_text = "\n\n".join(s.get_text("\n", strip=True) for s in sections)
+
+    if len(clean_jd_text(jd_text)) < _MIN_JD_CHARS:
+        for selector in _JD_CONTAINER_SELECTORS:
+            node = soup.select_one(selector)
+            if node is not None:
+                candidate = clean_jd_text(node.get_text("\n", strip=True))
+                if len(candidate) >= _MIN_JD_CHARS:
+                    jd_text = candidate
+                    break
+
+    if len(clean_jd_text(jd_text)) < _MIN_JD_CHARS and ld_desc:
+        ld_soup = BeautifulSoup(ld_desc, "lxml")
+        jd_text = clean_jd_text(ld_soup.get_text("\n", strip=True))
+
+    if len(clean_jd_text(jd_text)) < _MIN_JD_CHARS:
+        body = soup.body or soup
+        jd_text = clean_jd_text(body.get_text("\n", strip=True))
+
+    return clean_jd_text(jd_text), _clean_meta(title), _clean_company(company)
+
+
+def _extract_json_ld_job(soup: BeautifulSoup) -> tuple[str | None, str | None, str | None]:
+    for script in soup.find_all("script", attrs={"type": re.compile(r"ld\+json", re.I)}):
+        raw = script.string or script.get_text()
+        if not raw or not raw.strip():
+            continue
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        for item in _iter_ld_objects(payload):
+            kind = item.get("@type")
+            types = {str(t).lower() for t in (kind if isinstance(kind, list) else [kind])}
+            if "jobposting" not in types:
+                continue
+            title = item.get("title") if isinstance(item.get("title"), str) else None
+            org = item.get("hiringOrganization")
+            company: str | None = None
+            if isinstance(org, dict) and isinstance(org.get("name"), str):
+                company = org["name"]
+            elif isinstance(org, str):
+                company = org
+            desc = item.get("description") if isinstance(item.get("description"), str) else None
+            return title, company, desc
+    return None, None, None
+
+
+def _iter_ld_objects(obj: Any) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    if isinstance(obj, dict):
+        found.append(obj)
+        if isinstance(obj.get("@graph"), list):
+            for entry in obj["@graph"]:
+                found.extend(_iter_ld_objects(entry))
+    elif isinstance(obj, list):
+        for entry in obj:
+            found.extend(_iter_ld_objects(entry))
+    return found
+
+
+def _extract_title_company_dom(
+    soup: BeautifulSoup, platform: SourcePlatform
+) -> tuple[str | None, str | None]:
+    title_selectors: tuple[str, ...] = (
+        ".job-details-jobs-unified-top-card__job-title",
+        "h1.top-card-layout__title",
+        "[data-test='job-title']",
+        "[data-testid='jobsearch-JobInfoHeader-title']",
+        "h1[data-testid='job-name']",
+        "h1",
+    )
+    company_selectors: tuple[str, ...] = (
+        ".job-details-jobs-unified-top-card__company-name",
+        "a.topcard__org-name-link",
+        ".topcard__flavor",
+        "[data-test='employer-name']",
+        "[class*='EmployerProfile_employerName']",
+        "[data-testid='inlineHeader-companyName']",
+        "[data-company-name='true']",
+        "[data-testid='company-name']",
+    )
+    title = _first_text(soup, title_selectors)
+    company = _first_text(soup, company_selectors)
+    return title, company
+
+
+def _first_text(soup: BeautifulSoup, selectors: tuple[str, ...]) -> str | None:
+    for sel in selectors:
+        node = soup.select_one(sel)
+        if node is not None:
+            txt = " ".join(node.get_text(" ", strip=True).split())
+            if txt:
+                return txt
+    return None
+
+
+def _fallback_page_title(soup: BeautifulSoup) -> str | None:
+    if soup.title and soup.title.string:
+        raw = " ".join(soup.title.string.split())
+        return re.split(r"\s+[|\-–—]\s+(?:LinkedIn|Glassdoor|Indeed|Gupy).*$", raw, flags=re.I)[0]
+    return None
+
+
+def _clean_meta(value: str | None) -> str | None:
+    if not value:
+        return None
+    cleaned = " ".join(value.split()).strip()
+    return cleaned[:240] if cleaned else None
+
+
+def _clean_company(value: str | None) -> str | None:
+    cleaned = _clean_meta(value)
+    if not cleaned:
+        return None
+    # Remove nota agregada do Glassdoor anexada ao nome (ex.: "Insi 4,2" -> "Insi").
+    cleaned = _GLASSDOOR_RATING_SUFFIX_RE.sub("", cleaned).strip()
+    return cleaned or None
+
+
+# --------------------------------------------------------------------------- #
+# Extrator Playwright com perfil persistente
+# --------------------------------------------------------------------------- #
+class JDExtractor:
+    """Extrai descrições de vagas usando Chromium com sessão persistente."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        challenge_timeout_s: float = DEFAULT_CHALLENGE_TIMEOUT_SECONDS,
+        challenge_poll_interval_s: float = DEFAULT_CHALLENGE_POLL_INTERVAL_SECONDS,
+    ) -> None:
+        self._settings = settings
+        self._challenge_timeout_s = challenge_timeout_s
+        self._challenge_poll_interval_s = challenge_poll_interval_s
+
+    async def run(
+        self,
+        repository: JobRepository,
+        *,
+        max_jobs: int | None = None,
+        headless: bool | None = None,
+    ) -> ExtractionReport:
+        started = time.perf_counter()
+        report = ExtractionReport()
+        pending = repository.list_pending_jd_extraction(limit=max_jobs)
+        report.jobs_pending = len(pending)
+        if not pending:
+            logger.info("nenhuma vaga NEW pendente de extração de JD")
+            return report
+
+        use_headless = self._settings.HEADLESS if headless is None else headless
+        exec_path = self._settings.CHROMIUM_EXECUTABLE_PATH
+        executable = str(exec_path) if exec_path and exec_path.exists() else None
+        if exec_path and not exec_path.exists():
+            logger.warning(
+                "CHROMIUM_EXECUTABLE_PATH não encontrado; usando Chromium padrão do Playwright",
+                extra={"configured_path": str(exec_path)},
+            )
+
+        self._settings.CHROMIUM_USER_DATA_DIR.mkdir(parents=True, exist_ok=True)
+        logger.info(
+            "iniciando extração de JDs com Chromium persistente",
+            extra={
+                "pending": len(pending),
+                "headless": use_headless,
+                "user_data_dir": str(self._settings.CHROMIUM_USER_DATA_DIR),
+                "executable_path": executable or "playwright-default",
+            },
+        )
+
+        async with async_playwright() as pw:
+            try:
+                context = await pw.chromium.launch_persistent_context(
+                    user_data_dir=str(self._settings.CHROMIUM_USER_DATA_DIR),
+                    executable_path=executable,
+                    headless=use_headless,
+                    viewport={"width": 1366, "height": 900},
+                    locale="pt-BR",
+                    timezone_id="America/Sao_Paulo",
+                    ignore_default_args=["--enable-automation"],
+                    args=["--disable-blink-features=AutomationControlled"],
+                )
+            except PlaywrightError as exc:
+                logger.critical(
+                    "falha ao abrir perfil persistente do Chromium "
+                    "(verifique se outra janela já usa CHROMIUM_USER_DATA_DIR)",
+                    extra={
+                        "user_data_dir": str(self._settings.CHROMIUM_USER_DATA_DIR),
+                        "error": str(exc),
+                    },
+                )
+                raise
+
+            try:
+                await self._process_batch(context, pending, repository, report)
+            finally:
+                await context.close()
+
+        report.duration_s = round(time.perf_counter() - started, 3)
+        return report
+
+    async def _process_batch(
+        self,
+        context: BrowserContext,
+        jobs: list[JobPosting],
+        repository: JobRepository,
+        report: ExtractionReport,
+    ) -> None:
+        page = context.pages[0] if context.pages else await context.new_page()
+
+        for index, job in enumerate(jobs):
+            if index > 0:
+                delay = random.uniform(
+                    self._settings.SCRAPER_MIN_DELAY_SECONDS,
+                    self._settings.SCRAPER_MAX_DELAY_SECONDS,
+                )
+                logger.debug("aguardando delay anti-bloqueio", extra={"delay_s": round(delay, 2)})
+                await asyncio.sleep(delay)
+
+            try:
+                extracted = await self._scrape_job_page(page, job)
+            except AuthBlockError as exc:
+                report.aborted_by_auth_block = True
+                report.auth_block_reason = exc.reason
+                logger.critical(
+                    "BLOQUEIO DE LOGIN/CAPTCHA DETECTADO — abortando extração sem marcar erro "
+                    "definitivo na vaga. Reautentique manualmente o perfil Chromium "
+                    f"(ex.: chromium --user-data-dir={self._settings.CHROMIUM_USER_DATA_DIR!s}).",
+                    extra={
+                        "job_id": job.id,
+                        "canonical_url": job.canonical_url,
+                        "final_url": exc.url,
+                        "reason": exc.reason,
+                    },
+                )
+                break
+            except (PlaywrightTimeoutError, PlaywrightError, ValueError) as exc:
+                report.jobs_failed += 1
+                repository.update_status(job.id, JobStatus.ERROR, error=str(exc)[:500])
+                logger.error(
+                    "falha ao extrair JD da vaga",
+                    extra={
+                        "job_id": job.id,
+                        "canonical_url": job.canonical_url,
+                        "error": str(exc),
+                    },
+                )
+                page = await self._reset_page(context, page)
+                continue
+
+            if extracted.expired:
+                if extracted.title or extracted.company:
+                    repository.update_details(
+                        job.id, title=extracted.title, company=extracted.company
+                    )
+                repository.update_status(job.id, JobStatus.EXPIRED)
+                report.jobs_expired += 1
+                logger.info(
+                    "vaga encerrada detectada",
+                    extra={
+                        "job_id": job.id,
+                        "canonical_url": job.canonical_url,
+                        "reason": extracted.expired_reason,
+                    },
+                )
+                continue
+
+            effective_title = extracted.title or job.title
+            excluded = match_excluded_title(
+                effective_title, self._settings.TITLE_EXCLUDE_PATTERNS
+            )
+            if excluded is not None:
+                matched_term, matched_pattern = excluded
+                note = (
+                    f"Descarte automático por título na extração: termo {matched_term!r} "
+                    f"(regex: {matched_pattern})"
+                )
+                repository.save_extracted_jd(
+                    job.id,
+                    raw_jd=extracted.raw_jd,
+                    title=extracted.title,
+                    company=extracted.company,
+                    status=JobStatus.TRIAGED_OUT,
+                    match_score=0.0,
+                    triage_reasoning=note,
+                )
+                report.jobs_triaged_out_title += 1
+                logger.info(
+                    "vaga descartada preventivamente pelo título (TRIAGED_OUT)",
+                    extra={
+                        "job_id": job.id,
+                        "platform": job.source_platform.value,
+                        "title": effective_title,
+                        "company": extracted.company,
+                        "matched_term": matched_term,
+                    },
+                )
+                continue
+
+            repository.save_extracted_jd(
+                job.id,
+                raw_jd=extracted.raw_jd,
+                title=extracted.title,
+                company=extracted.company,
+            )
+            report.jobs_fetched += 1
+            logger.info(
+                "JD extraída com sucesso",
+                extra={
+                    "job_id": job.id,
+                    "platform": job.source_platform.value,
+                    "title": extracted.title,
+                    "company": extracted.company,
+                    "jd_chars": len(extracted.raw_jd),
+                },
+            )
+
+    async def _wait_for_cloudflare_challenge(self, page: Page) -> None:
+        """Espera ativa (até ``challenge_timeout_s``, checando a cada ``challenge_poll_interval_s``)
+        quando o título corresponde a um desafio transitório do Cloudflare."""
+        deadline = time.monotonic() + self._challenge_timeout_s
+        waited = False
+
+        while True:
+            if is_hard_auth_redirect(page.url):
+                return
+
+            title = await _safe_page_title(page)
+            # title is None significa que a página está em plena navegação pós-challenge.
+            if title is not None and not is_transient_cloudflare_title(title):
+                if waited:
+                    try:
+                        await page.wait_for_load_state("domcontentloaded", timeout=5_000)
+                    except PlaywrightTimeoutError:
+                        pass
+                    await page.wait_for_timeout(500)
+                    logger.info(
+                        "desafio Cloudflare superado automaticamente",
+                        extra={"url": page.url, "new_title": await _safe_page_title(page)},
+                    )
+                return
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+
+            if not waited:
+                logger.info(
+                    "desafio transitório Cloudflare detectado; aguardando resolução automática",
+                    extra={
+                        "url": page.url,
+                        "title": title,
+                        "timeout_s": self._challenge_timeout_s,
+                    },
+                )
+                waited = True
+
+            await asyncio.sleep(min(self._challenge_poll_interval_s, remaining))
+
+    async def _scrape_job_page(self, page: Page, job: JobPosting) -> ExtractedJobPage:
+        response = await page.goto(
+            job.canonical_url,
+            wait_until="domcontentloaded",
+            timeout=self._settings.SCRAPER_NAV_TIMEOUT_MS,
+        )
+        http_status = response.status if response is not None else None
+
+        await self._wait_for_cloudflare_challenge(page)
+
+        # Aguarda estabilização curta para SPAs (LinkedIn/Gupy/Glassdoor), sem travar em websockets.
+        try:
+            await page.wait_for_load_state("networkidle", timeout=4_000)
+        except PlaywrightTimeoutError:
+            pass
+        await page.wait_for_timeout(800)
+
+        await _click_expand_buttons(page)
+
+        final_url = page.url
+        page_title = await _safe_page_title(page) or ""
+        probes = await _probe_dom(page)
+        html = await page.content()
+
+        raw_jd, title, company = extract_job_content_from_html(
+            html, platform=job.source_platform
+        )
+        visible_body = clean_jd_text(probes.get("body_text") or raw_jd)
+
+        block_reason = detect_auth_block(
+            final_url=final_url,
+            page_title=page_title,
+            visible_text=visible_body,
+            has_captcha_widget=bool(probes.get("has_captcha")),
+            has_login_form=bool(probes.get("has_login_form")),
+            extracted_jd_len=len(raw_jd),
+        )
+        if block_reason is not None:
+            raise AuthBlockError(block_reason, url=final_url)
+
+        expired_reason = detect_expired_job(
+            visible_body,
+            http_status=http_status,
+            banner_text=str(probes.get("banner_text") or ""),
+        )
+        if expired_reason is not None:
+            return ExtractedJobPage(
+                raw_jd=raw_jd,
+                title=title,
+                company=company,
+                expired=True,
+                expired_reason=expired_reason,
+            )
+
+        if http_status is not None and http_status >= 400 and len(raw_jd) < _MIN_JD_CHARS:
+            raise ValueError(f"HTTP {http_status} ao carregar página da vaga ({final_url})")
+
+        if len(raw_jd) < _MIN_JD_CHARS:
+            raise ValueError(
+                f"descrição extraída muito curta ({len(raw_jd)} caracteres) em {final_url}"
+            )
+
+        return ExtractedJobPage(raw_jd=raw_jd, title=title, company=company)
+
+    @staticmethod
+    async def _reset_page(context: BrowserContext, page: Page) -> Page:
+        try:
+            await page.close()
+        except PlaywrightError:
+            pass
+        return await context.new_page()
+
+
+async def _safe_page_title(page: Page) -> str | None:
+    """Lê ``page.title()`` tolerando destruição transitória de contexto em redirecionamentos."""
+    try:
+        return await page.title()
+    except PlaywrightError:
+        return None
+
+
+async def _click_expand_buttons(page: Page) -> None:
+    for selector in _EXPAND_SELECTORS:
+        try:
+            locator = page.locator(selector).first
+            if await locator.is_visible(timeout=250):
+                await locator.click(timeout=1_000)
+                await page.wait_for_timeout(300)
+        except PlaywrightError:
+            continue
+
+
+async def _probe_dom(page: Page) -> dict[str, Any]:
+    """Coleta sinais do DOM renderizado (widgets de CAPTCHA/login e banners de alerta)."""
+    return await page.evaluate(
+        """() => {
+            const hasCaptcha = Boolean(
+                document.querySelector(
+                    "#px-captcha, #cf-challenge-running, " +
+                    "iframe[src*='recaptcha'], iframe[src*='hcaptcha'], " +
+                    "iframe[src*='challenges.cloudflare.com']"
+                )
+            );
+            const hasLoginForm = Boolean(
+                document.querySelector(
+                    "input[name='session_password'], form[action*='/login'], " +
+                    "form[action*='/checkpoint'], input[type='password']"
+                )
+            );
+            const banners = Array.from(
+                document.querySelectorAll(
+                    "[role='alert'], .artdeco-inline-feedback, " +
+                    ".jobs-details-top-card__apply-error, [data-test='expired-job-banner']"
+                )
+            ).map(el => el.innerText || "").join("\\n");
+
+            const bodyText = document.body ? (document.body.innerText || "") : "";
+            return {
+                has_captcha: hasCaptcha,
+                has_login_form: hasLoginForm,
+                banner_text: banners,
+                body_text: bodyText.slice(0, 8000),
+            };
+        }"""
+    )
+
+
+async def fetch_pending_jds(
+    *,
+    settings: Settings,
+    repository: JobRepository,
+    max_jobs: int | None = None,
+    headless: bool | None = None,
+) -> ExtractionReport:
+    """Entry-point funcional da Fase 2.1."""
+    extractor = JDExtractor(settings)
+    return await extractor.run(repository, max_jobs=max_jobs, headless=headless)
