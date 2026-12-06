@@ -1,0 +1,1017 @@
+"""Suíte de testes automatizados da Parte A e Fase 2 (compatível com unittest e pytest)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+import tempfile
+import unittest
+import zipfile
+from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+
+from main import build_parser
+from src.config import (
+    CandidateProfile,
+    JobPosting,
+    JobStatus,
+    Settings,
+    SourcePlatform,
+    get_settings,
+    load_profile,
+    match_excluded_title,
+)
+from src.db import JobRepository
+from src.ingestion.link_resolver import LinkResolver, extract_links, should_discard_url
+from src.resume.matcher_bridge import (
+    ResumeMatcherBridge,
+    build_pdf_query_params,
+    clean_jd_for_tailoring,
+    markdown_to_docx_bytes,
+    render_resume_data_to_html,
+    sanitize_headline_title,
+)
+from src.scraper.jd_extractor import (
+    JDExtractor,
+    detect_auth_block,
+    detect_expired_job,
+    extract_job_content_from_html,
+)
+from src.triage.classifier import (
+    JobTriageClassifier,
+    build_system_prompt,
+    check_hard_disqualifiers,
+)
+
+
+# --------------------------------------------------------------------------- #
+# Servidor HTTP local mínimo (asyncio puro) para exercitar o JDExtractor real
+# --------------------------------------------------------------------------- #
+class _LocalTestServer:
+    def __init__(self, routes: dict[str, tuple[int, dict[str, str], str]]) -> None:
+        self._routes = routes
+        self._server: asyncio.AbstractServer | None = None
+        self.port: int = 0
+
+    async def __aenter__(self) -> _LocalTestServer:
+        self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
+        sock = self._server.sockets[0]
+        self.port = int(sock.getsockname()[1])
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+
+    def url(self, path: str) -> str:
+        return f"http://127.0.0.1:{self.port}{path}"
+
+    async def _handle(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        try:
+            request_line = await asyncio.wait_for(reader.readline(), timeout=5.0)
+            if not request_line:
+                return
+            parts = request_line.decode("latin-1").split()
+            path = parts[1].split("?", 1)[0] if len(parts) >= 2 else "/"
+            while True:
+                hdr = await asyncio.wait_for(reader.readline(), timeout=5.0)
+                if hdr in (b"\r\n", b"\n", b""):
+                    break
+
+            status, extra_headers, body = self._routes.get(
+                path, (404, {}, "<html><body>Not found</body></html>")
+            )
+            body_bytes = body.encode("utf-8")
+            reason = {200: "OK", 302: "Found", 404: "Not Found"}.get(status, "OK")
+            headers = {
+                "Content-Type": "text/html; charset=utf-8",
+                "Content-Length": str(len(body_bytes)),
+                "Connection": "close",
+                **extra_headers,
+            }
+            header_blob = "".join(f"{k}: {v}\r\n" for k, v in headers.items())
+            writer.write(f"HTTP/1.1 {status} {reason}\r\n{header_blob}\r\n".encode("latin-1"))
+            writer.write(body_bytes)
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
+# --------------------------------------------------------------------------- #
+# Testes
+# --------------------------------------------------------------------------- #
+class TestConfigAndTitlePatterns(unittest.TestCase):
+    def test_headless_defaults_to_false(self) -> None:
+        clean_settings = Settings(
+            _env_file=None,
+            OPENROUTER_API_KEY="sk-test",
+            BROWSER_AGENT_MODEL="test/model",
+            CHROMIUM_USER_DATA_DIR="/tmp/chrome-test",
+        )
+        self.assertFalse(clean_settings.HEADLESS)
+        self.assertEqual(clean_settings.GMAIL_QUERY, "label:vagas is:unread")
+
+        env_settings = get_settings()
+        self.assertFalse(env_settings.HEADLESS)
+
+    def test_title_exclude_patterns_word_boundaries(self) -> None:
+        excluded_titles = [
+            "Desenvolvedor .Net Sênior",
+            "Senior Software Engineer - Python",
+            "Backend Developer Sr.",
+            "Engenheiro de Dados Sr - Remoto",
+            "Staff Software Engineer",
+            "Principal Backend Engineer",
+            "Tech Lead Python",
+            "TechLead Full Stack",
+            "Especialista em Engenharia de Software",
+            "Visagio Talentos - Estágio: Desenvolvedor(a) de Software",
+            "Estagiário de Desenvolvimento Web",
+            "Estagiária em Dados",
+            "Analista de Suporte Sistemas Junior",
+            "Técnico de Suporte N1",
+        ]
+        for title in excluded_titles:
+            with self.subTest(title=title):
+                self.assertIsNotNone(
+                    match_excluded_title(title),
+                    f"Deveria descartar o título: {title!r}",
+                )
+
+        allowed_titles = [
+            "[Job-32900] Mid-Level Kotlin/Spring Boot/Golang, Brazil",
+            "Desenvolvedor Backend Python Pleno",
+            "Software Engineer Jr",
+            "Engenheiro SRE Pleno",  # 'SRE' não deve colidir com 'Sr'
+            "Dev Full Stack - Projeto Israel",  # 'Israel' não deve colidir com 'Sr'
+            "Desenvolvedora Pleno (Srta. vaga afirmativa)",  # 'Srta' não deve colidir com 'Sr'
+        ]
+        for title in allowed_titles:
+            with self.subTest(title=title):
+                self.assertIsNone(
+                    match_excluded_title(title),
+                    f"Não deveria descartar o título válido: {title!r}",
+                )
+
+    def test_profile_has_explicit_target_seniority(self) -> None:
+        from src.config import load_candidate_profile
+
+        profile = load_candidate_profile()
+        self.assertEqual(profile.target_seniority, ["Junior", "Pleno", "Mid-Level"])
+        self.assertGreaterEqual(profile.schema_version, 2)
+        self.assertTrue(any(s.level == "beginner" for s in profile.tech_stack.skills))
+        self.assertGreater(len(profile.experience), 0)
+        self.assertGreater(len(profile.education), 0)
+        self.assertGreater(len(profile.projects), 0)
+        prompt = build_system_prompt(profile.target_seniority, max_required_years=4)
+        self.assertIn('target_seniority: ["Junior", "Pleno", "Mid-Level"]', prompt)
+
+
+class TestLinkResolverFilters(unittest.IsolatedAsyncioTestCase):
+    async def test_preventive_discard_zero_http_requests(self) -> None:
+        discarded_urls = [
+            "https://br.trabajo.org/vaga-python-123",
+            "https://pt.bebee.com/job/20261203-abc",
+            "https://br.jooble.org/desc/-123456789",
+            "https://neuvoo.com/view/job?id=abc",
+            "https://www.glassdoor.com.br/",
+            "https://www.glassdoor.com.br/member/home/index.htm",
+            "https://www.glassdoor.com.br/Vaga/sao-paulo-python-vagas-SRCH_IL.0,9.htm",
+            "https://www.glassdoor.com.br/job-listing/dev-sem-id.htm",
+            "https://www.linkedin.com/jobs/search/?keywords=python",
+            "https://br.indeed.com/empregos-desenvolvedor-python",
+            "https://portal.exemplo.com.br/vagas-backend",
+            "https://portal.exemplo.com.br/alerts",
+        ]
+        for bad in discarded_urls:
+            self.assertTrue(should_discard_url(bad), bad)
+
+        hits: list[str] = []
+
+        def transport(req: httpx.Request) -> httpx.Response:
+            hits.append(str(req.url))
+            raise AssertionError(f"Nenhum GET deveria ocorrer: {req.url}")
+
+        html = (
+            "<html><body>"
+            + "".join(f'<a href="{u}">Ignorar</a>' for u in discarded_urls)
+            + '<a href="https://www.glassdoor.com.br/partner/jobListing.htm?pos=1&jobListingId=1009888777">Vaga GD</a>'
+            + "</body></html>"
+        )
+        self.assertEqual(len(extract_links(html)), 1)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(transport), follow_redirects=False)
+        async with LinkResolver(client=client) as resolver:
+            res = await resolver.resolve_html(html)
+        await client.aclose()
+
+        self.assertEqual(
+            [r.canonical_url for r in res.accepted],
+            ["https://www.glassdoor.com.br/partner/jobListing.htm?jobListingId=1009888777"],
+        )
+        self.assertEqual(hits, [])
+
+
+class TestJDExtractorBrowser(unittest.IsolatedAsyncioTestCase):
+    async def test_senior_support_intern_titles_triaged_out_and_cloudflare_polling(self) -> None:
+        long_jd = (
+            "Atuação no desenvolvimento de APIs RESTful em Python, FastAPI, SQL, Docker e mensageria "
+            "em ambiente ágil colaborativo com boas práticas de testes automatizados."
+        )
+        routes = {
+            "/jobs/senior": (
+                200,
+                {},
+                f"""<html><head><title>Desenvolvedor Python Sênior | Empresa</title></head>
+                <body><nav>Menu</nav><main><h1 data-test="job-title">Desenvolvedor Python Sênior</h1>
+                <div data-test="employer-name">Insi 4,2</div>
+                <div data-test="jobDescriptionContent"><p>{long_jd}</p></div></main>
+                <footer>Rodapé</footer></body></html>""",
+            ),
+            "/jobs/sr": (
+                200,
+                {},
+                f"""<html><body><h1>Software Engineer Sr.</h1>
+                <div data-test="employer-name">TechCo</div>
+                <article><p>{long_jd}</p></article></body></html>""",
+            ),
+            "/jobs/suporte": (
+                200,
+                {},
+                f"""<html><body><h1>Analista de Suporte Sistemas Junior</h1>
+                <div data-test="employer-name">Nexdom 3,7</div>
+                <article><p>{long_jd}</p></article></body></html>""",
+            ),
+            "/jobs/cloudflare-ok": (
+                200,
+                {},
+                f"""<html><head><title>Um momento...</title>
+                <script>
+                  setTimeout(() => {{
+                    document.title = "Desenvolvedor Backend Python Pleno";
+                    document.getElementById("root").innerHTML = `
+                      <h1 data-test="job-title">Desenvolvedor Backend Python Pleno</h1>
+                      <div data-test="employer-name">CI&amp;T</div>
+                      <div id="job-details"><p>{long_jd}</p>
+                      <p id="wd-flag">${{navigator.webdriver ? "WEBDRIVER_ON" : "STEALTH_OK"}}</p></div>
+                    `;
+                  }}, 600);
+                </script></head>
+                <body><div id="root">Verificando conexão...</div></body></html>""",
+            ),
+            "/jobs/expired": (
+                200,
+                {},
+                """<html><body><h1>Desenvolvedor Pleno</h1>
+                <div role="alert">Esta vaga não está mais disponível</div>
+                <main><p>Vaga encerrada.</p></main></body></html>""",
+            ),
+        }
+
+        live = get_settings()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = live.model_copy(
+                update={
+                    "DATA_DIR": tmp_path,
+                    "DB_PATH": tmp_path / "jobs.db",
+                    "CHROMIUM_USER_DATA_DIR": tmp_path / "chromium-profile",
+                    "HEADLESS": True,  # headless em CI local; flags anti-automação continuam ativas
+                    "SCRAPER_MIN_DELAY_SECONDS": 0.0,
+                    "SCRAPER_MAX_DELAY_SECONDS": 0.0,
+                }
+            )
+
+            async with _LocalTestServer(routes) as srv:
+                with JobRepository(cfg.DB_PATH) as repo:
+                    j_senior = JobPosting(canonical_url=srv.url("/jobs/senior"), source_platform=SourcePlatform.GLASSDOOR)
+                    j_sr = JobPosting(canonical_url=srv.url("/jobs/sr"), source_platform=SourcePlatform.OTHER)
+                    j_sup = JobPosting(canonical_url=srv.url("/jobs/suporte"), source_platform=SourcePlatform.GLASSDOOR)
+                    j_cf_ok = JobPosting(canonical_url=srv.url("/jobs/cloudflare-ok"), source_platform=SourcePlatform.GLASSDOOR)
+                    j_exp = JobPosting(canonical_url=srv.url("/jobs/expired"), source_platform=SourcePlatform.LINKEDIN)
+                    repo.insert_jobs([j_senior, j_sr, j_sup, j_cf_ok, j_exp])
+
+                    extractor = JDExtractor(
+                        cfg,
+                        challenge_timeout_s=6.0,
+                        challenge_poll_interval_s=0.4,
+                    )
+                    report = await extractor.run(repo)
+
+                    self.assertFalse(report.aborted_by_auth_block)
+                    self.assertEqual(report.jobs_triaged_out_title, 3)
+                    self.assertEqual(report.jobs_fetched, 1)
+                    self.assertEqual(report.jobs_expired, 1)
+                    self.assertEqual(report.jobs_failed, 0)
+
+                    saved_senior = repo.get_job(j_senior.id)
+                    assert saved_senior is not None
+                    self.assertEqual(saved_senior.status, JobStatus.TRIAGED_OUT)
+                    self.assertEqual(saved_senior.title, "Desenvolvedor Python Sênior")
+                    self.assertEqual(saved_senior.company, "Insi")  # rating "4,2" removido!
+                    self.assertIsNotNone(saved_senior.raw_jd)
+                    self.assertIn("Descart", saved_senior.triage_reasoning or "")
+
+                    saved_sr = repo.get_job(j_sr.id)
+                    assert saved_sr is not None
+                    self.assertEqual(saved_sr.status, JobStatus.TRIAGED_OUT)
+
+                    saved_sup = repo.get_job(j_sup.id)
+                    assert saved_sup is not None
+                    self.assertEqual(saved_sup.status, JobStatus.TRIAGED_OUT)
+
+                    saved_pleno = repo.get_job(j_cf_ok.id)
+                    assert saved_pleno is not None
+                    self.assertEqual(saved_pleno.status, JobStatus.JD_FETCHED)
+                    self.assertEqual(saved_pleno.title, "Desenvolvedor Backend Python Pleno")
+                    self.assertIn("STEALTH_OK", saved_pleno.raw_jd or "")
+
+    async def test_persistent_cloudflare_challenge_aborts_without_marking_error(self) -> None:
+        routes = {
+            "/jobs/stuck-cf": (
+                200,
+                {},
+                "<html><head><title>Just a moment...</title></head><body>Checking your browser...</body></html>",
+            ),
+        }
+        live = get_settings()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = live.model_copy(
+                update={
+                    "DATA_DIR": tmp_path,
+                    "DB_PATH": tmp_path / "jobs.db",
+                    "CHROMIUM_USER_DATA_DIR": tmp_path / "chromium-profile",
+                    "HEADLESS": True,
+                    "SCRAPER_MIN_DELAY_SECONDS": 0.0,
+                    "SCRAPER_MAX_DELAY_SECONDS": 0.0,
+                }
+            )
+            async with _LocalTestServer(routes) as srv:
+                with JobRepository(cfg.DB_PATH) as repo:
+                    job = JobPosting(canonical_url=srv.url("/jobs/stuck-cf"))
+                    repo.insert_job(job)
+
+                    extractor = JDExtractor(
+                        cfg,
+                        challenge_timeout_s=1.2,
+                        challenge_poll_interval_s=0.4,
+                    )
+                    report = await extractor.run(repo)
+
+                    self.assertTrue(report.aborted_by_auth_block)
+                    still_new = repo.get_job(job.id)
+                    assert still_new is not None
+                    self.assertEqual(still_new.status, JobStatus.NEW)
+
+
+class TestTriageClassifierSeniorityAndYears(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.profile = CandidateProfile.model_validate(
+            {
+                **json.loads(Path("/home/dnxx/projects/job-agent/data/perfil.json").read_text()),
+                "personal": {
+                    "full_name": "Alex Dev",
+                    "email": "alex@example.com",
+                    "phone": "+5511999999999",
+                    "city": "São Paulo",
+                    "state": "SP",
+                    "country": "Brasil",
+                },
+                "tech_stack": {
+                    "primary_role": "Backend Software Engineer",
+                    "seniority": "mid",
+                    "total_years_of_experience": 3,
+                    "skills": [
+                        {"name": "Python", "years_of_experience": 3, "level": "advanced"},
+                        {"name": "SQL", "years_of_experience": 3, "level": "intermediate"},
+                    ],
+                },
+            }
+        )
+
+    def test_hard_disqualifiers_title_and_jd_years(self) -> None:
+        # Títulos eliminatórios:
+        for bad_title in (
+            "Desenvolvedor Python Sênior",
+            "Software Engineer Sr.",
+            "Tech Lead Backend",
+            "Especialista Python",
+            "Staff Engineer",
+            "Principal Engineer",
+            "Estágio em Desenvolvimento",
+            "Analista de Suporte",
+        ):
+            self.assertIsNotNone(check_hard_disqualifiers(bad_title, self.profile), bad_title)
+
+        # JD exigindo > 4 anos:
+        for bad_jd in (
+            "Requisitos: 5+ anos de experiência com Python e APIs REST.",
+            "Buscamos profissional com experiência mínima de 6 anos em desenvolvimento.",
+            "Mais de 4 anos de experiência em engenharia de software.",
+            "Requirements: 5+ years of backend software experience.",
+            "Senioridade: Especialista",
+        ):
+            self.assertIsNotNone(
+                check_hard_disqualifiers("Software Engineer", self.profile, raw_jd=bad_jd),
+                bad_jd,
+            )
+
+        # JDs válidas (<= 4 anos, empresa antiga, ou label "Pleno-sênior" do LinkedIn):
+        for ok_jd in (
+            "Somos uma empresa com mais de 15 anos de atuação no mercado financeiro. Requisitos: 3+ anos de experiência com Python.",
+            "Experiência de 2 a 4 anos em desenvolvimento web. Nível de experiência: Pleno-sênior.",
+            "4 anos de experiência com Python, Django e PostgreSQL.",
+        ):
+            self.assertIsNone(
+                check_hard_disqualifiers("Desenvolvedor Python Pleno", self.profile, raw_jd=ok_jd),
+                ok_jd,
+            )
+
+    async def test_llm_triage_overrides_high_stack_score_when_over_4_years_or_senior(self) -> None:
+        live = get_settings()
+
+        class FakeCompletions:
+            def __init__(self, payloads: list[dict]) -> None:
+                self._payloads = list(payloads)
+
+            async def create(self, **kwargs):
+                msg = SimpleNamespace(content=json.dumps(self._payloads.pop(0), ensure_ascii=False))
+                return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=FakeCompletions(
+                    [
+                        # Caso 1: vaga Pleno aderente -> TRIAGED_IN
+                        {
+                            "title": "Desenvolvedor Python Pleno",
+                            "company": "Acme",
+                            "match_score": 85,
+                            "decision": "APPROVE",
+                            "missing_requirements": [],
+                            "reasoning": "Aderente ao nível Pleno e stack Python.",
+                            "required_seniority": "Pleno",
+                            "min_years_required": 3,
+                        },
+                        # Caso 2: LLM deu score alto de stack (90), mas detectou 6 anos exigidos -> trava força REJECT!
+                        {
+                            "title": "Software Engineer",
+                            "company": "BigCorp",
+                            "match_score": 90,
+                            "decision": "APPROVE",
+                            "missing_requirements": [],
+                            "reasoning": "Stack idêntica.",
+                            "required_seniority": "Senior",
+                            "min_years_required": 6,
+                        },
+                    ]
+                )
+            ),
+            close=lambda: asyncio.sleep(0),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp, JobRepository(Path(tmp) / "triage.db") as repo:
+            j_ok = JobPosting(canonical_url="https://www.linkedin.com/jobs/view/700001")
+            j_over = JobPosting(canonical_url="https://www.linkedin.com/jobs/view/700002")
+            j_pre_sr = JobPosting(canonical_url="https://www.linkedin.com/jobs/view/700003")
+            repo.insert_jobs([j_ok, j_over, j_pre_sr])
+            repo.save_extracted_jd(j_ok.id, raw_jd="Vaga Python Pleno 3 anos " * 5, title="Dev Python Pleno")
+            repo.save_extracted_jd(j_over.id, raw_jd="Software Engineer Python " * 5, title="Software Engineer")
+            repo.save_extracted_jd(j_pre_sr.id, raw_jd="Vaga Python " * 5, title="Tech Lead Python")
+
+            clf = JobTriageClassifier(live, self.profile, client=fake_client)  # type: ignore[arg-type]
+            rep = await clf.run(repo)
+
+            self.assertEqual(rep.jobs_evaluated, 3)
+            self.assertEqual(rep.jobs_approved, 1)
+            self.assertEqual(rep.jobs_rejected, 2)
+            self.assertEqual(rep.auto_rejected_rules, 2)
+
+            self.assertEqual(repo.get_job(j_ok.id).status, JobStatus.TRIAGED_IN)  # type: ignore[union-attr]
+            self.assertEqual(repo.get_job(j_over.id).status, JobStatus.TRIAGED_OUT)  # type: ignore[union-attr]
+            self.assertEqual(repo.get_job(j_pre_sr.id).status, JobStatus.TRIAGED_OUT)  # type: ignore[union-attr]
+
+
+class TestResumeMatcherBridgeAndCLI(unittest.IsolatedAsyncioTestCase):
+    async def test_docx_packaging_and_local_pdf_fallback(self) -> None:
+        docx_bytes = markdown_to_docx_bytes("# Alex Dev\n## Experiência\n- Python Pleno")
+        with zipfile.ZipFile(BytesIO(docx_bytes)) as archive:
+            self.assertTrue({"[Content_Types].xml", "word/document.xml"}.issubset(archive.namelist()))
+
+        live = get_settings()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            base_cv = tmp_path / "base_cv.md"
+            base_cv.write_text("# Alex Dev\n## Experiência\n- Python Developer\n", encoding="utf-8")
+            cfg = live.model_copy(
+                update={
+                    "DATA_DIR": tmp_path,
+                    "DB_PATH": tmp_path / "jobs.db",
+                    "BASE_CV_PATH": base_cv,
+                    "RESUMES_DIR": tmp_path / "resumes",
+                }
+            )
+
+            def handler(req: httpx.Request) -> httpx.Response:
+                p = req.url.path
+                if p == "/api/v1/health":
+                    return httpx.Response(200, json={"status": "healthy"})
+                if p == "/api/v1/status":
+                    return httpx.Response(200, json={"llm_configured": True, "has_master_resume": False})
+                if p == "/api/v1/resumes/list":
+                    return httpx.Response(200, json={"request_id": "1", "data": []})
+                if p == "/api/v1/resumes/upload":
+                    return httpx.Response(200, json={"resume_id": "m1", "processing_status": "ready"})
+                if p == "/api/v1/jobs/upload":
+                    return httpx.Response(200, json={"job_id": ["j1"]})
+                if p == "/api/v1/resumes/improve":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "request_id": "2",
+                            "data": {
+                                "resume_id": "t1",
+                                "job_id": "j1",
+                                "resume_preview": {
+                                    "personalInfo": {"name": "Alex Dev", "title": "Python Developer"},
+                                    "summary": "Desenvolvedor Python Pleno.",
+                                    "workExperience": [],
+                                    "education": [],
+                                    "additional": {"technicalSkills": ["Python", "SQL"]},
+                                },
+                            },
+                        },
+                    )
+                if p == "/api/v1/resumes/t1/pdf":
+                    return httpx.Response(503, json={"detail": "Frontend offline"})
+                if p in (
+                    "/api/v1/resumes",
+                    "/api/v1/jobs/j1",
+                    "/api/v1/resumes/t1/ats-score",
+                    "/api/v1/config/llm-api-key",
+                    "/api/v1/config/features",
+                ):
+                    return httpx.Response(404, json={"detail": "Not mocked"})
+                raise AssertionError(p)
+
+            client = httpx.AsyncClient(base_url="http://127.0.0.1:8000", transport=httpx.MockTransport(handler))
+            with JobRepository(cfg.DB_PATH) as repo:
+                job = JobPosting(
+                    canonical_url="https://www.linkedin.com/jobs/view/800001",
+                    raw_jd="Python Pleno " * 10,
+                    status=JobStatus.TRIAGED_IN,
+                )
+                repo.insert_job(job)
+                bridge = ResumeMatcherBridge(cfg, http_client=client)
+                try:
+                    rep = await bridge.run(repo)
+                finally:
+                    await bridge.aclose()
+                    await client.aclose()
+
+                self.assertEqual(rep.cvs_built, 1)
+                saved = repo.get_job(job.id)
+                assert saved is not None and saved.pdf_path is not None
+                self.assertEqual(saved.status, JobStatus.CV_READY)
+                self.assertGreater(saved.pdf_path.stat().st_size, 500)
+
+    def test_cli_parser_subcommands(self) -> None:
+        parser = build_parser()
+        for cmd in ("ingest", "fetch-jd", "triage", "build-cv", "pipeline"):
+            ns = parser.parse_args([cmd])
+            self.assertEqual(ns.command, cmd)
+
+    def test_sanitize_headline_title_and_pdf_query_params(self) -> None:
+        self.assertEqual(
+            sanitize_headline_title("Desenvolvedor Pleno Backend"),
+            "Desenvolvedor Pleno Backend",
+        )
+        self.assertEqual(
+            sanitize_headline_title("[Job-32900] Mid-Level Kotlin/Spring Boot/Golang, Brazil"),
+            "Mid-Level Kotlin/Spring Boot/Golang",
+        )
+        self.assertEqual(
+            sanitize_headline_title("Desenvolvedor Backend Python Pleno - Remoto | PJ"),
+            "Desenvolvedor Backend Python Pleno",
+        )
+        self.assertEqual(
+            sanitize_headline_title("Vaga: Engenheiro de Software Júnior (100% Remoto) - São Paulo/SP"),
+            "Engenheiro de Software Júnior",
+        )
+        self.assertIsNone(sanitize_headline_title("Desenvolvedor Python Sênior"))
+        self.assertIsNone(sanitize_headline_title("Tech Lead Backend"))
+        self.assertIsNone(sanitize_headline_title("Analista de Suporte Junior"))
+        self.assertIsNone(
+            sanitize_headline_title(
+                "Venha fazer parte do nosso time incrível de engenharia de software hoje!"
+            )
+        )
+        self.assertIsNone(sanitize_headline_title("Dev Python https://example.com"))
+
+        params = build_pdf_query_params(
+            {
+                "template": "swiss-single",
+                "pageSize": "A4",
+                "margins": {"top": 10, "bottom": 10, "left": 10, "right": 10},
+                "spacing": {"section": 3, "item": 2, "lineHeight": 3},
+                "fontSize": {
+                    "base": 3,
+                    "headerScale": 3,
+                    "headerFont": "serif",
+                    "bodyFont": "sans-serif",
+                },
+                "compactMode": True,
+                "showContactIcons": True,
+                "accentColor": "blue",
+            },
+            lang="pt",
+        )
+        self.assertEqual(params["compactMode"], "true")
+        self.assertEqual(params["showContactIcons"], "true")
+        self.assertEqual(params["marginTop"], "10")
+        self.assertEqual(params["headerFont"], "serif")
+        self.assertEqual(params["lang"], "pt")
+
+    def test_db_migration_adds_ats_columns_and_preserves_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "legacy.db"
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                """
+                CREATE TABLE jobs (
+                    id TEXT PRIMARY KEY,
+                    canonical_url TEXT NOT NULL UNIQUE,
+                    source_platform TEXT NOT NULL,
+                    title TEXT,
+                    company TEXT,
+                    raw_jd TEXT,
+                    status TEXT NOT NULL DEFAULT 'NEW',
+                    match_score REAL,
+                    missing_requirements TEXT,
+                    triage_reasoning TEXT,
+                    pdf_path TEXT,
+                    last_error TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            legacy_job = JobPosting(
+                canonical_url="https://www.linkedin.com/jobs/view/900001",
+                title="Desenvolvedor Pleno Backend",
+                status=JobStatus.TRIAGED_IN,
+            )
+            conn.execute(
+                """
+                INSERT INTO jobs (
+                    id, canonical_url, source_platform, title, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    legacy_job.id,
+                    legacy_job.canonical_url,
+                    legacy_job.source_platform.value,
+                    legacy_job.title,
+                    legacy_job.status.value,
+                    legacy_job.created_at.isoformat(),
+                    legacy_job.created_at.isoformat(),
+                ),
+            )
+            conn.commit()
+            conn.close()
+
+            with JobRepository(db_path) as repo:
+                migrated = repo.get_job(legacy_job.id)
+                assert migrated is not None
+                self.assertIsNone(migrated.ats_score)
+                self.assertIsNone(migrated.ats_details)
+                repo.update_status(
+                    legacy_job.id,
+                    JobStatus.CV_READY,
+                    ats_score=84.5,
+                    ats_details={"overall_score": 84.5, "sub_scores": {"title_match": 100.0}},
+                )
+                updated = repo.get_job(legacy_job.id)
+                assert updated is not None
+                self.assertEqual(updated.ats_score, 84.5)
+                self.assertEqual(updated.ats_details["sub_scores"]["title_match"], 100.0)
+
+    def test_clean_jd_for_tailoring_removes_company_boilerplate_and_benefits(self) -> None:
+        raw_ciandt = """Na CI&T , ajudamos grandes empresas a transformar o potencial da AI em impacto real nos negócios com AI Deployment.
+Com 30 anos de experiência em transformação tecnológica, aceleramos inovação com expertise em agentic SDLC, application modernization, Data & AI, martech e business strategy.
+Somos 8.000 CI&Ters em mais de 25 países, colaborando para construir soluções com impacto real.
+Importante
+: se você reside na Região Metropolitana de Campinas, sua presença nos escritórios será obrigatória.
+A CI&T busca uma pessoa desenvolvedora Pleno Backend para atuar na Squad de Pix Experience. Se você tem sólidos conhecimentos em Kotlin + Spring Boot e Golang, essa é a sua oportunidade.
+Requisitos para este desafio:
+Sólidos conhecimentos em Kotlin e Spring Boot.
+Conhecimentos em Golang.
+Experiência com Cloud AWS.
+[Opcional] Diferenciais:
+Conhecimentos em outras linguagens backend: Java, Python.
+#LI-DJ1
+#LI-midsenior
+Nossos benefícios:
+Plano de saúde e odontológico;
+Vale alimentação e refeição;
+Mais detalhes sobre os nossos benefícios aqui: https://ciandt.com/br/pt-br/carreiras
+Na CI&T, a inclusão começa no primeiro contato. Se você é pessoa com deficiência..."""
+
+        cleaned = clean_jd_for_tailoring(raw_ciandt)
+        self.assertIn("Squad de Pix Experience", cleaned)
+        self.assertIn("Conhecimentos em Golang.", cleaned)
+        self.assertIn("Conhecimentos em outras linguagens backend: Java, Python.", cleaned)
+        self.assertNotIn("martech", cleaned)
+        self.assertNotIn("business strategy", cleaned)
+        self.assertNotIn("Plano de saúde", cleaned)
+        self.assertNotIn("#LI-DJ1", cleaned)
+        self.assertNotIn("inclusão começa", cleaned)
+
+        short_jd = "Backend Go e Python Pleno com PostgreSQL e Docker."
+        self.assertEqual(clean_jd_for_tailoring(short_jd), short_jd)
+
+    def test_fallback_html_preserves_skill_categories(self) -> None:
+        html_doc = render_resume_data_to_html(
+            {
+                "personalInfo": {"name": "Alex", "title": "Engenheiro de Software"},
+                "additional": {
+                    "technicalSkills": [
+                        "Linguagens: Go, Python",
+                        "---",
+                        "Backend: FastAPI, Gin",
+                    ]
+                },
+            }
+        )
+        self.assertIn("<strong>Linguagens:</strong> Go, Python", html_doc)
+        self.assertIn("<strong>Backend:</strong> FastAPI, Gin", html_doc)
+
+    async def test_backend_pdf_export_headline_patch_template_settings_and_ats(self) -> None:
+        live = get_settings()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            base_cv = tmp_path / "base_cv.md"
+            base_cv.write_text("<!-- template only -->", encoding="utf-8")
+            cfg = live.model_copy(
+                update={
+                    "DATA_DIR": tmp_path,
+                    "DB_PATH": tmp_path / "jobs.db",
+                    "BASE_CV_PATH": base_cv,
+                    "RESUMES_DIR": tmp_path / "resumes",
+                    "RESUMEMATCHER_MODEL": "qwen/qwen3.5-plus-02-15",
+                }
+            )
+
+            captured: dict[str, object] = {}
+            template_settings = {
+                "template": "swiss-single",
+                "pageSize": "A4",
+                "margins": {"top": 10, "bottom": 10, "left": 10, "right": 10},
+                "spacing": {"section": 3, "item": 2, "lineHeight": 3},
+                "fontSize": {
+                    "base": 3,
+                    "headerScale": 3,
+                    "headerFont": "serif",
+                    "bodyFont": "sans-serif",
+                },
+                "compactMode": True,
+                "showContactIcons": True,
+                "accentColor": "blue",
+            }
+            tailored_data = {
+                "personalInfo": {"name": "Alex Dev", "title": "Engenheiro de Software"},
+                "summary": "Desenvolvedor backend.",
+                "workExperience": [],
+                "education": [],
+                "additional": {"technicalSkills": ["Linguagens: Go, Python"]},
+            }
+
+            def handler(req: httpx.Request) -> httpx.Response:
+                p = req.url.path
+                if p == "/api/v1/health":
+                    return httpx.Response(200, json={"status": "healthy"})
+                if p == "/api/v1/status":
+                    return httpx.Response(200, json={"llm_configured": True, "has_master_resume": True})
+                if p == "/api/v1/config/llm-api-key" and req.method == "GET":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "provider": "openrouter",
+                            "model": "meta-llama/llama-3.3-70b-instruct",
+                            "api_key": "sk-o****c0",
+                        },
+                    )
+                if p == "/api/v1/config/llm-api-key" and req.method == "PUT":
+                    captured["updated_llm"] = json.loads(req.content.decode("utf-8"))
+                    return httpx.Response(
+                        200,
+                        json={
+                            "provider": "openrouter",
+                            "model": captured["updated_llm"]["model"],  # type: ignore[index]
+                            "api_key": "sk-o****c0",
+                        },
+                    )
+                if p == "/api/v1/config/features" and req.method == "GET":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "enable_cover_letter": False,
+                            "enable_outreach_message": False,
+                            "enable_interview_prep": True,
+                        },
+                    )
+                if p == "/api/v1/config/features" and req.method == "PUT":
+                    captured["updated_features"] = json.loads(req.content.decode("utf-8"))
+                    return httpx.Response(
+                        200,
+                        json={
+                            "enable_cover_letter": False,
+                            "enable_outreach_message": False,
+                            "enable_interview_prep": False,
+                        },
+                    )
+                if p == "/api/v1/resumes/list":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "request_id": "1",
+                            "data": [
+                                {
+                                    "resume_id": "m1",
+                                    "is_master": True,
+                                    "is_default_master": True,
+                                    "processing_status": "ready",
+                                    "template_settings": template_settings,
+                                }
+                            ],
+                        },
+                    )
+                if p == "/api/v1/jobs/upload":
+                    captured["uploaded_jd"] = json.loads(req.content.decode("utf-8"))["job_descriptions"][0]
+                    return httpx.Response(200, json={"job_id": ["j1"]})
+                if p == "/api/v1/resumes/improve":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "request_id": "2",
+                            "data": {
+                                "resume_id": "t1",
+                                "job_id": "j1",
+                                "resume_preview": tailored_data,
+                                "ats_score": {
+                                    "overall_score": 69.2,
+                                    "sub_scores": {"title_match": 0.0, "keyword_match": 76.5},
+                                    "missing_keywords": ["Kafka"],
+                                    "injectable_keywords": [],
+                                    "recommendations": ["Use the exact job title..."],
+                                },
+                            },
+                        },
+                    )
+                if p == "/api/v1/resumes" and req.method == "GET":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "request_id": "3",
+                            "data": {
+                                "resume_id": "t1",
+                                "processed_resume": tailored_data,
+                                "template_settings": template_settings,
+                            },
+                        },
+                    )
+                if p == "/api/v1/jobs/j1":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "job_id": "j1",
+                            "role": "Desenvolvedor Pleno Backend - Remoto",
+                            "job_keywords": {"role": "Desenvolvedor Pleno Backend - Remoto"},
+                        },
+                    )
+                if p == "/api/v1/resumes/t1" and req.method == "PATCH":
+                    captured["patched_body"] = json.loads(req.content.decode("utf-8"))
+                    return httpx.Response(200, json={"request_id": "4", "data": {}})
+                if p == "/api/v1/resumes/t1/ats-score" and req.method == "POST":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "calculated_at": "2026-12-04T20:30:00Z",
+                            "score": {
+                                "overall_score": 84.2,
+                                "sub_scores": {"title_match": 100.0, "keyword_match": 76.5},
+                                "missing_keywords": ["Kafka"],
+                                "injectable_keywords": [],
+                                "recommendations": [],
+                            },
+                        },
+                    )
+                if p == "/api/v1/resumes/t1/pdf":
+                    captured["pdf_params"] = dict(req.url.params)
+                    return httpx.Response(
+                        200,
+                        content=b"%PDF-1.4\n%mocked-resume-matcher-pdf\n",
+                        headers={"content-type": "application/pdf"},
+                    )
+                raise AssertionError(f"Unexpected request: {req.method} {p}")
+
+            def fe_handler(req: httpx.Request) -> httpx.Response:
+                return httpx.Response(200, text="<html>Resume Matcher</html>")
+
+            client = httpx.AsyncClient(base_url="http://127.0.0.1:8000", transport=httpx.MockTransport(handler))
+            fe_client = httpx.AsyncClient(base_url="http://127.0.0.1:3000", transport=httpx.MockTransport(fe_handler))
+
+            with JobRepository(cfg.DB_PATH) as repo:
+                job = JobPosting(
+                    canonical_url="https://www.linkedin.com/jobs/view/800002",
+                    title="Desenvolvedor Pleno Backend (PJ)",
+                    raw_jd=(
+                        "Na Acme, ajudamos empresas com martech e business strategy.\n"
+                        "A Acme busca uma pessoa desenvolvedora Pleno Backend para atuar com Go e Python.\n"
+                        "Requisitos: Go, Python, PostgreSQL, Docker, AWS, APIs REST, testes unitários.\n"
+                        "Nossos benefícios:\nPlano de saúde e odontológico.\n"
+                    ),
+                    status=JobStatus.TRIAGED_IN,
+                )
+                repo.insert_job(job)
+                bridge = ResumeMatcherBridge(
+                    cfg, http_client=client, frontend_http_client=fe_client
+                )
+                try:
+                    rep = await bridge.run(repo)
+                finally:
+                    await bridge.aclose()
+                    await client.aclose()
+                    await fe_client.aclose()
+
+                self.assertEqual(rep.cvs_built, 1)
+                self.assertEqual(rep.exported_via_backend_pdf, 1)
+                self.assertEqual(rep.rendered_locally_pdf, 0)
+                self.assertEqual(
+                    captured["updated_llm"],  # type: ignore[index]
+                    {"provider": "openrouter", "model": "qwen/qwen3.5-plus-02-15"},
+                )
+                self.assertEqual(
+                    captured["updated_features"],  # type: ignore[index]
+                    {"enable_interview_prep": False},
+                )
+                self.assertNotIn("martech", str(captured["uploaded_jd"]))
+                self.assertNotIn("Plano de saúde", str(captured["uploaded_jd"]))
+                self.assertEqual(
+                    captured["patched_body"]["personalInfo"]["title"],  # type: ignore[index]
+                    "Desenvolvedor Pleno Backend",
+                )
+                self.assertEqual(captured["pdf_params"]["compactMode"], "true")  # type: ignore[index]
+                self.assertEqual(captured["pdf_params"]["showContactIcons"], "true")  # type: ignore[index]
+                self.assertEqual(captured["pdf_params"]["lang"], "pt")  # type: ignore[index]
+
+                saved = repo.get_job(job.id)
+                assert saved is not None and saved.pdf_path is not None
+                self.assertEqual(saved.status, JobStatus.CV_READY)
+                self.assertEqual(saved.ats_score, 84.2)
+                assert saved.ats_details is not None
+                self.assertEqual(saved.ats_details["headline_applied"], "Desenvolvedor Pleno Backend")
+                self.assertEqual(saved.ats_details["sub_scores"]["title_match"], 100.0)
+                self.assertTrue(saved.pdf_path.read_bytes().startswith(b"%PDF-1.4"))
+
+    async def test_ensure_frontend_running_handles_healthy_and_missing_dir(self) -> None:
+        live = get_settings()
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_dir = Path(tmp) / "no-frontend"
+            cfg = live.model_copy(
+                update={
+                    "DATA_DIR": Path(tmp),
+                    "RESUMEMATCHER_FRONTEND_DIR": missing_dir,
+                }
+            )
+            ok_fe = httpx.AsyncClient(
+                base_url="http://127.0.0.1:3000",
+                transport=httpx.MockTransport(lambda _: httpx.Response(200, text="ok")),
+            )
+            down_fe = httpx.AsyncClient(
+                base_url="http://127.0.0.1:3000",
+                transport=httpx.MockTransport(lambda _: httpx.Response(503, text="down")),
+            )
+            bridge_ok = ResumeMatcherBridge(cfg, frontend_http_client=ok_fe)
+            bridge_down = ResumeMatcherBridge(cfg, frontend_http_client=down_fe)
+            try:
+                self.assertFalse(await bridge_ok.ensure_frontend_running())
+                self.assertFalse(await bridge_down.ensure_frontend_running())
+            finally:
+                await bridge_ok.aclose()
+                await bridge_down.aclose()
+                await ok_fe.aclose()
+                await down_fe.aclose()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
