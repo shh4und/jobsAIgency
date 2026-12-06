@@ -1,0 +1,448 @@
+"""Configuração central e modelos de domínio do job-agent.
+
+- ``Settings``: variáveis de ambiente carregadas do ``.env`` via pydantic-settings.
+- ``JobPosting``: vaga persistida no SQLite (id = SHA-256 da canonical_url).
+- ``CandidateProfile``: perfil do candidato usado em triagem, geração de CV e
+  preenchimento de formulários (com ``strict_constraints`` anti-alucinação).
+
+``settings`` é resolvido de forma *lazy* (PEP 562): importar os modelos deste
+módulo não exige que o ``.env`` esteja completo.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Sequence
+from datetime import UTC, date, datetime
+from enum import StrEnum
+from functools import lru_cache
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+PROJECT_ROOT: Path = Path(__file__).resolve().parent.parent
+
+DEFAULT_TITLE_EXCLUDE_PATTERNS: tuple[str, ...] = (
+    r"\bs[eê]nior\b",
+    r"\bsr\b\.?",
+    r"\bstaff\b",
+    r"\bprincipal\b",
+    r"\btech\s*lead\b",
+    r"\bespecialista\b",
+    r"\best[aá]gio\b",
+    r"\bestagi[aá]ri[oa]s?\b",
+    r"\bsuporte\b",
+)
+
+
+def match_excluded_title(
+    title: str | None,
+    patterns: Sequence[str] = DEFAULT_TITLE_EXCLUDE_PATTERNS,
+) -> tuple[str, str] | None:
+    """Verifica se ``title`` casa com algum padrão eliminatório.
+
+    Retorna ``(trecho_casado, padrao_regex)`` ou ``None``.
+    """
+    if not title or not title.strip():
+        return None
+    for pattern in patterns:
+        if match := re.search(pattern, title, flags=re.IGNORECASE):
+            return match.group(0), pattern
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# Settings
+# --------------------------------------------------------------------------- #
+class Settings(BaseSettings):
+    """Configuração carregada de variáveis de ambiente / ``.env``."""
+
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        case_sensitive=True,
+        extra="ignore",
+    )
+
+    # LLM / OpenRouter
+    OPENROUTER_API_KEY: SecretStr
+    OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
+    TRIAGE_MODEL: str = "meta-llama/llama-3.3-70b-instruct"
+    BROWSER_AGENT_MODEL: str
+
+    # Navegador / Scraping (Playwright & browser-use)
+    # HEADLESS=False por padrão pois o Cloudflare bloqueia fingerprints headless no Glassdoor.
+    CHROMIUM_USER_DATA_DIR: Path
+    CHROMIUM_EXECUTABLE_PATH: Path | None = None
+    HEADLESS: bool = False
+    SCRAPER_MIN_DELAY_SECONDS: float = Field(default=3.0, ge=0.0, le=60.0)
+    SCRAPER_MAX_DELAY_SECONDS: float = Field(default=8.0, ge=0.0, le=120.0)
+    SCRAPER_NAV_TIMEOUT_MS: int = Field(default=45_000, ge=5_000, le=180_000)
+
+    # Filtro preventivo de títulos (descarta antes do LLM) e corte de triagem
+    TITLE_EXCLUDE_PATTERNS: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: list(DEFAULT_TITLE_EXCLUDE_PATTERNS)
+    )
+    TRIAGE_MIN_SCORE: float = Field(default=65.0, ge=0.0, le=100.0)
+    TRIAGE_MAX_REQUIRED_YEARS: int = Field(default=4, ge=0, le=30)
+
+    # Persistência / arquivos locais
+    DATA_DIR: Path = PROJECT_ROOT / "data"
+    DB_PATH: Path = PROJECT_ROOT / "data" / "jobs.db"
+    PROFILE_PATH: Path = PROJECT_ROOT / "data" / "perfil.json"
+    BASE_CV_PATH: Path = PROJECT_ROOT / "data" / "base_cv.md"
+    RESUMES_DIR: Path = PROJECT_ROOT / "data" / "resumes"
+
+    # Resume-Matcher local bridge
+    RESUMEMATCHER_URL: str = "http://127.0.0.1:8000"
+    RESUMEMATCHER_BACKEND_DIR: Path = (
+        PROJECT_ROOT.parent / "Resume-Matcher" / "apps" / "backend"
+    )
+    RESUMEMATCHER_MODEL: str | None = None
+    RESUMEMATCHER_ENABLE_INTERVIEW_PREP: bool = False
+    RESUMEMATCHER_FRONTEND_URL: str = "http://127.0.0.1:3000"
+    RESUMEMATCHER_FRONTEND_DIR: Path = (
+        PROJECT_ROOT.parent / "Resume-Matcher" / "apps" / "frontend"
+    )
+    RESUMEMATCHER_AUTOSTART_FRONTEND: bool = True
+    RESUMEMATCHER_STARTUP_TIMEOUT_SECONDS: float = Field(default=60.0, gt=0)
+    RESUMEMATCHER_REQUEST_TIMEOUT_SECONDS: float = Field(default=300.0, gt=0)
+
+    # Gmail
+    GMAIL_CREDENTIALS_PATH: Path = PROJECT_ROOT / "credentials.json"
+    GMAIL_TOKEN_PATH: Path = PROJECT_ROOT / "token.json"
+    GMAIL_QUERY: str = "label:vagas is:unread"
+
+    # Resolução de links (HTTP)
+    HTTP_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0)
+    HTTP_CONNECT_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0)
+    HTTP_MAX_REDIRECTS: int = Field(default=10, ge=1, le=30)
+    HTTP_MAX_CONCURRENCY: int = Field(default=8, ge=1, le=64)
+    HTTP_MAX_RETRIES: int = Field(default=2, ge=0, le=5)
+
+    @field_validator("TITLE_EXCLUDE_PATTERNS", mode="before")
+    @classmethod
+    def _parse_title_patterns(cls, value: Any) -> list[str]:
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                parsed = json.loads(raw)
+                if not isinstance(parsed, list):
+                    raise ValueError("TITLE_EXCLUDE_PATTERNS JSON deve ser uma lista")
+                items = [str(item).strip() for item in parsed if str(item).strip()]
+            else:
+                items = [part.strip() for part in raw.split(",") if part.strip()]
+        elif isinstance(value, (list, tuple, set)):
+            items = [str(item).strip() for item in value if str(item).strip()]
+        else:
+            raise ValueError("TITLE_EXCLUDE_PATTERNS inválido")
+
+        for pat in items:
+            re.compile(pat, flags=re.IGNORECASE)
+        return items
+
+    @field_validator(
+        "CHROMIUM_USER_DATA_DIR",
+        "CHROMIUM_EXECUTABLE_PATH",
+        "DATA_DIR",
+        "DB_PATH",
+        "PROFILE_PATH",
+        "BASE_CV_PATH",
+        "RESUMES_DIR",
+        "RESUMEMATCHER_BACKEND_DIR",
+        "RESUMEMATCHER_FRONTEND_DIR",
+        "GMAIL_CREDENTIALS_PATH",
+        "GMAIL_TOKEN_PATH",
+        mode="after",
+    )
+    @classmethod
+    def _resolve_path(cls, value: Path | None) -> Path | None:
+        """Expande ``~`` e ancora caminhos relativos na raiz do projeto."""
+        if value is None:
+            return None
+        value = value.expanduser()
+        return value if value.is_absolute() else (PROJECT_ROOT / value).resolve()
+
+    @model_validator(mode="after")
+    def _validate_delay_range(self) -> Settings:
+        if self.SCRAPER_MAX_DELAY_SECONDS < self.SCRAPER_MIN_DELAY_SECONDS:
+            raise ValueError(
+                "SCRAPER_MAX_DELAY_SECONDS deve ser >= SCRAPER_MIN_DELAY_SECONDS"
+            )
+        return self
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Instância única (cacheada) de ``Settings``."""
+    return Settings()  # type: ignore[call-arg]  # campos obrigatórios vêm do ambiente
+
+
+def __getattr__(name: str) -> Any:
+    # Permite ``from src.config import settings`` sem instanciar no import do módulo.
+    if name == "settings":
+        return get_settings()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+# --------------------------------------------------------------------------- #
+# Enums e helpers
+# --------------------------------------------------------------------------- #
+class JobStatus(StrEnum):
+    NEW = "NEW"
+    EXPIRED = "EXPIRED"
+    JD_FETCHED = "JD_FETCHED"
+    TRIAGED_IN = "TRIAGED_IN"
+    TRIAGED_OUT = "TRIAGED_OUT"
+    CV_READY = "CV_READY"
+    HITL_PENDING = "HITL_PENDING"
+    APPLIED = "APPLIED"
+    ERROR = "ERROR"
+
+
+class SourcePlatform(StrEnum):
+    LINKEDIN = "linkedin"
+    GLASSDOOR = "glassdoor"
+    INDEED = "indeed"
+    GUPY = "gupy"
+    NERDIN = "nerdin"
+    OTHER = "other"
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def compute_job_id(canonical_url: str) -> str:
+    """SHA-256 (hex) da URL canônica — chave de deduplicação entre fontes."""
+    return hashlib.sha256(canonical_url.strip().encode("utf-8")).hexdigest()
+
+
+# --------------------------------------------------------------------------- #
+# JobPosting
+# --------------------------------------------------------------------------- #
+class JobPosting(BaseModel):
+    """Vaga de emprego conforme persistida em ``data/jobs.db``."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    id: str = Field(description="SHA-256 hex da canonical_url", min_length=64, max_length=64)
+    canonical_url: str = Field(min_length=1)
+    source_platform: SourcePlatform = SourcePlatform.OTHER
+    title: str | None = None
+    company: str | None = None
+    raw_jd: str | None = None
+    status: JobStatus = JobStatus.NEW
+    match_score: float | None = Field(default=None, ge=0, le=100)
+    ats_score: float | None = Field(default=None, ge=0, le=100)
+    ats_details: dict[str, Any] | None = None
+    missing_requirements: list[str] = Field(default_factory=list)
+    triage_reasoning: str | None = None
+    pdf_path: Path | None = None
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime | None = None
+    last_error: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _derive_id(cls, data: Any) -> Any:
+        """Calcula ``id`` a partir da URL e rejeita ids inconsistentes."""
+        if not isinstance(data, dict) or not data.get("canonical_url"):
+            return data
+        expected = compute_job_id(str(data["canonical_url"]))
+        provided = data.get("id")
+        if not provided:
+            return {**data, "id": expected}
+        if provided != expected:
+            raise ValueError("id não corresponde ao SHA-256 da canonical_url")
+        return data
+
+
+# --------------------------------------------------------------------------- #
+# CandidateProfile
+# --------------------------------------------------------------------------- #
+class _StrictModel(BaseModel):
+    # extra="forbid" pega erros de digitação no perfil.json (ex.: "linkdin").
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class PersonalInfo(_StrictModel):
+    full_name: str
+    preferred_name: str | None = None
+    email: str
+    phone: str = Field(description="Formato E.164, ex.: +5511999999999")
+    date_of_birth: date | None = None
+    nationality: str | None = None
+    pronouns: str | None = None
+    city: str
+    state: str
+    country: str = "Brasil"
+
+
+class ProfessionalLinks(_StrictModel):
+    github: str | None = None
+    linkedin: str | None = None
+    portfolio: str | None = None
+    other: dict[str, str] = Field(default_factory=dict)
+
+
+class SkillItem(_StrictModel):
+    name: str
+    years_of_experience: float = Field(ge=0, le=50)
+    level: Literal["beginner", "basic", "intermediate", "advanced", "expert"]
+    last_used_year: int | None = Field(default=None, ge=1990, le=2100)
+    professional: bool = Field(
+        default=True, description="False se a experiência for apenas acadêmica/pessoal"
+    )
+
+    @field_validator("level", mode="before")
+    @classmethod
+    def _normalize_level(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+
+# Alias retrocompatível com a Fase 1
+TechSkill = SkillItem
+
+
+class TechStack(_StrictModel):
+    primary_role: str = Field(description="Ex.: 'Backend Engineer'")
+    seniority: Literal["intern", "junior", "mid", "senior", "staff", "principal", "lead"]
+    total_years_of_experience: float = Field(ge=0, le=60)
+    skills: list[SkillItem] = Field(default_factory=list)
+    certifications: list[str] = Field(default_factory=list)
+
+
+class ExperienceItem(_StrictModel):
+    role: str
+    company: str
+    employment_type: str | None = None
+    location: str | None = None
+    start_date: str
+    end_date: str | None = None
+    current: bool = False
+    highlights: list[str] = Field(default_factory=list)
+
+
+class EducationItem(_StrictModel):
+    institution: str
+    degree: str
+    field_of_study: str
+    start_date: str
+    end_date: str | None = None
+    status: str | None = None
+    focus_areas: list[str] = Field(default_factory=list)
+
+
+class ProjectItem(_StrictModel):
+    name: str
+    role: str | None = None
+    url: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    current: bool = False
+    highlights: list[str] = Field(default_factory=list)
+
+
+class LanguageSkill(_StrictModel):
+    language: str
+    proficiency: Literal["beginner", "basic", "intermediate", "advanced", "fluent", "native"]
+
+
+class SalaryExpectation(_StrictModel):
+    currency: str = Field(default="BRL", min_length=3, max_length=3)
+    period: Literal["monthly", "yearly", "hourly"] = "monthly"
+    contract_types: list[Literal["CLT", "PJ", "contractor", "internship", "other"]] = Field(
+        default_factory=lambda: ["CLT"]
+    )
+    minimum: float | None = Field(default=None, ge=0)
+    target: float | None = Field(default=None, ge=0)
+    negotiable: bool = True
+
+    @model_validator(mode="after")
+    def _check_range(self) -> SalaryExpectation:
+        if self.minimum is not None and self.target is not None and self.target < self.minimum:
+            raise ValueError("salary.target deve ser >= salary.minimum")
+        return self
+
+
+class WorkAuthorization(_StrictModel):
+    country: str
+    authorized: bool
+    requires_sponsorship: bool = False
+
+
+class LocationPreferences(_StrictModel):
+    current_location: str = Field(description="Ex.: 'São Paulo, SP, Brasil'")
+    work_models: list[Literal["remote", "hybrid", "onsite"]] = Field(
+        default_factory=lambda: ["remote"]
+    )
+    willing_to_relocate: bool = False
+    relocation_targets: list[str] = Field(default_factory=list)
+    accepted_timezones: list[str] = Field(default_factory=list)
+    work_authorization: list[WorkAuthorization] = Field(default_factory=list)
+    notice_period_days: int | None = Field(default=None, ge=0, le=365)
+    available_from: date | None = None
+
+
+class StrictConstraints(_StrictModel):
+    """Regras rígidas que o agente de formulários DEVE respeitar."""
+
+    unknown_answer_policy: Literal["leave_blank_and_flag_hitl", "abort_application"] = (
+        "leave_blank_and_flag_hitl"
+    )
+    never_claim_skills: list[str] = Field(
+        default_factory=list, description="Tecnologias que nunca devem ser declaradas"
+    )
+    require_human_review_for: list[str] = Field(default_factory=list)
+    forbidden_actions: list[str] = Field(default_factory=list)
+    fixed_answers: dict[str, str] = Field(
+        default_factory=dict,
+        description="Respostas literais para perguntas recorrentes (pergunta normalizada -> resposta)",
+    )
+    rules: list[str] = Field(default_factory=list)
+
+
+class CandidateProfile(_StrictModel):
+    schema_version: int = 2
+    target_seniority: list[str] = Field(
+        default_factory=lambda: ["Junior", "Pleno", "Mid-Level"]
+    )
+    personal: PersonalInfo
+    links: ProfessionalLinks
+    tech_stack: TechStack
+    experience: list[ExperienceItem] = Field(default_factory=list)
+    education: list[EducationItem] = Field(default_factory=list)
+    projects: list[ProjectItem] = Field(default_factory=list)
+    languages: list[LanguageSkill] = Field(default_factory=list)
+    salary: SalaryExpectation
+    location: LocationPreferences
+    summary: str | None = None
+    strict_constraints: StrictConstraints = Field(default_factory=StrictConstraints)
+
+    def years_for(self, technology: str) -> float | None:
+        """Anos de experiência declarados para uma tecnologia (case-insensitive)."""
+        needle = technology.casefold()
+        for skill in self.tech_stack.skills:
+            if skill.name.casefold() == needle:
+                return skill.years_of_experience
+        return None
+
+
+def load_candidate_profile(path: Path | None = None) -> CandidateProfile:
+    """Carrega e valida o ``perfil.json`` (schema v1/v2)."""
+    profile_path = path or get_settings().PROFILE_PATH
+    with profile_path.open(encoding="utf-8") as fh:
+        return CandidateProfile.model_validate(json.load(fh))
+
+
+# Alias retrocompatível
+load_profile = load_candidate_profile
