@@ -89,6 +89,7 @@ class Settings(BaseSettings):
     )
     TRIAGE_MIN_SCORE: float = Field(default=65.0, ge=0.0, le=100.0)
     TRIAGE_MAX_REQUIRED_YEARS: int = Field(default=4, ge=0, le=30)
+    MAX_DAILY_APPLICATIONS: int = Field(default=10, ge=1, le=500)
 
     # Persistência / arquivos locais
     DATA_DIR: Path = PROJECT_ROOT / "data"
@@ -245,6 +246,9 @@ class JobPosting(BaseModel):
     missing_requirements: list[str] = Field(default_factory=list)
     triage_reasoning: str | None = None
     pdf_path: Path | None = None
+    hitl_reason: str | None = None
+    hitl_url: str | None = None
+    applied_at: datetime | None = None
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime | None = None
     last_error: str | None = None

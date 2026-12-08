@@ -40,6 +40,9 @@ _TABLE_BODY = f"""(
     missing_requirements TEXT,
     triage_reasoning     TEXT,
     pdf_path             TEXT,
+    hitl_reason          TEXT,
+    hitl_url             TEXT,
+    applied_at           TEXT,
     last_error           TEXT,
     created_at           TEXT NOT NULL,
     updated_at           TEXT NOT NULL
@@ -64,6 +67,9 @@ _COLUMN_LIST: tuple[str, ...] = (
     "missing_requirements",
     "triage_reasoning",
     "pdf_path",
+    "hitl_reason",
+    "hitl_url",
+    "applied_at",
     "last_error",
     "created_at",
     "updated_at",
@@ -225,9 +231,11 @@ class JobRepository:
             if ats_details is not None
             else None
         )
+        clear_hitl = status in (JobStatus.CV_READY, JobStatus.EXPIRED)
+        hitl_sql = ", hitl_reason = NULL, hitl_url = NULL" if clear_hitl else ""
         with self._transaction() as conn:
             cur = conn.execute(
-                """
+                f"""
                 UPDATE jobs
                    SET status      = ?,
                        match_score = COALESCE(?, match_score),
@@ -236,6 +244,7 @@ class JobRepository:
                        pdf_path    = COALESCE(?, pdf_path),
                        last_error  = ?,
                        updated_at  = ?
+                       {hitl_sql}
                  WHERE id = ?
                 """,
                 (
@@ -367,6 +376,61 @@ class JobRepository:
             )
         return cur.rowcount == 1
 
+    def mark_hitl_pending(self, job_id: str, reason: str, current_url: str) -> bool:
+        """Marca a vaga como ``HITL_PENDING`` registrando motivo e URL atual."""
+        cleaned_reason = reason.strip() or "Revisão humana solicitada"
+        cleaned_url = current_url.strip()
+        with self._transaction() as conn:
+            cur = conn.execute(
+                """
+                UPDATE jobs
+                   SET status      = ?,
+                       hitl_reason = ?,
+                       hitl_url    = ?,
+                       last_error  = NULL,
+                       updated_at  = ?
+                 WHERE id = ?
+                """,
+                (
+                    JobStatus.HITL_PENDING.value,
+                    cleaned_reason,
+                    cleaned_url or None,
+                    utcnow().isoformat(),
+                    job_id,
+                ),
+            )
+        updated = cur.rowcount == 1
+        if not updated:
+            logger.warning("mark_hitl_pending: vaga inexistente", extra={"job_id": job_id})
+        return updated
+
+    def mark_applied(self, job_id: str) -> bool:
+        """Marca a vaga como ``APPLIED`` e registra ``applied_at`` em UTC."""
+        now_iso = utcnow().isoformat()
+        with self._transaction() as conn:
+            cur = conn.execute(
+                """
+                UPDATE jobs
+                   SET status      = ?,
+                       applied_at  = ?,
+                       hitl_reason = NULL,
+                       hitl_url    = NULL,
+                       last_error  = NULL,
+                       updated_at  = ?
+                 WHERE id = ?
+                """,
+                (
+                    JobStatus.APPLIED.value,
+                    now_iso,
+                    now_iso,
+                    job_id,
+                ),
+            )
+        updated = cur.rowcount == 1
+        if not updated:
+            logger.warning("mark_applied: vaga inexistente", extra={"job_id": job_id})
+        return updated
+
     # ------------------------------------------------------------------ #
     # Leitura
     # ------------------------------------------------------------------ #
@@ -415,6 +479,89 @@ class JobRepository:
             counts[JobStatus(row["status"])] = row["n"]
         return counts
 
+    def count_applied_today(self) -> int:
+        """Conta vagas marcadas como ``APPLIED`` na data UTC atual."""
+        today_utc = utcnow().date().isoformat()
+        row = self.conn.execute(
+            """
+            SELECT COUNT(*) AS n
+              FROM jobs
+             WHERE status = ?
+               AND applied_at IS NOT NULL
+               AND substr(applied_at, 1, 10) = ?
+            """,
+            (JobStatus.APPLIED.value, today_utc),
+        ).fetchone()
+        return int(row["n"]) if row else 0
+
+    def list_ready_to_apply(
+        self,
+        limit: int | None = None,
+        job_id: str | None = None,
+        *,
+        include_hitl: bool = False,
+        include_errors: bool = False,
+    ) -> list[JobPosting]:
+        """Lista vagas elegíveis para candidatura (``CV_READY``, e opcionalmente ``HITL_PENDING``/``ERROR``)."""
+        allowed_statuses = [JobStatus.CV_READY.value]
+        if include_hitl:
+            allowed_statuses.append(JobStatus.HITL_PENDING.value)
+        if include_errors:
+            allowed_statuses.append(JobStatus.ERROR.value)
+
+        placeholders = ", ".join("?" for _ in allowed_statuses)
+        base_where = (
+            f"status IN ({placeholders}) "
+            "AND (status = ? OR (pdf_path IS NOT NULL AND trim(pdf_path) != ''))"
+        )
+        params: list[object] = [*allowed_statuses, JobStatus.CV_READY.value]
+
+        if job_id is not None:
+            row = self.conn.execute(
+                f"SELECT {_COLUMNS} FROM jobs WHERE id = ? AND {base_where}",
+                (job_id, *params),
+            ).fetchone()
+            return [_row_to_job(row)] if row else []
+
+        sql = (
+            f"SELECT {_COLUMNS} FROM jobs WHERE {base_where} "
+            "ORDER BY CASE status WHEN 'CV_READY' THEN 0 WHEN 'HITL_PENDING' THEN 1 ELSE 2 END, "
+            "created_at ASC"
+        )
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        return [_row_to_job(r) for r in self.conn.execute(sql, params).fetchall()]
+
+    def list_recent_jobs(self, limit: int = 10) -> list[JobPosting]:
+        """Lista as vagas atualizadas mais recentemente."""
+        sql = (
+            f"SELECT {_COLUMNS} FROM jobs "
+            "ORDER BY updated_at DESC, created_at DESC LIMIT ?"
+        )
+        return [_row_to_job(r) for r in self.conn.execute(sql, (int(limit),)).fetchall()]
+
+    def get_pipeline_summary(self) -> dict[str, Any]:
+        """Retorna contagem por status, total, aplicadas hoje e médias de scores."""
+        counts = {status.value: count for status, count in self.count_by_status().items()}
+        row = self.conn.execute(
+            """
+            SELECT COUNT(*) AS total,
+                   AVG(match_score) AS avg_match,
+                   AVG(ats_score) AS avg_ats
+              FROM jobs
+            """
+        ).fetchone()
+        avg_match = round(float(row["avg_match"]), 2) if row and row["avg_match"] is not None else None
+        avg_ats = round(float(row["avg_ats"]), 2) if row and row["avg_ats"] is not None else None
+        return {
+            "counts": counts,
+            "total_jobs": int(row["total"]) if row else 0,
+            "applied_today": self.count_applied_today(),
+            "avg_match_score": avg_match,
+            "avg_ats_score": avg_ats,
+        }
+
 
 # ---------------------------------------------------------------------- #
 # Mapeamento linha <-> modelo
@@ -456,6 +603,9 @@ def _job_to_row(job: JobPosting) -> tuple[object, ...]:
         missing_json,
         job.triage_reasoning,
         str(job.pdf_path) if job.pdf_path else None,
+        job.hitl_reason,
+        job.hitl_url,
+        job.applied_at.isoformat() if job.applied_at else None,
         job.last_error,
         job.created_at.isoformat(),
         updated_at.isoformat(),
@@ -495,6 +645,9 @@ def _row_to_job(row: sqlite3.Row) -> JobPosting:
         missing_requirements=missing,
         triage_reasoning=row["triage_reasoning"],
         pdf_path=Path(row["pdf_path"]) if row["pdf_path"] else None,
+        hitl_reason=row["hitl_reason"],
+        hitl_url=row["hitl_url"],
+        applied_at=datetime.fromisoformat(row["applied_at"]) if row["applied_at"] else None,
         last_error=row["last_error"],
         created_at=datetime.fromisoformat(row["created_at"]),
         updated_at=datetime.fromisoformat(row["updated_at"]),

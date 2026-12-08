@@ -17,10 +17,12 @@ import sys
 
 from pydantic import ValidationError
 
+from src.agent.applicator import ApplicationError, ApplicationReport, apply_for_ready_jobs
 from src.config import Settings, get_settings
 from src.db import JobRepository
 from src.ingestion.gmail_client import GmailAuthError, IngestionReport, ingest_job_alerts
 from src.logging_utils import configure_logging
+from src.mcp_server import run_mcp_stdio
 from src.resume.matcher_bridge import (
     ResumeBuildReport,
     ResumeMatcherError,
@@ -127,6 +129,64 @@ def build_parser() -> argparse.ArgumentParser:
         help="Sobrescreve HEADLESS do .env na etapa fetch-jd",
     )
 
+    apply_cmd = sub.add_parser(
+        "apply",
+        help="Fase 3: Executa candidaturas (browser-use) para vagas CV_READY",
+    )
+    apply_cmd.add_argument(
+        "--max-jobs",
+        type=_positive_int,
+        default=None,
+        help="Limita a quantidade de vagas processadas",
+    )
+    apply_cmd.add_argument(
+        "--auto-submit",
+        action="store_true",
+        help="Permite envio automático na tela final (padrão: HITL antes do envio)",
+    )
+    apply_cmd.add_argument(
+        "--job-id",
+        type=str,
+        default=None,
+        help="Processa apenas a vaga CV_READY com este ID",
+    )
+    apply_cmd.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Monta o plano e o prompt completo sem abrir Chromium ou chamar OpenRouter",
+    )
+    apply_cmd.add_argument(
+        "--retry-hitl",
+        action="store_true",
+        help="Inclui vagas em HITL_PENDING na fila do apply",
+    )
+    apply_cmd.add_argument(
+        "--retry-errors",
+        action="store_true",
+        help="Inclui vagas em ERROR (com PDF gerado) na fila do apply",
+    )
+    apply_cmd.add_argument(
+        "--no-interactive",
+        action="store_true",
+        help="Não pausa no terminal para resolver CAPTCHA/login; envia direto para HITL_PENDING",
+    )
+
+    sub.add_parser(
+        "mcp",
+        help="Fase 3: Inicia o servidor MCP em transporte stdio",
+    )
+
+    status_cmd = sub.add_parser(
+        "status",
+        help="Fase 3: Exibe tabela resumida do banco e últimas vagas processadas",
+    )
+    status_cmd.add_argument(
+        "--limit",
+        type=_positive_int,
+        default=10,
+        help="Quantidade de vagas recentes listadas na auditoria (padrão: 10)",
+    )
+
     return parser
 
 
@@ -195,6 +255,63 @@ def _print_build_cv_summary(report: ResumeBuildReport) -> None:
     print("\n".join(lines), file=sys.stderr)
 
 
+def _print_apply_summary(report: ApplicationReport, *, dry_run: bool) -> None:
+    mode = "DRY-RUN" if dry_run else "LIVE"
+    limit_note = " | LIMITE DIÁRIO ATINGIDO" if report.daily_limit_reached else ""
+    expired_note = f" | Expiradas: {report.expired}" if report.expired else ""
+    lines = [
+        f"\n[apply:{mode}] Elegíveis: {report.jobs_ready} | "
+        f"Enviadas (APPLIED): {report.applied} | HITL: {report.hitl_pending}"
+        f"{expired_note} | Dry-run: {report.dry_run_count} | Erros: {report.jobs_failed} | "
+        f"Puladas (limite): {report.skipped_daily_limit}{limit_note}"
+    ]
+    for plan in report.dry_run_plans:
+        lines.append(
+            f"  - [dry-run] {plan.get('title') or plan.get('job_id')} | "
+            f"empresa={plan.get('company')} | pdf={plan.get('pdf_path')}"
+        )
+    print("\n".join(lines), file=sys.stderr)
+
+
+def format_status_table(settings: Settings, repository: JobRepository, *, limit: int = 10) -> str:
+    """Formata tabela resumida do banco e das últimas vagas processadas."""
+    summary = repository.get_pipeline_summary()
+    counts: dict[str, int] = summary["counts"]
+    avg_match = f"{summary['avg_match_score']:.1f}" if summary["avg_match_score"] is not None else "-"
+    avg_ats = f"{summary['avg_ats_score']:.1f}" if summary["avg_ats_score"] is not None else "-"
+
+    lines = [
+        f"=== job-agent status (total={summary['total_jobs']} | "
+        f"aplicadas hoje={summary['applied_today']}/{settings.MAX_DAILY_APPLICATIONS} | "
+        f"média match={avg_match} | média ATS={avg_ats}) ===",
+        "Status        | Qtd",
+        "--------------+-----",
+    ]
+    for status_name, count in counts.items():
+        lines.append(f"{status_name:<13} | {count}")
+
+    recent = repository.list_recent_jobs(limit=limit)
+    if recent:
+        lines.extend(
+            [
+                "",
+                f"=== Últimas {len(recent)} vagas processadas ===",
+                f"{'ID':<12} | {'Status':<12} | {'Match':>5} | {'ATS':>5} | {'Título / Empresa'}",
+                f"{'-'*12}-+-{'-'*12}-+-{'-'*5}-+-{'-'*5}-+-{'-'*40}",
+            ]
+        )
+        for job in recent:
+            m_str = f"{job.match_score:.1f}" if job.match_score is not None else "-"
+            a_str = f"{job.ats_score:.1f}" if job.ats_score is not None else "-"
+            label = f"{job.title or '(sem título)'} @ {job.company or '(sem empresa)'}"
+            lines.append(
+                f"{job.id[:12]:<12} | {job.status.value:<12} | {m_str:>5} | {a_str:>5} | {label[:60]}"
+            )
+            if job.hitl_reason:
+                lines.append(f"  -> HITL: {job.hitl_reason} ({job.hitl_url or job.canonical_url})")
+    return "\n".join(lines)
+
+
 async def _cmd_ingest(settings: Settings, args: argparse.Namespace) -> int:
     with JobRepository(settings.DB_PATH) as repo:
         report = await ingest_job_alerts(
@@ -253,6 +370,33 @@ async def _cmd_build_cv(settings: Settings, args: argparse.Namespace) -> int:
     logger.info("geração de CVs concluída", extra={**report.as_dict(), "db_totals": totals})
     _print_build_cv_summary(report)
     return EXIT_PARTIAL if report.jobs_failed else EXIT_OK
+
+
+async def _cmd_apply(settings: Settings, args: argparse.Namespace) -> int:
+    interactive = sys.stdin.isatty() and not args.no_interactive
+    with JobRepository(settings.DB_PATH) as repo:
+        report = await apply_for_ready_jobs(
+            settings=settings,
+            repository=repo,
+            max_jobs=args.max_jobs,
+            job_id=args.job_id,
+            dry_run=args.dry_run,
+            auto_submit=args.auto_submit,
+            interactive=interactive,
+            retry_hitl=args.retry_hitl,
+            retry_errors=args.retry_errors,
+        )
+        totals = _format_db_totals(repo)
+
+    logger.info("execução de candidaturas concluída", extra={**report.as_dict(), "db_totals": totals})
+    _print_apply_summary(report, dry_run=args.dry_run)
+    return EXIT_PARTIAL if report.jobs_failed else EXIT_OK
+
+
+def _cmd_status(settings: Settings, args: argparse.Namespace) -> int:
+    with JobRepository(settings.DB_PATH) as repo:
+        print(format_status_table(settings, repo, limit=args.limit))
+    return EXIT_OK
 
 
 async def _cmd_pipeline(settings: Settings, args: argparse.Namespace) -> int:
@@ -333,10 +477,17 @@ def main(argv: list[str] | None = None) -> int:
                 return asyncio.run(_cmd_build_cv(settings, args))
             case "pipeline":
                 return asyncio.run(_cmd_pipeline(settings, args))
+            case "apply":
+                return asyncio.run(_cmd_apply(settings, args))
+            case "mcp":
+                run_mcp_stdio()
+                return EXIT_OK
+            case "status":
+                return _cmd_status(settings, args)
     except ValidationError as exc:
         logger.error("configuração inválida (.env)", extra={"errors": exc.errors(include_url=False)})
         return EXIT_CONFIG
-    except (GmailAuthError, ResumeMatcherError, FileNotFoundError) as exc:
+    except (GmailAuthError, ResumeMatcherError, ApplicationError, FileNotFoundError) as exc:
         logger.error("erro de execução/configuração", extra={"error": str(exc)})
         return EXIT_CONFIG
     except KeyboardInterrupt:
