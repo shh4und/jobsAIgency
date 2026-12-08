@@ -14,11 +14,17 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 os.environ.setdefault("BROWSER_USE_SETUP_LOGGING", "false")
 
 from src.config import CandidateProfile, JobPosting, JobStatus, Settings, load_candidate_profile
 from src.db import JobRepository
+from src.logging_utils import (
+    attach_session_file_handler,
+    get_active_session,
+    save_session_artifact,
+)
 
 if TYPE_CHECKING:
     from browser_use import Browser, ChatOpenAI
@@ -74,6 +80,105 @@ _GUARD_PROBE_JS = r"""(() => {
     text: bodyText.replace(/\s+/g, ' ').trim().slice(0, 3500)
   });
 })()"""
+_PAGE_CATALOG_JS = r"""(() => {
+  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const findLabel = (el) => {
+    try {
+      if (el.labels && el.labels.length > 0) {
+        return clean(Array.from(el.labels).map((l) => l.innerText || l.textContent).join(' ')).slice(0, 140);
+      }
+    } catch (_) {}
+    const fs = el.closest && el.closest('fieldset');
+    if (fs) {
+      const lg = fs.querySelector('legend');
+      if (lg) return clean(lg.innerText || lg.textContent).slice(0, 140);
+    }
+    return '';
+  };
+  const sel = 'input, textarea, select, button, a[href], [role="button"], [role="radio"], [role="checkbox"], fieldset';
+  const controls = Array.from(document.querySelectorAll(sel)).slice(0, 120).map((el) => {
+    const tag = (el.tagName || '').toLowerCase();
+    const item = { tag };
+    const type = el.getAttribute && el.getAttribute('type');
+    if (type) item.type = type;
+    if (el.id) item.id = el.id;
+    const name = el.getAttribute && el.getAttribute('name');
+    if (name) item.name = name;
+    const role = el.getAttribute && el.getAttribute('role');
+    if (role) item.role = role;
+    const aria = el.getAttribute && el.getAttribute('aria-label');
+    if (aria) item.aria_label = clean(aria).slice(0, 140);
+    const ph = el.getAttribute && el.getAttribute('placeholder');
+    if (ph) item.placeholder = clean(ph).slice(0, 120);
+    const lbl = findLabel(el);
+    if (lbl) item.label = lbl;
+    if (tag === 'select') {
+      const opts = Array.from(el.options || []).slice(0, 8).map((o) => clean(o.text || o.label)).filter(Boolean);
+      item.options_count = (el.options || []).length;
+      if (opts.length) item.sample_options = opts;
+    } else if (tag === 'button' || tag === 'a' || role === 'button') {
+      const txt = clean(el.innerText || el.textContent).slice(0, 120);
+      if (txt) item.text = txt;
+    } else if (tag === 'fieldset') {
+      const lg = el.querySelector('legend');
+      if (lg) item.legend = clean(lg.innerText || lg.textContent).slice(0, 140);
+    }
+    if (el.disabled) item.disabled = true;
+    if (el.required) item.required = true;
+    return item;
+  });
+  const bodyText = (document.body && document.body.innerText) ? document.body.innerText : '';
+  return JSON.stringify({
+    url: location.href || '',
+    title: document.title || '',
+    ready: document.readyState || '',
+    visible_text: bodyText.replace(/\s+/g, ' ').trim().slice(0, 4000),
+    controls
+  });
+})()"""
+
+
+def _host_slug(url: str) -> str:
+    host = (urlsplit(url).hostname or "unknown").strip().lower()
+    return host.replace(":", "_") or "unknown"
+
+
+def _serialize_agent_history(result: Any, agent: Any) -> dict[str, Any]:
+    """Serializa ``AgentHistoryList`` (ou ``agent._history`` parcial) sem blobs base64."""
+    raw_messages = getattr(result, "messages", None)
+    if raw_messages is None and agent is not None:
+        raw_messages = getattr(agent, "_history", None)
+
+    serialized_messages: list[Any] = []
+    if isinstance(raw_messages, list):
+        for msg in raw_messages:
+            if hasattr(msg, "model_dump"):
+                serialized_messages.append(msg.model_dump(mode="json"))
+            elif isinstance(msg, dict):
+                serialized_messages.append(msg)
+            else:
+                serialized_messages.append(repr(msg))
+
+    usage_val = getattr(result, "usage", None)
+    usage_dict = dict(usage_val) if isinstance(usage_val, dict) else (dict(vars(usage_val)) if usage_val is not None and hasattr(usage_val, "__dict__") else None)
+    if usage_val is not None and hasattr(usage_val, "items") and usage_dict is None:
+        try:
+            usage_dict = dict(usage_val.items())
+        except Exception:
+            usage_dict = None
+
+    return {
+        "status": getattr(result, "status", None),
+        "success": getattr(result, "success", None),
+        "steps": getattr(result, "steps", None),
+        "duration_s": getattr(result, "duration_s", None),
+        "cost_usd": getattr(result, "cost_usd", None),
+        "usage": usage_dict,
+        "text": getattr(result, "text", None),
+        "partial": getattr(result, "partial", None),
+        "error": getattr(result, "error", None),
+        "messages": serialized_messages,
+    }
 _ULTRAFAST_SYSTEM_EXTENSION = (
     "Regras operacionais obrigatórias para candidaturas:\n"
     "1. No REPL Python em mode='ultrafast', use sempre `bu.state(max=3000)`, `bu.click(id)` "
@@ -375,6 +480,7 @@ class JobApplicator:
             return job.status
 
         from browser_use import ActionResult, Tools
+        attach_session_file_handler("browser_use")
 
         owns_browser = browser is None and browser_provider is None
         if browser is None:
@@ -399,7 +505,9 @@ class JobApplicator:
             "current_url": None,
         }
         preserve_hitl_tabs = False
+        agent: Any = None
         agent_task: asyncio.Task[Any] | None = None
+        result: Any = None
         main_loop = asyncio.get_running_loop()
 
         try:
@@ -556,7 +664,20 @@ class JobApplicator:
                 tools=tools,
             )
 
-            result: Any = None
+            logger.debug(
+                "apply: iniciando agente",
+                extra={
+                    "job_id": job.id,
+                    "title": job.title,
+                    "company": job.company,
+                    "model": getattr(self._settings, "BROWSER_AGENT_MODEL", None),
+                    "mode": getattr(self._settings, "BROWSER_AGENT_MODE", "ultrafast"),
+                    "auto_submit": self._auto_submit,
+                    "max_steps": self._max_steps,
+                    "guard_navigated": guard_navigated,
+                    "prompt_chars": len(agent_prompt),
+                },
+            )
             agent_task = asyncio.create_task(agent.run(max_steps=self._max_steps))
             try:
                 result = await agent_task
@@ -635,6 +756,49 @@ class JobApplicator:
                 await self._safe_stop_browser(browser)
             raise ApplicationError("agente encerrou sem concluir a candidatura")
         finally:
+            if agent is not None and get_active_session() is not None:
+                history_payload = _serialize_agent_history(result, agent)
+                transcript_path = save_session_artifact(
+                    f"{job.id[:12]}_transcript.json",
+                    {
+                        "job_id": job.id,
+                        "title": job.title,
+                        "company": job.company,
+                        "canonical_url": job.canonical_url,
+                        "model": getattr(self._settings, "BROWSER_AGENT_MODEL", None),
+                        "mode": getattr(self._settings, "BROWSER_AGENT_MODE", "ultrafast"),
+                        "hitl_state": hitl_state,
+                        "expired_state": expired_state,
+                        "already_applied_state": already_applied_state,
+                        **history_payload,
+                    },
+                )
+                post_catalog = await self._capture_page_catalog(browser, job.canonical_url)
+                post_page_path: Path | None = None
+                if post_catalog is not None:
+                    post_url = str(post_catalog.get("url") or job.canonical_url)
+                    post_page_path = save_session_artifact(
+                        f"{job.id[:12]}_post_{_host_slug(post_url)}.json",
+                        {
+                            "job_id": job.id,
+                            "canonical_url": job.canonical_url,
+                            **post_catalog,
+                        },
+                    )
+                logger.debug(
+                    "apply: resumo da execução do agente",
+                    extra={
+                        "job_id": job.id,
+                        "model": getattr(self._settings, "BROWSER_AGENT_MODEL", None),
+                        "agent_status": history_payload.get("status"),
+                        "steps": history_payload.get("steps"),
+                        "duration_s": history_payload.get("duration_s"),
+                        "usage": history_payload.get("usage"),
+                        "cost_usd": history_payload.get("cost_usd"),
+                        "transcript_file": str(transcript_path) if transcript_path else None,
+                        "post_page_file": str(post_page_path) if post_page_path else None,
+                    },
+                )
             if not owns_browser:
                 await self._reset_shared_browser_between_jobs(
                     browser,
@@ -873,7 +1037,38 @@ class JobApplicator:
 
             label = str(getattr(choice_res, "choice", "") or "").strip()
             confidence = float(getattr(choice_res, "confidence", 0.0) or 0.0)
+            probabilities = getattr(choice_res, "probabilities", None)
             current_url = str(snapshot.get("url") or job.canonical_url)
+
+            guard_page_path: Path | None = None
+            if get_active_session() is not None:
+                guard_page_path = save_session_artifact(
+                    f"{job.id[:12]}_guard_{_host_slug(current_url)}.json",
+                    {
+                        "job_id": job.id,
+                        "canonical_url": job.canonical_url,
+                        "current_url": current_url,
+                        "title": snapshot.get("title"),
+                        "dialog": snapshot.get("dialog"),
+                        "visible_text": snapshot.get("visible_text"),
+                        "guard_choice": label,
+                        "guard_confidence": confidence,
+                        "guard_probabilities": probabilities,
+                    },
+                )
+
+            logger.debug(
+                "guardrail Jev decisão",
+                extra={
+                    "job_id": job.id,
+                    "url": current_url,
+                    "page_title": snapshot.get("title"),
+                    "choice": label,
+                    "confidence": confidence,
+                    "probabilities": probabilities,
+                    "guard_page_file": str(guard_page_path) if guard_page_path else None,
+                },
+            )
 
             if confidence < self._guard_min_confidence:
                 logger.info(
@@ -976,6 +1171,7 @@ class JobApplicator:
         tools: Any,
     ) -> Any:
         from browser_use import Agent
+        attach_session_file_handler("browser_use")
 
         factory = self._agent_factory if self._agent_factory is not None else Agent
         kwargs: dict[str, Any] = {
@@ -1006,6 +1202,71 @@ class JobApplicator:
             if accepts_var_kw or key in params:
                 kwargs[key] = value
         return factory(**kwargs)
+
+    async def _capture_page_catalog(
+        self,
+        browser: Any,
+        fallback_url: str,
+    ) -> dict[str, Any] | None:
+        """Captura URL, título, abas abertas e esquema estrutural dos controles da página atual."""
+        daemon_name = getattr(browser, "name", None)
+        browser_env = getattr(browser, "_env", None)
+        if not isinstance(daemon_name, str) or not daemon_name or browser_env is None:
+            return None
+
+        def _catalog_sync() -> dict[str, Any] | None:
+            from browser_use.browser.browser import _daemon_cdp, _daemon_request
+
+            open_tabs: list[dict[str, str]] = []
+            with contextlib.suppress(Exception):
+                targets = _daemon_cdp(daemon_name, "Target.getTargets").get(
+                    "targetInfos", []
+                )
+                for target in targets:
+                    if target.get("type") == "page":
+                        open_tabs.append(
+                            {
+                                "target_id": str(target.get("targetId") or ""),
+                                "url": str(target.get("url") or ""),
+                                "title": str(target.get("title") or ""),
+                            }
+                        )
+
+            cur_tab: dict[str, Any] = {}
+            with contextlib.suppress(Exception):
+                cur_tab = _daemon_request(daemon_name, {"meta": "current_tab"}, timeout=2.0)
+
+            dom_data: dict[str, Any] = {}
+            with contextlib.suppress(Exception):
+                eval_res = _daemon_cdp(
+                    daemon_name,
+                    "Runtime.evaluate",
+                    expression=_PAGE_CATALOG_JS,
+                    returnByValue=True,
+                )
+                raw_val = (eval_res.get("result") or {}).get("value")
+                if isinstance(raw_val, str) and raw_val:
+                    parsed = json.loads(raw_val)
+                    if isinstance(parsed, dict):
+                        dom_data = parsed
+
+            if not dom_data and not open_tabs and not cur_tab:
+                return None
+
+            return {
+                "url": str(dom_data.get("url") or cur_tab.get("url") or fallback_url),
+                "title": str(dom_data.get("title") or cur_tab.get("title") or ""),
+                "ready": str(dom_data.get("ready") or ""),
+                "open_tabs": open_tabs,
+                "visible_text": str(dom_data.get("visible_text") or ""),
+                "controls": dom_data.get("controls") or [],
+            }
+
+        try:
+            return await asyncio.to_thread(_catalog_sync)
+        except Exception:
+            logger.debug("falha não-crítica ao catalogar página pós-execução", exc_info=True)
+            return None
 
     @staticmethod
     async def _close_agent_repl(agent: Any, browser: Any) -> None:

@@ -1327,6 +1327,19 @@ class ResumeMatcherBridge:
             pdf_bytes = await self._render_html_to_pdf_bytes(html_doc)
 
         _write_and_validate_pdf(pdf_path, pdf_bytes)
+        logger.debug(
+            "Resume-Matcher CV gerado",
+            extra={
+                "job_id": job.id,
+                "rm_job_id": rm_job_id,
+                "tailored_resume_id": tailored_resume_id,
+                "headline_applied": headline_applied,
+                "ats_score": ats_score,
+                "used_backend_pdf": used_backend_pdf,
+                "ats_details": ats_details,
+                "pdf_path": str(pdf_path),
+            },
+        )
         return TailoredBuildResult(
             pdf_path=pdf_path,
             used_backend_pdf=used_backend_pdf,
