@@ -26,7 +26,7 @@ from src.config import (
     match_excluded_title,
 )
 from src.db import JobRepository
-from src.ingestion.link_resolver import LinkResolver, extract_links, should_discard_url
+from src.ingestion.link_resolver import LinkResolver, extract_links, is_job_url, should_discard_url
 from src.resume.matcher_bridge import (
     ResumeMatcherBridge,
     build_pdf_query_params,
@@ -187,6 +187,7 @@ class TestLinkResolverFilters(unittest.IsolatedAsyncioTestCase):
             "https://www.glassdoor.com.br/Vaga/sao-paulo-python-vagas-SRCH_IL.0,9.htm",
             "https://www.glassdoor.com.br/job-listing/dev-sem-id.htm",
             "https://www.linkedin.com/jobs/search/?keywords=python",
+            "https://www.linkedin.com/comm/jobs/search-results/?keywords=python&geoId=106155080",
             "https://br.indeed.com/empregos-desenvolvedor-python",
             "https://portal.exemplo.com.br/vagas-backend",
             "https://portal.exemplo.com.br/alerts",
@@ -218,6 +219,48 @@ class TestLinkResolverFilters(unittest.IsolatedAsyncioTestCase):
             ["https://www.glassdoor.com.br/partner/jobListing.htm?jobListingId=1009888777"],
         )
         self.assertEqual(hits, [])
+
+    async def test_relative_redirect_target_unwrapped_safely_and_relative_url_rejected(self) -> None:
+        self.assertFalse(is_job_url("/jobs/search-results?keywords=python"))
+
+        def transport(req: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                302,
+                headers={
+                    "location": (
+                        "https://www.linkedin.com/uas/login"
+                        "?session_redirect=%2Fjobs%2Fview%2F4499112233%3Ftrk%3Dfoo"
+                    )
+                },
+            )
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(transport), follow_redirects=False)
+        async with LinkResolver(client=client, skip_network_for_known_jobs=False) as resolver:
+            res = await resolver.resolve("https://tracker.exemplo.test/click/123")
+            bad = await resolver.resolve(
+                "https://www.linkedin.com/uas/login?session_redirect=%2Fjobs%2Fsearch-results%3Fkeywords%3Dpy"
+            )
+        await client.aclose()
+
+        self.assertTrue(res.is_job)
+        self.assertEqual(res.canonical_url, "https://www.linkedin.com/jobs/view/4499112233")
+        self.assertFalse(bad.is_job)
+
+    async def test_reset_page_opens_new_tab_before_closing_old_tab(self) -> None:
+        events: list[str] = []
+
+        class FakePage:
+            async def close(self) -> None:
+                events.append("close_old")
+
+        class FakeContext:
+            async def new_page(self) -> object:
+                events.append("new_page")
+                return object()
+
+        new_tab = await JDExtractor._reset_page(FakeContext(), FakePage())  # type: ignore[arg-type]
+        self.assertIsNotNone(new_tab)
+        self.assertEqual(events, ["new_page", "close_old"])
 
 
 class TestJDExtractorBrowser(unittest.IsolatedAsyncioTestCase):
