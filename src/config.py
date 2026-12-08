@@ -73,6 +73,18 @@ class Settings(BaseSettings):
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
     TRIAGE_MODEL: str = "meta-llama/llama-3.3-70b-instruct"
     BROWSER_AGENT_MODEL: str
+    BROWSER_AGENT_MODE: str = "ultrafast"
+
+    # TypeSafe Jev (System 1) & Concorrência de Triagem
+    TRIAGE_CONCURRENCY: int = Field(default=4, ge=1, le=32)
+    JEV_ENABLED: bool = True
+    JEV_MODEL: str = "~typesafe/jev-latest"
+    JEV_DECISIONS_URL: str = "https://openrouter.ai/api/alpha/decisions"
+    JEV_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0)
+    JEV_CONCURRENCY: int = Field(default=8, ge=1, le=64)
+    JEV_TRIAGE_MODE: Literal["pre_filter", "only"] = "pre_filter"
+    JEV_PREFILTER_MIN_SCORE: float = Field(default=0.35, ge=0.0, le=1.0)
+    JEV_BROWSER_GUARD_ENABLED: bool = True
 
     # Navegador / Scraping (Playwright & browser-use)
     # HEADLESS=False por padrão pois o Cloudflare bloqueia fingerprints headless no Glassdoor.
