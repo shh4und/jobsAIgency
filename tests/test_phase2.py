@@ -894,8 +894,8 @@ Na CI&T, a inclusão começa no primeiro contato. Se você é pessoa com defici�
                         200,
                         json={
                             "job_id": "j1",
-                            "role": "Desenvolvedor Pleno Backend - Remoto",
-                            "job_keywords": {"role": "Desenvolvedor Pleno Backend - Remoto"},
+                            "role": "Pleno Backend",
+                            "job_keywords": {"role": "Pleno Backend"},
                         },
                     )
                 if p == "/api/v1/resumes/t1" and req.method == "PATCH":
