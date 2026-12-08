@@ -21,7 +21,12 @@ from src.agent.applicator import ApplicationError, ApplicationReport, apply_for_
 from src.config import Settings, get_settings
 from src.db import JobRepository
 from src.ingestion.gmail_client import GmailAuthError, IngestionReport, ingest_job_alerts
-from src.logging_utils import configure_logging
+from src.logging_utils import (
+    SessionRunContext,
+    close_session_logging,
+    configure_logging,
+    start_session_logging,
+)
 from src.mcp_server import run_mcp_stdio
 from src.resume.matcher_bridge import (
     ResumeBuildReport,
@@ -53,6 +58,11 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
     )
     parser.add_argument("--log-format", default="text", choices=["text", "json"])
+    parser.add_argument(
+        "--no-session-log",
+        action="store_true",
+        help="Desativa a gravação do log DEBUG da sessão em data/logs/sessions/",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     ingest = sub.add_parser("ingest", help="Fase 1: Gmail (GMAIL_QUERY) -> SQLite")
@@ -491,28 +501,60 @@ async def _cmd_pipeline(settings: Settings, args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import time as _time
+
     args = build_parser().parse_args(argv)
     configure_logging(args.log_level, args.log_format)
+    session_ctx: SessionRunContext | None = None
+    started = _time.perf_counter()
+    exit_code = EXIT_CONFIG
     try:
         settings = get_settings()
+        if (
+            settings.SESSION_LOGS_ENABLED
+            and not getattr(args, "no_session_log", False)
+            and args.command not in {"mcp", "status"}
+        ):
+            session_ctx = start_session_logging(
+                args.command,
+                settings.SESSION_LOGS_DIR,
+                stderr_level=args.log_level,
+                stderr_fmt=args.log_format,
+                file_level="DEBUG",
+            )
+            logger.info(
+                "sessão iniciada",
+                extra={
+                    "session_id": session_ctx.session_id,
+                    "command": args.command,
+                    "jsonl_path": str(session_ctx.jsonl_path),
+                    "cli_args": {
+                        k: v
+                        for k, v in vars(args).items()
+                        if k not in {"log_level", "log_format", "no_session_log"}
+                    },
+                },
+            )
+
         match args.command:
             case "ingest":
-                return asyncio.run(_cmd_ingest(settings, args))
+                exit_code = asyncio.run(_cmd_ingest(settings, args))
             case "fetch-jd":
-                return asyncio.run(_cmd_fetch_jd(settings, args))
+                exit_code = asyncio.run(_cmd_fetch_jd(settings, args))
             case "triage":
-                return asyncio.run(_cmd_triage(settings, args))
+                exit_code = asyncio.run(_cmd_triage(settings, args))
             case "build-cv":
-                return asyncio.run(_cmd_build_cv(settings, args))
+                exit_code = asyncio.run(_cmd_build_cv(settings, args))
             case "pipeline":
-                return asyncio.run(_cmd_pipeline(settings, args))
+                exit_code = asyncio.run(_cmd_pipeline(settings, args))
             case "apply":
-                return asyncio.run(_cmd_apply(settings, args))
+                exit_code = asyncio.run(_cmd_apply(settings, args))
             case "mcp":
                 run_mcp_stdio()
-                return EXIT_OK
+                exit_code = EXIT_OK
             case "status":
-                return _cmd_status(settings, args)
+                exit_code = _cmd_status(settings, args)
+        return exit_code
     except ValidationError as exc:
         logger.error("configuração inválida (.env)", extra={"errors": exc.errors(include_url=False)})
         return EXIT_CONFIG
@@ -521,8 +563,21 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_CONFIG
     except KeyboardInterrupt:
         logger.warning("interrompido pelo usuário")
+        exit_code = 130
         return 130
-    return EXIT_CONFIG
+    finally:
+        if session_ctx is not None:
+            logger.info(
+                "sessão finalizada",
+                extra={
+                    "session_id": session_ctx.session_id,
+                    "command": args.command,
+                    "exit_code": exit_code,
+                    "duration_s": round(_time.perf_counter() - started, 3),
+                },
+            )
+            print(f"[log] Sessão salva em: {session_ctx.jsonl_path}", file=sys.stderr)
+        close_session_logging()
 
 
 if __name__ == "__main__":
