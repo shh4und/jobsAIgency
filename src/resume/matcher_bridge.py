@@ -1189,7 +1189,7 @@ class ResumeMatcherBridge:
                 self._master_template_settings = ts if isinstance(ts, dict) else None
                 logger.debug(
                     "Master Resume base_cv já sincronizado",
-                    extra={"resume_id": master["resume_id"], "filename": target_filename},
+                    extra={"resume_id": master["resume_id"], "cv_filename": target_filename},
                 )
                 return str(master["resume_id"])
 
@@ -1223,7 +1223,7 @@ class ResumeMatcherBridge:
 
         logger.info(
             "data/base_cv.md enviado e estruturado no Resume-Matcher",
-            extra={"resume_id": resume_id, "filename": target_filename},
+            extra={"resume_id": resume_id, "cv_filename": target_filename},
         )
         return resume_id
 
@@ -1285,7 +1285,12 @@ class ResumeMatcherBridge:
                 if isinstance(fetched.get("processed_resume"), dict):
                     stored_resume = fetched["processed_resume"]
 
-        extracted_role = await self._try_fetch_job_role(rm_job_id)
+        extracted_role: str | None = None
+        if not sanitize_headline_title(
+            job.title,
+            exclude_patterns=self._settings.TITLE_EXCLUDE_PATTERNS,
+        ):
+            extracted_role = await self._try_fetch_job_role(rm_job_id)
         headline_applied = await self._try_update_headline(
             tailored_resume_id=str(tailored_resume_id) if tailored_resume_id else None,
             resume_payload=stored_resume if stored_resume is not None else resume_preview,
@@ -1379,7 +1384,7 @@ class ResumeMatcherBridge:
             return None
 
         target_headline: str | None = None
-        for candidate in (extracted_role, fallback_title):
+        for candidate in (fallback_title, extracted_role):
             cleaned = sanitize_headline_title(
                 candidate,
                 exclude_patterns=self._settings.TITLE_EXCLUDE_PATTERNS,

@@ -541,7 +541,8 @@ class JDExtractor:
                 logger.critical(
                     "BLOQUEIO DE LOGIN/CAPTCHA DETECTADO — abortando extração sem marcar erro "
                     "definitivo na vaga. Reautentique manualmente o perfil Chromium "
-                    f"(ex.: chromium --user-data-dir={self._settings.CHROMIUM_USER_DATA_DIR!s}).",
+                    f"(ex.: chromium --user-data-dir={self._settings.CHROMIUM_USER_DATA_DIR!s} "
+                    "--password-store=basic).",
                     extra={
                         "job_id": job.id,
                         "canonical_url": job.canonical_url,
