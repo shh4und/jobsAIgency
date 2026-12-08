@@ -109,6 +109,8 @@ class Settings(BaseSettings):
     PROFILE_PATH: Path = PROJECT_ROOT / "data" / "perfil.json"
     BASE_CV_PATH: Path = PROJECT_ROOT / "data" / "base_cv.md"
     RESUMES_DIR: Path = PROJECT_ROOT / "data" / "resumes"
+    SESSION_LOGS_ENABLED: bool = True
+    SESSION_LOGS_DIR: Path = PROJECT_ROOT / "data" / "logs" / "sessions"
 
     # Resume-Matcher local bridge
     RESUMEMATCHER_URL: str = "http://127.0.0.1:8000"
@@ -168,6 +170,7 @@ class Settings(BaseSettings):
         "PROFILE_PATH",
         "BASE_CV_PATH",
         "RESUMES_DIR",
+        "SESSION_LOGS_DIR",
         "RESUMEMATCHER_BACKEND_DIR",
         "RESUMEMATCHER_FRONTEND_DIR",
         "GMAIL_CREDENTIALS_PATH",
@@ -299,6 +302,7 @@ class PersonalInfo(_StrictModel):
     city: str
     state: str
     country: str = "Brasil"
+    zip_code: str
 
 
 class ProfessionalLinks(_StrictModel):

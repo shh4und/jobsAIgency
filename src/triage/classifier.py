@@ -595,6 +595,10 @@ class JobTriageClassifier:
         )
         if pre_reason is None:
             return None
+        logger.debug(
+            "triagem Stage 0 descartou por regra determinística",
+            extra={"job_id": job.id, "title": job.title, "reason": pre_reason},
+        )
         return TriageResult(
             title=job.title or "Vaga descartada",
             company=job.company or "Não informada",
@@ -649,6 +653,31 @@ class JobTriageClassifier:
         score_100 = round(score_01 * 100.0, 2)
         conf_note = f", confidence={confidence:.2f}" if confidence is not None else ""
         reason_suffix = f": {extra_reason}" if extra_reason else "."
+
+        if score_01 < min_score:
+            outcome_tag = "reject"
+        elif mode == "only":
+            outcome_tag = "approve_only"
+        else:
+            outcome_tag = "pass_to_stage2"
+
+        logger.debug(
+            "triagem Stage 1 Jev avaliada",
+            extra={
+                "job_id": job.id,
+                "mode": mode,
+                "score": score_01,
+                "min_score": min_score,
+                "confidence": confidence,
+                "outcome": outcome_tag,
+                "reason_detail": extra_reason,
+                "state_preview": (
+                    str(state.get("job_description_excerpt") or "")[:600]
+                    if isinstance(state, dict)
+                    else str(state)[:600]
+                ),
+            },
+        )
 
         if score_01 < min_score:
             return _Stage1Outcome(
@@ -777,12 +806,31 @@ class JobTriageClassifier:
                 if use_json_mode:
                     kwargs["response_format"] = {"type": "json_object"}
 
+                call_started = time.perf_counter()
                 completion = await self._client.chat.completions.create(**kwargs)
                 content = (completion.choices[0].message.content or "").strip()
                 if not content:
                     raise ValueError("modelo retornou conteúdo vazio")
                 parsed = _parse_llm_json(content)
-                return TriageResult.model_validate(parsed)
+                validated = TriageResult.model_validate(parsed)
+                raw_usage = getattr(completion, "usage", None)
+                usage_dump = (
+                    raw_usage.model_dump()
+                    if hasattr(raw_usage, "model_dump")
+                    else (dict(raw_usage) if isinstance(raw_usage, dict) else None)
+                )
+                logger.debug(
+                    "triagem Stage 2 LLM resposta",
+                    extra={
+                        "job_id": job.id,
+                        "model": self._settings.TRIAGE_MODEL,
+                        "attempt": attempt,
+                        "latency_ms": round((time.perf_counter() - call_started) * 1000.0, 1),
+                        "usage": usage_dump,
+                        "parsed": parsed,
+                    },
+                )
+                return validated
             except BadRequestError as exc:
                 if use_json_mode and "response_format" in str(exc).lower():
                     logger.debug("provedor rejeitou json_object; repetindo apenas via prompt")
