@@ -14,13 +14,14 @@ Aplica travas determinísticas (pré e pós-LLM):
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import re
 import time
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from openai import (
     APIConnectionError,
@@ -43,11 +44,23 @@ from src.config import (
     match_excluded_title,
 )
 from src.db import JobRepository
+from src.llm.jev_client import JevClient
 
 logger = logging.getLogger(__name__)
 
 _MAX_JD_PROMPT_CHARS = 18_000
+_MAX_JEV_JD_CHARS = 3_000
 _MAX_LLM_ATTEMPTS = 3
+_JEV_REASONING_PREFIX = "[Jev pre-filter]"
+_JEV_ONLY_APPROVE_PREFIX = "[Jev only]"
+_JEV_TRIAGE_SCORE_CRITERIA: tuple[str, ...] = (
+    "Incompatível: senioridade Sênior/Staff/Principal/Tech Lead/Especialista/Estágio/Suporte/não-TI, "
+    "anos de experiência acima do limite, tecnologia proibida ou modelo presencial incompatível",
+    "Aderência muito baixa: mesma área geral mas requisitos centrais ou stack principal divergem fortemente",
+    "Limítrofe ou incerta: informação parcial ou requisitos mistos que exigem análise detalhada no Estágio 2",
+    "Boa aderência: senioridade e experiência dentro do limite com bom alinhamento de stack e modelo",
+    "Excelente aderência: vaga Júnior/Pleno totalmente alinhada à stack principal, experiência e modelo",
+)
 
 _JOVEM_APRENDIZ_RE = re.compile(r"\bjovem\s+aprendiz\b", re.IGNORECASE)
 _TECH_SUPPORT_EXTRA_RE = re.compile(
@@ -161,10 +174,29 @@ class TriageReport:
     jobs_rejected: int = 0
     jobs_failed: int = 0
     auto_rejected_rules: int = 0
+    stage0_rejected_rules: int = 0
+    stage1_jev_rejected: int = 0
+    stage1_jev_fail_open: int = 0
+    stage2_llm_evaluated: int = 0
     duration_s: float = 0.0
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+class JevClientProtocol(Protocol):
+    """Contrato duck-typed para o cliente System 1 TypeSafe Jev."""
+
+    async def score(
+        self, state: Any, query: str, image_b64: str | None = None
+    ) -> Any: ...
+
+
+@dataclass(slots=True)
+class _Stage1Outcome:
+    result: TriageResult | None = None
+    rejected_by_jev: bool = False
+    failed_open: bool = False
 
 
 # --------------------------------------------------------------------------- #
@@ -353,11 +385,155 @@ def _parse_llm_json(raw_content: str) -> dict[str, Any]:
     return data
 
 
+def _compact_jd_snippet(raw_jd: str, max_chars: int = _MAX_JEV_JD_CHARS) -> str:
+    """Extrai trecho compacto da JD preservando topo (título/escopo) e rodapé (requisitos/modelo)."""
+    cleaned = re.sub(r"[ \t]+", " ", raw_jd.strip())
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    if len(cleaned) <= max_chars:
+        return cleaned
+    head_len = int(max_chars * 0.72)
+    sep = "\n[...]\n"
+    tail_len = max(0, max_chars - head_len - len(sep))
+    if tail_len == 0:
+        return cleaned[:max_chars]
+    return f"{cleaned[:head_len].rstrip()}{sep}{cleaned[-tail_len:].lstrip()}"
+
+
+def _compact_profile_for_jev(
+    profile: CandidateProfile,
+    *,
+    max_required_years: int = 4,
+) -> dict[str, Any]:
+    """Resumo enxuto e sem PII de contato do candidato para pré-filtro System 1."""
+    return {
+        "target_seniority": list(profile.target_seniority),
+        "max_required_years": max_required_years,
+        "primary_role": profile.tech_stack.primary_role,
+        "seniority": profile.tech_stack.seniority,
+        "total_years_of_experience": profile.tech_stack.total_years_of_experience,
+        "skills": [
+            {
+                "name": s.name,
+                "years": s.years_of_experience,
+                "level": s.level,
+            }
+            for s in profile.tech_stack.skills[:20]
+        ],
+        "languages": [
+            f"{lang.language}:{lang.proficiency}" for lang in profile.languages
+        ],
+        "location": {
+            "current_location": profile.location.current_location,
+            "work_models": list(profile.location.work_models),
+            "willing_to_relocate": profile.location.willing_to_relocate,
+        },
+        "never_claim_skills": list(profile.strict_constraints.never_claim_skills),
+        "summary": (profile.summary or "")[:300],
+    }
+
+
+def _build_jev_triage_state(
+    job: JobPosting,
+    profile: CandidateProfile,
+    *,
+    max_required_years: int = 4,
+) -> str:
+    profile_json = json.dumps(
+        _compact_profile_for_jev(profile, max_required_years=max_required_years),
+        ensure_ascii=False,
+    )
+    jd_snippet = _compact_jd_snippet(job.raw_jd or "")
+    return (
+        f"CANDIDATO: {profile_json}\n"
+        f"VAGA: title={job.title or 'desconhecido'} | "
+        f"company={job.company or 'desconhecida'} | "
+        f"platform={job.source_platform.value}\n"
+        f"JD_TRECHO:\n{jd_snippet}"
+    )
+
+
+def _build_jev_triage_query(
+    profile: CandidateProfile,
+    *,
+    max_required_years: int = 4,
+) -> str:
+    target_str = ", ".join(profile.target_seniority)
+    work_models = ", ".join(profile.location.work_models)
+    return (
+        f"Avalie se a vaga é compatível com candidato de nível [{target_str}] "
+        f"(experiência máxima aceita <= {max_required_years} anos, área de engenharia/desenvolvimento "
+        f"compatível com {profile.tech_stack.primary_role}, modelo de trabalho [{work_models}], "
+        f"sem exigir tecnologias proibidas nem cargo Sênior/Staff/Principal/Tech Lead/Estágio/Suporte/não-TI)."
+    )
+
+
+def _read_attr_or_key(obj: Any, *names: str) -> Any:
+    for name in names:
+        val = obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+        if val is not None:
+            return val
+    return None
+
+
+def _as_finite_float(value: Any) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        num = float(value)
+        return num if num == num else None  # filtra NaN
+    return None
+
+
+def _extract_jev_signal(
+    raw_result: Any,
+) -> tuple[float | None, float | None, str | None]:
+    """Extrai ``(score_0_to_1, confidence_optional, reasoning_optional)`` do retorno do JevClient."""
+    if raw_result is None:
+        return None, None, None
+
+    numeric = _as_finite_float(raw_result)
+    if numeric is not None:
+        score_val: float | None = numeric
+        confidence: float | None = None
+        reason: str | None = None
+    else:
+        score_val = _as_finite_float(
+            _read_attr_or_key(raw_result, "score", "probability", "noul")
+        )
+        confidence = _as_finite_float(_read_attr_or_key(raw_result, "confidence"))
+        raw_reason = _read_attr_or_key(raw_result, "reasoning", "reason")
+        reason = str(raw_reason).strip() if raw_reason else None
+        legend = _read_attr_or_key(raw_result, "legend")
+        max_score = _as_finite_float(_read_attr_or_key(raw_result, "max_score"))
+        if (
+            score_val is not None
+            and max_score is None
+            and isinstance(legend, dict)
+            and len(legend) >= 2
+        ):
+            score_val = score_val / float(len(legend) - 1)
+
+    if score_val is None:
+        return None, confidence, reason
+    if score_val > 1.0 and score_val <= 100.0:
+        score_val = score_val / 100.0
+    score_val = max(0.0, min(1.0, score_val))
+    return score_val, confidence, reason
+
+
+def _accepts_kwarg(fn: Any, kwarg_name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return kwarg_name in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Classificador assíncrono
 # --------------------------------------------------------------------------- #
 class JobTriageClassifier:
-    """Avalia vagas ``JD_FETCHED`` via OpenRouter e persiste o veredito no SQLite."""
+    """Avalia vagas ``JD_FETCHED`` em 2 estágios (Jev + OpenRouter) e persiste no SQLite."""
 
     def __init__(
         self,
@@ -365,6 +541,7 @@ class JobTriageClassifier:
         profile: CandidateProfile,
         *,
         client: AsyncOpenAI | None = None,
+        jev_client: Any | None = None,
     ) -> None:
         self._settings = settings
         self._profile = profile
@@ -375,35 +552,141 @@ class JobTriageClassifier:
             timeout=60.0,
             max_retries=0,
         )
+        self._external_jev_client = jev_client is not None
+        self._jev_client = self._resolve_jev_client(jev_client)
+
+    def _resolve_jev_client(self, jev_client: Any | None) -> Any | None:
+        if not bool(getattr(self._settings, "JEV_ENABLED", True)):
+            return None
+        if jev_client is not None:
+            return jev_client
+        # Preserva isolamento de testes legados que injetam apenas ``client=fake_client``
+        # sem mock de Jev, evitando chamadas de rede acidentais ao endpoint real.
+        if self._external_client:
+            return None
+        return JevClient(self._settings)
+
+    def _is_jev_active(self) -> bool:
+        return bool(getattr(self._settings, "JEV_ENABLED", True)) and self._jev_client is not None
+
+    def _jev_triage_mode(self) -> str:
+        raw = str(getattr(self._settings, "JEV_TRIAGE_MODE", "pre_filter")).strip().lower()
+        return raw if raw in ("pre_filter", "only") else "pre_filter"
 
     async def aclose(self) -> None:
-        if not self._external_client:
-            await self._client.close()
+        try:
+            if not self._external_client:
+                await self._client.close()
+        finally:
+            if (
+                not self._external_jev_client
+                and self._jev_client is not None
+                and hasattr(self._jev_client, "aclose")
+            ):
+                await self._jev_client.aclose()
 
-    async def classify_job(self, job: JobPosting) -> tuple[TriageResult, bool]:
-        """Retorna ``(TriageResult, rejected_by_rule)``."""
-        patterns = self._settings.TITLE_EXCLUDE_PATTERNS
-        max_years = self._settings.TRIAGE_MAX_REQUIRED_YEARS
-
+    def _evaluate_stage0(self, job: JobPosting) -> TriageResult | None:
         pre_reason = check_hard_disqualifiers(
             job.title,
             self._profile,
             raw_jd=job.raw_jd,
-            exclude_patterns=patterns,
-            max_required_years=max_years,
+            exclude_patterns=self._settings.TITLE_EXCLUDE_PATTERNS,
+            max_required_years=self._settings.TRIAGE_MAX_REQUIRED_YEARS,
         )
-        if pre_reason is not None:
-            return (
-                TriageResult(
+        if pre_reason is None:
+            return None
+        return TriageResult(
+            title=job.title or "Vaga descartada",
+            company=job.company or "Não informada",
+            match_score=0.0,
+            decision="REJECT",
+            missing_requirements=[],
+            reasoning=pre_reason,
+        )
+
+    async def _evaluate_stage1_jev(self, job: JobPosting) -> _Stage1Outcome:
+        if not self._is_jev_active():
+            return _Stage1Outcome()
+
+        assert self._jev_client is not None
+        mode = self._jev_triage_mode()
+        min_score = float(getattr(self._settings, "JEV_PREFILTER_MIN_SCORE", 0.35))
+        max_years = self._settings.TRIAGE_MAX_REQUIRED_YEARS
+        state = _build_jev_triage_state(job, self._profile, max_required_years=max_years)
+        query = _build_jev_triage_query(self._profile, max_required_years=max_years)
+
+        try:
+            if hasattr(self._jev_client, "score"):
+                if _accepts_kwarg(self._jev_client.score, "criteria"):
+                    raw_res = await self._jev_client.score(
+                        state, query, criteria=_JEV_TRIAGE_SCORE_CRITERIA
+                    )
+                else:
+                    raw_res = await self._jev_client.score(state, query)
+            elif hasattr(self._jev_client, "noul"):
+                raw_res = await self._jev_client.noul(state, query)
+            else:
+                raise AttributeError("jev_client deve expor .score() ou .noul()")
+        except Exception as exc:
+            if mode == "only":
+                raise
+            logger.warning(
+                "falha no Estágio 1 Jev; encaminhando vaga para Estágio 2 (fail-open)",
+                extra={"job_id": job.id, "error": str(exc)[:240]},
+            )
+            return _Stage1Outcome(failed_open=True)
+
+        score_01, confidence, extra_reason = _extract_jev_signal(raw_res)
+        if score_01 is None:
+            if mode == "only":
+                raise ValueError("JevClient retornou score ausente ou inválido")
+            logger.warning(
+                "score inválido do Estágio 1 Jev; encaminhando para Estágio 2 (fail-open)",
+                extra={"job_id": job.id},
+            )
+            return _Stage1Outcome(failed_open=True)
+
+        score_100 = round(score_01 * 100.0, 2)
+        conf_note = f", confidence={confidence:.2f}" if confidence is not None else ""
+        reason_suffix = f": {extra_reason}" if extra_reason else "."
+
+        if score_01 < min_score:
+            return _Stage1Outcome(
+                result=TriageResult(
                     title=job.title or "Vaga descartada",
                     company=job.company or "Não informada",
-                    match_score=0.0,
+                    match_score=score_100,
                     decision="REJECT",
                     missing_requirements=[],
-                    reasoning=pre_reason,
+                    reasoning=(
+                        f"{_JEV_REASONING_PREFIX} Aderência insuficiente "
+                        f"(score={score_01:.2f} < {min_score:.2f}{conf_note}){reason_suffix}"
+                    ),
                 ),
-                True,
+                rejected_by_jev=True,
             )
+
+        if mode == "only":
+            return _Stage1Outcome(
+                result=TriageResult(
+                    title=job.title or "Vaga aprovada",
+                    company=job.company or "Não informada",
+                    match_score=score_100,
+                    decision="APPROVE",
+                    missing_requirements=[],
+                    reasoning=(
+                        f"{_JEV_ONLY_APPROVE_PREFIX} Aprovada em modo only "
+                        f"(score={score_01:.2f} >= {min_score:.2f}{conf_note}){reason_suffix}"
+                    ),
+                ),
+                rejected_by_jev=False,
+            )
+
+        return _Stage1Outcome(result=None, rejected_by_jev=False, failed_open=False)
+
+    async def _evaluate_stage2_llm(self, job: JobPosting) -> tuple[TriageResult, bool]:
+        patterns = self._settings.TITLE_EXCLUDE_PATTERNS
+        max_years = self._settings.TRIAGE_MAX_REQUIRED_YEARS
 
         result = await self._call_llm(job)
 
@@ -445,6 +728,19 @@ class JobTriageClassifier:
             return result, True
 
         return result, False
+
+    async def classify_job(self, job: JobPosting) -> tuple[TriageResult, bool]:
+        """Retorna ``(TriageResult, rejected_by_rule)``."""
+        stage0_result = self._evaluate_stage0(job)
+        if stage0_result is not None:
+            return stage0_result, True
+
+        if self._is_jev_active():
+            outcome = await self._evaluate_stage1_jev(job)
+            if outcome.result is not None:
+                return outcome.result, False
+
+        return await self._evaluate_stage2_llm(job)
 
     async def _call_llm(self, job: JobPosting) -> TriageResult:
         jd_excerpt = (job.raw_jd or "")[:_MAX_JD_PROMPT_CHARS]
@@ -523,13 +819,229 @@ class JobTriageClassifier:
         assert last_exc is not None
         raise last_exc
 
+    def _resolve_target_status(
+        self, result: TriageResult, *, jev_only: bool = False
+    ) -> JobStatus:
+        if result.decision == "REJECT":
+            return JobStatus.TRIAGED_OUT
+        if not jev_only and result.match_score < self._settings.TRIAGE_MIN_SCORE:
+            return JobStatus.TRIAGED_OUT
+        return JobStatus.TRIAGED_IN
+
+    def _persist_result(
+        self,
+        repository: JobRepository,
+        job: JobPosting,
+        result: TriageResult,
+        *,
+        target_status: JobStatus,
+        stage: str,
+    ) -> None:
+        # Chamado exclusivamente na thread principal do event loop (SQLite thread-safety).
+        repository.save_triage_result(
+            job.id,
+            status=target_status,
+            match_score=result.match_score,
+            title=result.title,
+            company=None if result.company == "Não informada" else result.company,
+            missing_requirements=result.missing_requirements,
+            reasoning=result.reasoning,
+        )
+        logger.info(
+            "vaga triada",
+            extra={
+                "job_id": job.id,
+                "stage": stage,
+                "status": target_status.value,
+                "score": result.match_score,
+                "decision": result.decision,
+                "title": result.title,
+                "company": result.company,
+                "missing": result.missing_requirements,
+            },
+        )
+
+    def _run_stage0_batch(
+        self,
+        repository: JobRepository,
+        jobs: list[JobPosting],
+        report: TriageReport,
+    ) -> list[JobPosting]:
+        """Executa travas determinísticas na thread principal e devolve sobreviventes."""
+        survivors: list[JobPosting] = []
+        for job in jobs:
+            if not job.raw_jd or not job.raw_jd.strip():
+                report.jobs_failed += 1
+                repository.update_status(
+                    job.id, JobStatus.ERROR, error="vaga em JD_FETCHED sem raw_jd"
+                )
+                continue
+
+            stage0_result = self._evaluate_stage0(job)
+            if stage0_result is not None:
+                report.jobs_evaluated += 1
+                report.auto_rejected_rules += 1
+                report.stage0_rejected_rules += 1
+                report.jobs_rejected += 1
+                self._persist_result(
+                    repository,
+                    job,
+                    stage0_result,
+                    target_status=JobStatus.TRIAGED_OUT,
+                    stage="stage0",
+                )
+                continue
+
+            survivors.append(job)
+        return survivors
+
+    async def _run_stage1_batch(
+        self,
+        repository: JobRepository,
+        candidates: list[JobPosting],
+        report: TriageReport,
+        jev_concurrency: int,
+    ) -> list[JobPosting]:
+        """Executa Estágio 1 Jev em paralelo e persiste decisões na thread principal."""
+        if not self._is_jev_active() or not candidates:
+            return candidates
+
+        jev_mode = self._jev_triage_mode()
+        jev_sem = asyncio.Semaphore(jev_concurrency)
+
+        async def _task(
+            job: JobPosting,
+        ) -> tuple[JobPosting, _Stage1Outcome | None, Exception | None]:
+            async with jev_sem:
+                try:
+                    return job, await self._evaluate_stage1_jev(job), None
+                except Exception as exc:
+                    return job, None, exc
+
+        tasks = [asyncio.create_task(_task(job)) for job in candidates]
+        passed_ids: set[str] = set()
+        for fut in asyncio.as_completed(tasks):
+            job, outcome, exc = await fut
+            if exc is not None:
+                if jev_mode == "only":
+                    report.jobs_failed += 1
+                    repository.update_status(
+                        job.id, JobStatus.ERROR, error=f"triage_jev: {exc}"[:500]
+                    )
+                    logger.error(
+                        "erro no Estágio 1 Jev em modo only",
+                        extra={"job_id": job.id, "error": str(exc)[:300]},
+                    )
+                else:
+                    report.stage1_jev_fail_open += 1
+                    passed_ids.add(job.id)
+                continue
+
+            assert outcome is not None
+            if outcome.failed_open:
+                report.stage1_jev_fail_open += 1
+
+            if outcome.result is None:
+                passed_ids.add(job.id)
+                continue
+
+            report.jobs_evaluated += 1
+            if outcome.rejected_by_jev:
+                report.stage1_jev_rejected += 1
+            target_status = self._resolve_target_status(
+                outcome.result, jev_only=(jev_mode == "only")
+            )
+            if target_status is JobStatus.TRIAGED_IN:
+                report.jobs_approved += 1
+            else:
+                report.jobs_rejected += 1
+            self._persist_result(
+                repository,
+                job,
+                outcome.result,
+                target_status=target_status,
+                stage="stage1",
+            )
+
+        return [job for job in candidates if job.id in passed_ids]
+
+    async def _run_stage2_batch(
+        self,
+        repository: JobRepository,
+        candidates: list[JobPosting],
+        report: TriageReport,
+        llm_concurrency: int,
+    ) -> None:
+        """Executa Estágio 2 (TRIAGE_MODEL) em paralelo e persiste na thread principal."""
+        if not candidates:
+            return
+
+        llm_sem = asyncio.Semaphore(llm_concurrency)
+
+        async def _task(
+            job: JobPosting,
+        ) -> tuple[JobPosting, tuple[TriageResult, bool] | None, Exception | None]:
+            async with llm_sem:
+                try:
+                    return job, await self._evaluate_stage2_llm(job), None
+                except Exception as exc:
+                    return job, None, exc
+
+        tasks = [asyncio.create_task(_task(job)) for job in candidates]
+        for fut in asyncio.as_completed(tasks):
+            job, pair, exc = await fut
+            if exc is not None:
+                report.jobs_failed += 1
+                repository.update_status(
+                    job.id, JobStatus.ERROR, error=f"triage: {exc}"[:500]
+                )
+                logger.error(
+                    "erro ao classificar vaga",
+                    extra={"job_id": job.id, "error": str(exc)[:300]},
+                )
+                continue
+
+            assert pair is not None
+            result, by_rule = pair
+            report.jobs_evaluated += 1
+            report.stage2_llm_evaluated += 1
+            if by_rule:
+                report.auto_rejected_rules += 1
+
+            target_status = self._resolve_target_status(result)
+            if target_status is JobStatus.TRIAGED_IN:
+                report.jobs_approved += 1
+            else:
+                report.jobs_rejected += 1
+
+            self._persist_result(
+                repository,
+                job,
+                result,
+                target_status=target_status,
+                stage="stage2",
+            )
+
     async def run(
         self,
         repository: JobRepository,
         *,
         max_jobs: int | None = None,
+        concurrency: int | None = None,
     ) -> TriageReport:
         started = time.perf_counter()
+        effective_concurrency = (
+            int(concurrency)
+            if concurrency is not None
+            else int(getattr(self._settings, "TRIAGE_CONCURRENCY", 4))
+        )
+        if effective_concurrency < 1:
+            raise ValueError("concurrency deve ser >= 1")
+
+        jev_concurrency = int(getattr(self._settings, "JEV_CONCURRENCY", 8))
+        if jev_concurrency < 1:
+            raise ValueError("JEV_CONCURRENCY deve ser >= 1")
+
         report = TriageReport()
         jobs = repository.list_by_status(JobStatus.JD_FETCHED, limit=max_jobs)
         if not jobs:
@@ -545,63 +1057,13 @@ class JobTriageClassifier:
                 "(total_years_of_experience=0); preencha o perfil para triagem precisa."
             )
 
-        for job in jobs:
-            if not job.raw_jd or not job.raw_jd.strip():
-                report.jobs_failed += 1
-                repository.update_status(
-                    job.id, JobStatus.ERROR, error="vaga em JD_FETCHED sem raw_jd"
-                )
-                continue
-
-            try:
-                result, by_rule = await self.classify_job(job)
-            except Exception as exc:
-                report.jobs_failed += 1
-                repository.update_status(
-                    job.id, JobStatus.ERROR, error=f"triage: {exc}"[:500]
-                )
-                logger.error(
-                    "erro ao classificar vaga",
-                    extra={"job_id": job.id, "error": str(exc)[:300]},
-                )
-                continue
-
-            report.jobs_evaluated += 1
-            if by_rule:
-                report.auto_rejected_rules += 1
-
-            target_status = (
-                JobStatus.TRIAGED_OUT
-                if result.decision == "REJECT"
-                or result.match_score < self._settings.TRIAGE_MIN_SCORE
-                else JobStatus.TRIAGED_IN
-            )
-            if target_status is JobStatus.TRIAGED_IN:
-                report.jobs_approved += 1
-            else:
-                report.jobs_rejected += 1
-
-            repository.save_triage_result(
-                job.id,
-                status=target_status,
-                match_score=result.match_score,
-                title=result.title,
-                company=None if result.company == "Não informada" else result.company,
-                missing_requirements=result.missing_requirements,
-                reasoning=result.reasoning,
-            )
-            logger.info(
-                "vaga triada",
-                extra={
-                    "job_id": job.id,
-                    "status": target_status.value,
-                    "score": result.match_score,
-                    "decision": result.decision,
-                    "title": result.title,
-                    "company": result.company,
-                    "missing": result.missing_requirements,
-                },
-            )
+        stage1_candidates = self._run_stage0_batch(repository, jobs, report)
+        stage2_candidates = await self._run_stage1_batch(
+            repository, stage1_candidates, report, jev_concurrency
+        )
+        await self._run_stage2_batch(
+            repository, stage2_candidates, report, effective_concurrency
+        )
 
         report.duration_s = round(time.perf_counter() - started, 3)
         return report
@@ -613,11 +1075,17 @@ async def triage_fetched_jobs(
     repository: JobRepository,
     profile: CandidateProfile | None = None,
     max_jobs: int | None = None,
+    concurrency: int | None = None,
+    jev_client: Any | None = None,
 ) -> TriageReport:
     """Entry-point funcional da Fase 2.2."""
     loaded_profile = profile or load_profile(settings.PROFILE_PATH)
-    classifier = JobTriageClassifier(settings, loaded_profile)
+    classifier = JobTriageClassifier(
+        settings, loaded_profile, jev_client=jev_client
+    )
     try:
-        return await classifier.run(repository, max_jobs=max_jobs)
+        return await classifier.run(
+            repository, max_jobs=max_jobs, concurrency=concurrency
+        )
     finally:
         await classifier.aclose()

@@ -3,9 +3,9 @@
 Subcomandos disponíveis:
     uv run main.py ingest    [--max-emails N] [--no-mark-read]
     uv run main.py fetch-jd  [--max-jobs N] [--headless | --no-headless]
-    uv run main.py triage    [--max-jobs N]
+    uv run main.py triage    [--max-jobs N] [--concurrency N]
     uv run main.py build-cv  [--max-jobs N]
-    uv run main.py pipeline  [--max-emails N] [--max-jobs N] [--no-mark-read] [--headless | --no-headless]
+    uv run main.py pipeline  [--max-emails N] [--max-jobs N] [--concurrency N] [--no-mark-read] [--headless | --no-headless]
 """
 
 from __future__ import annotations
@@ -89,6 +89,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Limita a quantidade de vagas avaliadas",
     )
+    triage.add_argument(
+        "--concurrency",
+        type=_positive_int,
+        default=None,
+        help="Limita a concorrência máxima do Estágio 2 (padrão: TRIAGE_CONCURRENCY)",
+    )
 
     build_cv = sub.add_parser(
         "build-cv",
@@ -116,6 +122,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_int,
         default=None,
         help="Limita vagas por etapa subsequente",
+    )
+    pipeline.add_argument(
+        "--concurrency",
+        type=_positive_int,
+        default=None,
+        help="Limita a concorrência máxima na etapa triage (padrão: TRIAGE_CONCURRENCY)",
     )
     pipeline.add_argument(
         "--no-mark-read",
@@ -222,10 +234,20 @@ def _print_fetch_summary(report: ExtractionReport) -> None:
 
 
 def _print_triage_summary(report: TriageReport) -> None:
+    post_llm_rules = max(0, report.auto_rejected_rules - report.stage0_rejected_rules)
+    post_note = f", +{post_llm_rules} pós-LLM" if post_llm_rules else ""
+    fail_open_note = (
+        f", fail-open: {report.stage1_jev_fail_open}"
+        if report.stage1_jev_fail_open
+        else ""
+    )
     print(
         f"\n[triage] Avaliadas: {report.jobs_evaluated} | Aprovadas (TRIAGED_IN): "
         f"{report.jobs_approved} | Rejeitadas (TRIAGED_OUT): {report.jobs_rejected} "
-        f"(regras diretas: {report.auto_rejected_rules}) | Erros: {report.jobs_failed}",
+        f"(Stage 0 regras: {report.stage0_rejected_rules}{post_note} | "
+        f"Stage 1 Jev: {report.stage1_jev_rejected}{fail_open_note}) | "
+        f"Stage 2 TRIAGE_MODEL: {report.stage2_llm_evaluated} | "
+        f"Erros: {report.jobs_failed}",
         file=sys.stderr,
     )
 
@@ -350,6 +372,7 @@ async def _cmd_triage(settings: Settings, args: argparse.Namespace) -> int:
             settings=settings,
             repository=repo,
             max_jobs=args.max_jobs,
+            concurrency=getattr(args, "concurrency", None),
         )
         totals = _format_db_totals(repo)
 
@@ -427,6 +450,7 @@ async def _cmd_pipeline(settings: Settings, args: argparse.Namespace) -> int:
             settings=settings,
             repository=repo,
             max_jobs=args.max_jobs,
+            concurrency=getattr(args, "concurrency", None),
         )
         _print_triage_summary(triage_rep)
 
