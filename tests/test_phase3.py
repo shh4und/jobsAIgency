@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import sqlite3
@@ -12,6 +13,9 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+from PIL import Image
 
 from main import build_parser, format_status_table
 from src.agent.applicator import (
@@ -30,6 +34,7 @@ from src.config import (
     utcnow,
 )
 from src.db import JobRepository
+from src.llm import JevClient
 from src.mcp_server import (
     configure_mcp_settings,
     get_pipeline_summary,
@@ -908,7 +913,6 @@ class TestPhase3JobApplicator(unittest.IsolatedAsyncioTestCase):
                         await asyncio.to_thread(
                             fn,
                             "Página exibe 'Candidatou-se' / 'Você se candidatou'",
-                            "https://smartapply.indeed.com/beta/indeedapply/920401",
                         )
                         await asyncio.sleep(5.0)
                     return SimpleNamespace(
@@ -957,7 +961,7 @@ class TestPhase3JobApplicator(unittest.IsolatedAsyncioTestCase):
                 assert saved_prev is not None and saved_new is not None
                 self.assertEqual(saved_prev.status, JobStatus.APPLIED)
                 self.assertIsNone(saved_prev.applied_at)
-                self.assertIn("[already_applied]", saved_prev.triage_reasoning or "")
+                self.assertEqual((saved_prev.triage_reasoning or "").count("[already_applied]"), 1)
                 self.assertEqual(saved_new.status, JobStatus.APPLIED)
                 self.assertIsNotNone(saved_new.applied_at)
 
@@ -1100,6 +1104,436 @@ class TestPhase3JobApplicator(unittest.IsolatedAsyncioTestCase):
         await JobApplicator._close_agent_repl(real_agent, real_browser)
         fake_repl.close.assert_awaited_once()
         real_browser.stop.assert_not_called()
+
+    async def test_jev_multimodal_guardrail_routes_expired_already_applied_captcha_and_open(
+        self,
+    ) -> None:
+        buf = io.BytesIO()
+        Image.new("RGB", (100, 80), color=(20, 120, 220)).save(buf, format="PNG")
+        tiny_png = buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = _sample_settings(tmp_path, MAX_DAILY_APPLICATIONS=5)
+            profile = _sample_profile()
+            pdfs = [
+                _make_pdf(cfg.RESUMES_DIR / f"g_{i}.pdf")
+                for i in range(4)
+            ]
+
+            seen_payloads: list[dict[str, object]] = []
+            choices_by_url = {
+                "expired": ("expired", 0.96),
+                "already": ("already_applied", 0.94),
+                "captcha": ("captcha_cloudflare", 0.93),
+                "open": ("job_open", 0.91),
+            }
+
+            async def handler(request: httpx.Request) -> httpx.Response:
+                payload = json.loads(request.content.decode("utf-8"))
+                seen_payloads.append(payload)
+                state = payload["state"]
+                text_block = state[0]["text"] if isinstance(state, list) else str(state)
+                matched = ("job_open", 0.90)
+                for key, val in choices_by_url.items():
+                    if key in text_block:
+                        matched = val
+                        break
+                label, conf = matched
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "gen-guard-1",
+                        "model": "typesafe/jev-1.14",
+                        "provider": "TypeSafe",
+                        "answers": {
+                            "decision": {
+                                "type": "choice",
+                                "choice": label,
+                                "probabilities": {label: conf},
+                                "confidence": conf,
+                            }
+                        },
+                    },
+                )
+
+            transport = httpx.MockTransport(handler)
+            fake_browser = SimpleNamespace(keep_alive=True, stop=AsyncMock())
+            agent_tasks_run: list[str] = []
+
+            class FakeOpenOnlyAgent:
+                def __init__(self, *, task, **kwargs) -> None:
+                    agent_tasks_run.append(task)
+
+                async def run(self, max_steps: int = 35):
+                    return SimpleNamespace(
+                        status="completed",
+                        is_done=lambda: True,
+                        is_successful=lambda: True,
+                    )
+
+                async def close(self) -> None:
+                    pass
+
+            async def fake_snapshot(_browser, job: JobPosting, navigate: bool = True):
+                return {
+                    "url": job.canonical_url,
+                    "title": f"Page {job.title}",
+                    "visible_text": f"Snapshot content for {job.canonical_url}",
+                    "screenshot": tiny_png,
+                }
+
+            with JobRepository(cfg.DB_PATH) as repo:
+                j_exp = JobPosting(
+                    canonical_url="https://www.glassdoor.com.br/job-listing/expired-1",
+                    title="Expired Role",
+                    status=JobStatus.CV_READY,
+                    pdf_path=pdfs[0],
+                )
+                j_already = JobPosting(
+                    canonical_url="https://www.glassdoor.com.br/job-listing/already-2",
+                    title="Already Role",
+                    status=JobStatus.CV_READY,
+                    pdf_path=pdfs[1],
+                )
+                j_cap = JobPosting(
+                    canonical_url="https://www.glassdoor.com.br/job-listing/captcha-3",
+                    title="Captcha Role",
+                    status=JobStatus.CV_READY,
+                    pdf_path=pdfs[2],
+                )
+                j_open = JobPosting(
+                    canonical_url="https://www.glassdoor.com.br/job-listing/open-4",
+                    title="Open Role",
+                    status=JobStatus.CV_READY,
+                    pdf_path=pdfs[3],
+                )
+                repo.insert_jobs([j_exp, j_already, j_cap, j_open])
+
+                applicator = JobApplicator(
+                    cfg,
+                    profile,
+                    dry_run=False,
+                    auto_submit=True,
+                    interactive=False,
+                    browser_factory=lambda _: fake_browser,  # type: ignore[arg-type,return-value]
+                    llm_factory=lambda _: SimpleNamespace(model="test"),
+                    agent_factory=FakeOpenOnlyAgent,
+                    jev_client_factory=lambda s: JevClient(s, transport=transport),
+                    guard_snapshot_fn=fake_snapshot,
+                )
+                rep = await applicator.run(repo, max_jobs=4)
+
+            self.assertEqual(rep.jobs_ready, 4)
+            self.assertEqual(rep.expired, 1)
+            self.assertEqual(rep.already_applied, 1)
+            self.assertEqual(rep.hitl_pending, 1)
+            self.assertEqual(rep.applied, 1)
+            self.assertEqual(rep.jobs_failed, 0)
+            # Apenas j_open chegou ao Agent (os 3 bloqueios/estados terminais não gastaram passos).
+            self.assertEqual(len(agent_tasks_run), 1)
+            self.assertIn("open-4", agent_tasks_run[0])
+            # Browser permaneceu aberto pois houve HITL pendente.
+            fake_browser.stop.assert_not_called()
+
+            # Verifica contrato multimodal + dict criteria com os 7 rótulos esperados.
+            self.assertEqual(len(seen_payloads), 4)
+            first_payload = seen_payloads[0]
+            state_parts = first_payload["state"]
+            assert isinstance(state_parts, list)
+            self.assertEqual(state_parts[0]["type"], "text")
+            self.assertEqual(state_parts[1]["type"], "image_url")
+            self.assertTrue(state_parts[1]["image_url"]["url"].startswith("data:image/png;base64,"))
+            choice_spec = first_payload["questions"]["decision"]  # type: ignore[index]
+            self.assertEqual(choice_spec["type"], "choice")
+            self.assertIsInstance(choice_spec["criteria"], dict)
+            self.assertEqual(
+                set(choice_spec["criteria"].keys()),
+                {
+                    "job_open",
+                    "already_applied",
+                    "expired",
+                    "captcha_cloudflare",
+                    "login_required",
+                    "form_in_progress",
+                    "final_review",
+                },
+            )
+
+            with JobRepository(cfg.DB_PATH) as repo:
+                self.assertEqual(repo.count_applied_today(), 1)
+                self.assertEqual(repo.get_job(j_exp.id).status, JobStatus.EXPIRED)  # type: ignore[union-attr]
+                saved_already = repo.get_job(j_already.id)
+                assert saved_already is not None
+                self.assertEqual(saved_already.status, JobStatus.APPLIED)
+                self.assertIsNone(saved_already.applied_at)
+                self.assertEqual(repo.get_job(j_cap.id).status, JobStatus.HITL_PENDING)  # type: ignore[union-attr]
+                saved_open = repo.get_job(j_open.id)
+                assert saved_open is not None
+                self.assertEqual(saved_open.status, JobStatus.APPLIED)
+                self.assertIsNotNone(saved_open.applied_at)
+
+    async def test_jev_guardrail_login_interactive_pause_and_fail_open_behaviors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = _sample_settings(tmp_path)
+            profile = _sample_profile()
+            pdf = _make_pdf(cfg.RESUMES_DIR / "guard_edge.pdf")
+
+            # 1) login_required com pausa interativa resolvida -> re-inspeciona (navigate=False) -> already_applied.
+            calls: list[tuple[bool, str]] = []
+
+            async def snapshot_seq(_browser, job: JobPosting, navigate: bool = True):
+                calls.append((navigate, job.canonical_url))
+                return {
+                    "url": job.canonical_url,
+                    "title": "Login" if navigate else "Candidatou-se",
+                    "visible_text": "Sign in" if navigate else "Você já se candidatou",
+                    "screenshot": None,
+                }
+
+            seq_responses = iter(
+                [
+                    ("login_required", 0.92),
+                    ("already_applied", 0.95),
+                ]
+            )
+
+            async def handler_seq(_request: httpx.Request) -> httpx.Response:
+                label, conf = next(seq_responses)
+                return httpx.Response(
+                    200,
+                    json={
+                        "model": "typesafe/jev-1.14",
+                        "answers": {
+                            "decision": {
+                                "type": "choice",
+                                "choice": label,
+                                "probabilities": {label: conf},
+                                "confidence": conf,
+                            }
+                        },
+                    },
+                )
+
+            with JobRepository(cfg.DB_PATH) as repo:
+                j1 = JobPosting(
+                    canonical_url="https://www.glassdoor.com.br/job-listing/login-then-applied",
+                    title="Dev Python",
+                    status=JobStatus.CV_READY,
+                    pdf_path=pdf,
+                )
+                repo.insert_job(j1)
+                fake_browser = SimpleNamespace(keep_alive=True, stop=AsyncMock())
+                pause_hits: list[str] = []
+
+                applicator = JobApplicator(
+                    cfg,
+                    profile,
+                    auto_submit=True,
+                    interactive=True,
+                    human_pause_handler=lambda _j, reason, _u: (pause_hits.append(reason), True)[1],
+                    browser_factory=lambda _: fake_browser,  # type: ignore[arg-type,return-value]
+                    llm_factory=lambda _: (_ for _ in ()).throw(AssertionError("llm não deveria rodar")),
+                    agent_factory=lambda **_: (_ for _ in ()).throw(AssertionError("Agent não deveria rodar")),
+                    jev_client_factory=lambda s: JevClient(s, transport=httpx.MockTransport(handler_seq)),
+                    guard_snapshot_fn=snapshot_seq,
+                )
+                rep = await applicator.run(repo)
+
+                self.assertEqual(rep.already_applied, 1)
+                self.assertEqual(rep.hitl_pending, 0)
+                self.assertEqual(len(pause_hits), 1)
+                self.assertEqual([nav for nav, _ in calls], [True, False])
+                self.assertEqual(repo.count_applied_today(), 0)
+                fake_browser.stop.assert_awaited_once()
+
+            # 2) Fail-open em baixa confiança OU erro de rede do Jev -> segue para o Agent normal.
+            for mode_case in ("low_confidence", "http_500", "guard_disabled"):
+                sub_dir = tmp_path / mode_case
+                sub_dir.mkdir(parents=True, exist_ok=True)
+                cfg_case = _sample_settings(
+                    sub_dir,
+                    JEV_BROWSER_GUARD_ENABLED=(mode_case != "guard_disabled"),
+                )
+
+                async def fail_open_handler(_request: httpx.Request) -> httpx.Response:
+                    if mode_case == "http_500":
+                        return httpx.Response(500, json={"error": {"message": "upstream down"}})
+                    return httpx.Response(
+                        200,
+                        json={
+                            "model": "typesafe/jev-1.14",
+                            "answers": {
+                                "decision": {
+                                    "type": "choice",
+                                    "choice": "expired",
+                                    "probabilities": {"expired": 0.45, "job_open": 0.40},
+                                    "confidence": 0.45,
+                                }
+                            },
+                        },
+                    )
+
+                agent_called = 0
+
+                class FailOpenAgent:
+                    def __init__(self, **kwargs) -> None:
+                        nonlocal agent_called
+                        agent_called += 1
+
+                    async def run(self, max_steps: int = 35):
+                        return SimpleNamespace(
+                            status="completed",
+                            is_done=lambda: True,
+                            is_successful=lambda: True,
+                        )
+
+                with JobRepository(cfg_case.DB_PATH) as repo:
+                    jc = JobPosting(
+                        canonical_url=f"https://www.linkedin.com/jobs/view/{mode_case}",
+                        title="Backend Dev",
+                        status=JobStatus.CV_READY,
+                        pdf_path=pdf,
+                    )
+                    repo.insert_job(jc)
+                    fb = SimpleNamespace(keep_alive=True, stop=AsyncMock())
+                    applicator_fo = JobApplicator(
+                        cfg_case,
+                        profile,
+                        auto_submit=True,
+                        browser_factory=lambda _: fb,  # type: ignore[arg-type,return-value]
+                        llm_factory=lambda _: SimpleNamespace(model="test"),
+                        agent_factory=FailOpenAgent,
+                        jev_client_factory=lambda s: JevClient(
+                            s,
+                            transport=httpx.MockTransport(fail_open_handler),
+                            max_retries=0,
+                        ),
+                        guard_snapshot_fn=lambda _b, job, **_kw: {
+                            "url": job.canonical_url,
+                            "title": "Job",
+                            "visible_text": "Apply now",
+                            "screenshot": None,
+                        },
+                    )
+                    rep_fo = await applicator_fo.run(repo)
+                    self.assertEqual(rep_fo.applied, 1, msg=mode_case)
+                    self.assertEqual(agent_called, 1, msg=mode_case)
+
+    async def test_jev_guardrail_reuses_shared_browser_cdp_without_second_browser(self) -> None:
+        buf = io.BytesIO()
+        Image.new("RGB", (320, 320), color=(240, 240, 240)).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = _sample_settings(tmp_path)
+            profile = _sample_profile()
+            pdf = _make_pdf(cfg.RESUMES_DIR / "cdp_guard.pdf")
+
+            browser_factory_calls = 0
+
+            def make_shared_browser(_cfg):
+                nonlocal browser_factory_calls
+                browser_factory_calls += 1
+                b = SimpleNamespace(
+                    keep_alive=True,
+                    name="bu_guard1",
+                    _env={"BU_NAME": "bu_guard1"},
+                    stop=AsyncMock(),
+                    remember_tab=MagicMock(),
+                    _screenshot=MagicMock(return_value=png_bytes),
+                )
+
+                async def start_browser():
+                    return b._env
+
+                b.start = AsyncMock(side_effect=start_browser)
+                return b
+
+            def fake_daemon_request(name: str, req: dict[str, object], timeout: float = 30):
+                if req.get("meta") == "current_tab":
+                    return {"targetId": "tab_0", "url": "about:blank", "title": ""}
+                if req.get("meta") == "pending_dialog":
+                    return {"dialog": None}
+                if req.get("meta") == "drain_events":
+                    return {"events": []}
+                return {"session_id": "sid_1"}
+
+            navigated_urls: list[str] = []
+
+            def fake_daemon_cdp(name: str, method: str, session_id=None, **params):
+                if method == "Page.navigate":
+                    navigated_urls.append(str(params.get("url")))
+                    return {"frameId": "f1"}
+                if method == "Runtime.evaluate":
+                    return {
+                        "result": {
+                            "type": "string",
+                            "value": json.dumps(
+                                {
+                                    "url": "https://www.glassdoor.com.br/partner/jobListing.htm?jobListingId=888",
+                                    "title": "Just a moment...",
+                                    "ready": "complete",
+                                    "text": "Verify you are human Cloudflare Turnstile challenge",
+                                }
+                            ),
+                        }
+                    }
+                if method == "Target.createTarget":
+                    return {"targetId": "blank_next"}
+                if method == "Target.attachToTarget":
+                    return {"sessionId": "sid_next"}
+                return {}
+
+            async def captcha_handler(_request: httpx.Request) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json={
+                        "model": "typesafe/jev-1.14",
+                        "answers": {
+                            "decision": {
+                                "type": "choice",
+                                "choice": "captcha_cloudflare",
+                                "probabilities": {"captcha_cloudflare": 0.97},
+                                "confidence": 0.97,
+                            }
+                        },
+                    },
+                )
+
+            with (
+                JobRepository(cfg.DB_PATH) as repo,
+                patch("browser_use.browser.browser._daemon_request", side_effect=fake_daemon_request),
+                patch("browser_use.browser.browser._daemon_cdp", side_effect=fake_daemon_cdp),
+            ):
+                job = JobPosting(
+                    canonical_url="https://www.glassdoor.com.br/partner/jobListing.htm?jobListingId=888",
+                    title="Backend Go",
+                    status=JobStatus.CV_READY,
+                    pdf_path=pdf,
+                )
+                repo.insert_job(job)
+
+                applicator = JobApplicator(
+                    cfg,
+                    profile,
+                    interactive=False,
+                    browser_factory=make_shared_browser,  # type: ignore[arg-type]
+                    llm_factory=lambda _: (_ for _ in ()).throw(AssertionError("llm não deveria rodar")),
+                    agent_factory=lambda **_: (_ for _ in ()).throw(AssertionError("Agent não deveria rodar")),
+                    jev_client_factory=lambda s: JevClient(s, transport=httpx.MockTransport(captcha_handler)),
+                )
+                rep = await applicator.run(repo)
+
+                self.assertEqual(browser_factory_calls, 1)
+                self.assertEqual(navigated_urls, [job.canonical_url])
+                self.assertEqual(rep.hitl_pending, 1)
+                saved = repo.get_job(job.id)
+                assert saved is not None
+                self.assertEqual(saved.status, JobStatus.HITL_PENDING)
+                self.assertIn("captcha_cloudflare", saved.hitl_reason or "")
 
 
 class TestPhase3MCPServerAndCLI(unittest.IsolatedAsyncioTestCase):

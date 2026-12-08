@@ -465,7 +465,7 @@ class JobRepository:
                        triage_reasoning = CASE
                            WHEN ? IS NULL THEN triage_reasoning
                            WHEN triage_reasoning IS NULL OR trim(triage_reasoning) = '' THEN ?
-                           WHEN instr(triage_reasoning, ?) > 0 THEN triage_reasoning
+                           WHEN instr(triage_reasoning, '[already_applied]') > 0 THEN triage_reasoning
                            ELSE triage_reasoning || ' | ' || ?
                        END,
                        updated_at       = ?
@@ -473,7 +473,6 @@ class JobRepository:
                 """,
                 (
                     JobStatus.APPLIED.value,
-                    note,
                     note,
                     note,
                     note,

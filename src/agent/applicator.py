@@ -26,6 +26,54 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _DEFAULT_MAX_STEPS = 35
+_DEFAULT_GUARD_MIN_CONFIDENCE = 0.70
+_BROWSER_GUARD_OPTIONS: dict[str, str] = {
+    "job_open": (
+        "Active job listing page with an available Apply / Candidatar-se / "
+        "Candidatura rápida button, or company career page ready to start applying."
+    ),
+    "already_applied": (
+        "Page explicitly shows the candidate already applied to this job "
+        "('Você se candidatou', 'Você já se candidatou', 'Candidatou-se', "
+        "'Já se candidatou', 'Already applied', 'Application submitted')."
+    ),
+    "expired": (
+        "Job posting is explicitly closed, expired, removed, or no longer accepting "
+        "applications ('Vaga encerrada', 'Esta vaga expirou', 'No longer accepting "
+        "applications', 'Job not found'), and is NOT a CAPTCHA, login wall, or "
+        "already-applied notice."
+    ),
+    "captcha_cloudflare": (
+        "Page is blocked by an anti-bot challenge, CAPTCHA, Cloudflare Turnstile, "
+        "reCAPTCHA, hCaptcha, or 'Verify you are human' / 'Um momento...' verification."
+    ),
+    "login_required": (
+        "Page requires signing in / authentication / creating an account before "
+        "viewing or applying ('Sign in', 'Entrar', 'Fazer login', 'Log in', "
+        "expired session)."
+    ),
+    "form_in_progress": (
+        "An active job application form with input fields, file upload, or "
+        "multi-step questions is currently visible and ready to fill."
+    ),
+    "final_review": (
+        "Application form is already filled and on the final review or submit "
+        "confirmation step."
+    ),
+}
+_BROWSER_GUARD_QUERY = (
+    "Classify the current browser page state for this job application URL before "
+    "the browser automation agent acts."
+)
+_GUARD_PROBE_JS = r"""(() => {
+  const bodyText = (document.body && document.body.innerText) ? document.body.innerText : '';
+  return JSON.stringify({
+    url: location.href || '',
+    title: document.title || '',
+    ready: document.readyState || '',
+    text: bodyText.replace(/\s+/g, ' ').trim().slice(0, 3500)
+  });
+})()"""
 _ULTRAFAST_SYSTEM_EXTENSION = (
     "Regras operacionais obrigatórias para candidaturas:\n"
     "1. No REPL Python em mode='ultrafast', use sempre `bu.state(max=3000)`, `bu.click(id)` "
@@ -270,7 +318,13 @@ class JobApplicator:
         llm_factory: Callable[[Settings], Any] | None = None,
         agent_factory: Callable[..., Any] | None = None,
         human_pause_handler: Callable[[JobPosting, str, str], bool] | None = None,
+        jev_client: Any | None = None,
+        jev_client_factory: Callable[[Settings], Any] | None = None,
+        guard_snapshot_fn: Callable[..., Any] | None = None,
+        guard_min_confidence: float = _DEFAULT_GUARD_MIN_CONFIDENCE,
     ) -> None:
+        if not 0.0 <= guard_min_confidence <= 1.0:
+            raise ValueError("guard_min_confidence deve estar entre 0.0 e 1.0")
         self._settings = settings
         self._profile = profile or load_candidate_profile(settings.PROFILE_PATH)
         self._dry_run = dry_run
@@ -281,6 +335,10 @@ class JobApplicator:
         self._llm_factory = llm_factory or _create_openrouter_llm
         self._agent_factory = agent_factory
         self._human_pause_handler = human_pause_handler
+        self._jev_client = jev_client
+        self._jev_client_factory = jev_client_factory
+        self._guard_snapshot_fn = guard_snapshot_fn
+        self._guard_min_confidence = guard_min_confidence
 
     async def apply_job(
         self,
@@ -289,6 +347,7 @@ class JobApplicator:
         *,
         browser: Any = None,
         browser_provider: Callable[[], Any] | None = None,
+        jev_client_provider: Callable[[], Any] | None = None,
     ) -> JobStatus:
         """Executa (ou simula em ``dry_run``) a candidatura de uma vaga ``CV_READY``."""
         validated_pdf = _validate_pdf_file(job.pdf_path)
@@ -324,9 +383,6 @@ class JobApplicator:
                 if browser_provider is not None
                 else self._browser_factory(self._settings)
             )
-        llm = self._llm_factory(self._settings)
-        tools = Tools()
-        main_loop = asyncio.get_running_loop()
 
         hitl_state: dict[str, Any] = {
             "triggered": False,
@@ -342,78 +398,133 @@ class JobApplicator:
             "reason": None,
             "current_url": None,
         }
+        preserve_hitl_tabs = False
         agent_task: asyncio.Task[Any] | None = None
+        main_loop = asyncio.get_running_loop()
 
-        @tools.action(
-            "Marca a vaga como já candidatada anteriormente no site (status APPLIED sem "
-            "consumir cota diária) quando a página exibir 'Você se candidatou', "
-            "'Você já se candidatou', 'Candidatou-se' ou 'Already applied'. NUNCA usar "
-            "mark_job_expired nesses casos."
-        )
-        def mark_already_applied(reason: str, current_url: str = "") -> Any:
-            already_applied_state["triggered"] = True
-            already_applied_state["reason"] = reason
-            already_applied_state["current_url"] = current_url
-
-            def _mark_already_applied_and_cancel_on_main_loop() -> None:
-                repository.mark_already_applied(job.id, reason, current_url)
-                if agent_task is not None and not agent_task.done():
-                    agent_task.cancel()
-
-            main_loop.call_soon_threadsafe(_mark_already_applied_and_cancel_on_main_loop)
-            logger.info(
-                "vaga já candidatada anteriormente detectada durante candidatura",
-                extra={
-                    "job_id": job.id,
-                    "title": job.title,
-                    "reason": reason,
-                    "current_url": current_url,
-                },
+        try:
+            guard_status, guard_navigated = await self._run_browser_guardrail(
+                job=job_with_abs_pdf,
+                repository=repository,
+                browser=browser,
+                owns_browser=owns_browser,
+                jev_client_provider=jev_client_provider,
             )
-            return ActionResult(
-                extracted_content=(
-                    f"Vaga marcada como APPLIED sem consumir cota diária ({reason})."
+            if guard_status is not None:
+                if guard_status == JobStatus.HITL_PENDING:
+                    preserve_hitl_tabs = True
+                return guard_status
+
+            llm = self._llm_factory(self._settings)
+            tools = Tools()
+
+            @tools.action(
+                "Marca a vaga como já candidatada anteriormente no site (status APPLIED sem "
+                "consumir cota diária) quando a página exibir 'Você se candidatou', "
+                "'Você já se candidatou', 'Candidatou-se' ou 'Already applied'. NUNCA usar "
+                "mark_job_expired nesses casos."
+            )
+            def mark_already_applied(reason: str, current_url: str = "") -> Any:
+                effective_url = (current_url or "").strip() or job.canonical_url
+                already_applied_state["triggered"] = True
+                already_applied_state["reason"] = reason
+                already_applied_state["current_url"] = effective_url
+
+                def _mark_already_applied_and_cancel_on_main_loop() -> None:
+                    repository.mark_already_applied(job.id, reason, effective_url)
+                    if agent_task is not None and not agent_task.done():
+                        agent_task.cancel()
+
+                main_loop.call_soon_threadsafe(_mark_already_applied_and_cancel_on_main_loop)
+                logger.info(
+                    "vaga já candidatada anteriormente detectada durante candidatura",
+                    extra={
+                        "job_id": job.id,
+                        "title": job.title,
+                        "reason": reason,
+                        "current_url": effective_url,
+                    },
                 )
-            )
-
-        @tools.action(
-            "Marca a vaga como EXPIRED no SQLite quando a página informar explicitamente "
-            "que a vaga expirou ou foi encerrada (nunca usar em CAPTCHA/Cloudflare/login "
-            "nem quando a página informar que você já se candidatou)."
-        )
-        def mark_job_expired(reason: str, current_url: str) -> Any:
-            expired_state["triggered"] = True
-            expired_state["reason"] = reason
-
-            def _mark_expired_and_cancel_on_main_loop() -> None:
-                repository.update_status(
-                    job.id,
-                    JobStatus.EXPIRED,
-                    error=f"expired: {reason}"[:500],
+                return ActionResult(
+                    extracted_content=(
+                        f"Vaga marcada como APPLIED sem consumir cota diária ({reason})."
+                    )
                 )
-                if agent_task is not None and not agent_task.done():
-                    agent_task.cancel()
 
-            main_loop.call_soon_threadsafe(_mark_expired_and_cancel_on_main_loop)
-            logger.info(
-                "vaga encerrada/expirada detectada durante candidatura",
-                extra={"job_id": job.id, "title": job.title, "reason": reason, "current_url": current_url},
+            @tools.action(
+                "Marca a vaga como EXPIRED no SQLite quando a página informar explicitamente "
+                "que a vaga expirou ou foi encerrada (nunca usar em CAPTCHA/Cloudflare/login "
+                "nem quando a página informar que você já se candidatou)."
             )
-            return ActionResult(
-                extracted_content=f"Vaga marcada como EXPIRED ({reason})."
-            )
+            def mark_job_expired(reason: str, current_url: str) -> Any:
+                expired_state["triggered"] = True
+                expired_state["reason"] = reason
 
-        @tools.action(
-            "Aciona revisão humana obrigatória (HITL), registra HITL_PENDING no SQLite "
-            "e encerra o agente mantendo o navegador aberto para intervenção manual."
-        )
-        def request_human_review(reason: str, current_url: str) -> Any:
-            if (
-                self._interactive or self._human_pause_handler is not None
-            ) and is_interactive_blocker_reason(reason):
-                pause_fn = self._human_pause_handler or _prompt_terminal_human_resolution
+                def _mark_expired_and_cancel_on_main_loop() -> None:
+                    repository.update_status(
+                        job.id,
+                        JobStatus.EXPIRED,
+                        error=f"expired: {reason}"[:500],
+                    )
+                    if agent_task is not None and not agent_task.done():
+                        agent_task.cancel()
+
+                main_loop.call_soon_threadsafe(_mark_expired_and_cancel_on_main_loop)
+                logger.info(
+                    "vaga encerrada/expirada detectada durante candidatura",
+                    extra={"job_id": job.id, "title": job.title, "reason": reason, "current_url": current_url},
+                )
+                return ActionResult(
+                    extracted_content=f"Vaga marcada como EXPIRED ({reason})."
+                )
+
+            @tools.action(
+                "Aciona revisão humana obrigatória (HITL), registra HITL_PENDING no SQLite "
+                "e encerra o agente mantendo o navegador aberto para intervenção manual."
+            )
+            def request_human_review(reason: str, current_url: str) -> Any:
+                if (
+                    self._interactive or self._human_pause_handler is not None
+                ) and is_interactive_blocker_reason(reason):
+                    pause_fn = self._human_pause_handler or _prompt_terminal_human_resolution
+                    logger.warning(
+                        "bloqueio interativo detectado; aguardando confirmação humana",
+                        extra={
+                            "job_id": job.id,
+                            "title": job.title,
+                            "reason": reason,
+                            "current_url": current_url,
+                        },
+                    )
+                    resolved = bool(pause_fn(job, reason, current_url))
+
+                    if resolved:
+                        logger.info(
+                            "usuário confirmou resolução manual de CAPTCHA/login; retomando agente",
+                            extra={"job_id": job.id, "title": job.title, "current_url": current_url},
+                        )
+                        return ActionResult(
+                            extracted_content=(
+                                "O usuário confirmou que resolveu o CAPTCHA/login manualmente no navegador. "
+                                "Inspecione ou recarregue a página atual e continue o preenchimento da "
+                                "candidatura normalmente."
+                            )
+                        )
+
+                hitl_state["triggered"] = True
+                hitl_state["reason"] = reason
+                hitl_state["current_url"] = current_url
+
+                def _persist_and_cancel_on_main_loop() -> None:
+                    # pydantic_ai/browser-use pode executar tools síncronas em thread separada;
+                    # sqlite3.Connection pertence à thread do event loop principal.
+                    repository.mark_hitl_pending(job.id, reason, current_url)
+                    if agent_task is not None and not agent_task.done():
+                        agent_task.cancel()
+
+                main_loop.call_soon_threadsafe(_persist_and_cancel_on_main_loop)
                 logger.warning(
-                    "bloqueio interativo detectado; aguardando confirmação humana",
+                    "HITL acionado pelo agente de candidatura",
                     extra={
                         "job_id": job.id,
                         "title": job.title,
@@ -421,59 +532,32 @@ class JobApplicator:
                         "current_url": current_url,
                     },
                 )
-                resolved = bool(pause_fn(job, reason, current_url))
-
-                if resolved:
-                    logger.info(
-                        "usuário confirmou resolução manual de CAPTCHA/login; retomando agente",
-                        extra={"job_id": job.id, "title": job.title, "current_url": current_url},
+                return ActionResult(
+                    extracted_content=(
+                        f"HITL_PENDING gravado para {current_url}. "
+                        "Agente encerrado para revisão manual."
                     )
-                    return ActionResult(
-                        extracted_content=(
-                            "O usuário confirmou que resolveu o CAPTCHA/login manualmente no navegador. "
-                            "Inspecione ou recarregue a página atual e continue o preenchimento da "
-                            "candidatura normalmente."
-                        )
-                    )
-
-            hitl_state["triggered"] = True
-            hitl_state["reason"] = reason
-            hitl_state["current_url"] = current_url
-
-            def _persist_and_cancel_on_main_loop() -> None:
-                # pydantic_ai/browser-use pode executar tools síncronas em thread separada;
-                # sqlite3.Connection pertence à thread do event loop principal.
-                repository.mark_hitl_pending(job.id, reason, current_url)
-                if agent_task is not None and not agent_task.done():
-                    agent_task.cancel()
-
-            main_loop.call_soon_threadsafe(_persist_and_cancel_on_main_loop)
-            logger.warning(
-                "HITL acionado pelo agente de candidatura",
-                extra={
-                    "job_id": job.id,
-                    "title": job.title,
-                    "reason": reason,
-                    "current_url": current_url,
-                },
-            )
-            return ActionResult(
-                extracted_content=(
-                    f"HITL_PENDING gravado para {current_url}. "
-                    "Agente encerrado para revisão manual."
                 )
+
+            agent_prompt = prompt
+            if guard_navigated:
+                agent_prompt = (
+                    f"{prompt}\n\n"
+                    "[OBSERVAÇÃO DA SESSÃO]: A aba atual do navegador já foi pré-aberta na vaga "
+                    "pelo guardrail inicial; verifique `current_tab()` / `bu.state(max=3000)` "
+                    "antes de chamar `new_tab(...)` para não duplicar abas ou perder login/CAPTCHA "
+                    "recém-resolvido."
+                )
+
+            agent = self._build_agent(
+                task=agent_prompt,
+                llm=llm,
+                browser=browser,
+                tools=tools,
             )
 
-        agent = self._build_agent(
-            task=prompt,
-            llm=llm,
-            browser=browser,
-            tools=tools,
-        )
-
-        result: Any = None
-        agent_task = asyncio.create_task(agent.run(max_steps=self._max_steps))
-        try:
+            result: Any = None
+            agent_task = asyncio.create_task(agent.run(max_steps=self._max_steps))
             try:
                 result = await agent_task
             except asyncio.CancelledError:
@@ -512,6 +596,7 @@ class JobApplicator:
                 return JobStatus.EXPIRED
 
             if hitl_state["triggered"]:
+                preserve_hitl_tabs = True
                 # Garante persistência mesmo em mocks/factories customizados.
                 repository.mark_hitl_pending(
                     job.id,
@@ -540,6 +625,7 @@ class JobApplicator:
                 return JobStatus.APPLIED
 
             if not self._auto_submit:
+                preserve_hitl_tabs = True
                 # Trava defensiva: sem auto_submit e sem erro do agente, exige revisão manual.
                 reason = "Execução encerrada sem envio automático (auto_submit=False); revise manualmente."
                 repository.mark_hitl_pending(job.id, reason, job.canonical_url)
@@ -552,8 +638,334 @@ class JobApplicator:
             if not owns_browser:
                 await self._reset_shared_browser_between_jobs(
                     browser,
-                    preserve_tabs=bool(hitl_state["triggered"]),
+                    preserve_tabs=preserve_hitl_tabs,
                 )
+
+    def _create_jev_client(self) -> Any:
+        if self._jev_client_factory is not None:
+            return self._jev_client_factory(self._settings)
+        from src.llm import JevClient
+
+        return JevClient(self._settings)
+
+    async def _capture_guard_snapshot(
+        self,
+        browser: Any,
+        job: JobPosting,
+        *,
+        navigate: bool = True,
+    ) -> dict[str, Any] | None:
+        if self._guard_snapshot_fn is not None:
+            try:
+                try:
+                    res = self._guard_snapshot_fn(browser, job, navigate=navigate)
+                except TypeError:
+                    res = self._guard_snapshot_fn(browser, job)
+                return await res if inspect.isawaitable(res) else res
+            except Exception:
+                logger.warning(
+                    "guardrail Jev: falha ao capturar snapshot customizado; seguindo fail-open",
+                    exc_info=True,
+                )
+                return None
+
+        start_fn = getattr(browser, "start", None)
+        if not callable(start_fn):
+            return None
+        try:
+            start_res = start_fn()
+            if inspect.isawaitable(start_res):
+                await start_res
+        except Exception:
+            logger.warning(
+                "guardrail Jev: falha ao iniciar browser compartilhado; seguindo fail-open",
+                exc_info=True,
+            )
+            return None
+
+        daemon_name = getattr(browser, "name", None)
+        browser_env = getattr(browser, "_env", None)
+        if not isinstance(daemon_name, str) or not daemon_name or browser_env is None:
+            return None
+
+        target_url = job.canonical_url
+
+        def _probe_sync() -> dict[str, Any] | None:
+            from browser_use.browser.browser import _daemon_cdp, _daemon_request
+
+            if navigate:
+                cur = _daemon_request(daemon_name, {"meta": "current_tab"}, timeout=3.0)
+                cur_url = str(cur.get("url") or "")
+                is_blank = (
+                    cur_url in ("", "about:blank", "data:text/html,")
+                    or cur_url.startswith(
+                        ("about:blank#", "chrome://newtab", "chrome://new-tab-page")
+                    )
+                )
+                if not is_blank:
+                    created = _daemon_cdp(
+                        daemon_name,
+                        "Target.createTarget",
+                        url="about:blank",
+                        background=True,
+                    )
+                    new_tid = created.get("targetId")
+                    if new_tid:
+                        sid = _daemon_cdp(
+                            daemon_name,
+                            "Target.attachToTarget",
+                            targetId=new_tid,
+                            flatten=True,
+                        ).get("sessionId")
+                        if sid:
+                            _daemon_request(
+                                daemon_name,
+                                {
+                                    "meta": "set_session",
+                                    "session_id": sid,
+                                    "target_id": new_tid,
+                                },
+                                timeout=5.0,
+                            )
+                _daemon_cdp(daemon_name, "Page.navigate", url=target_url)
+
+            deadline = time.monotonic() + 6.0
+            complete_since: float | None = None
+            probe_data: dict[str, Any] | None = None
+            pending_dialog: dict[str, Any] | None = None
+
+            while time.monotonic() < deadline:
+                with contextlib.suppress(Exception):
+                    pending_dialog = _daemon_request(
+                        daemon_name, {"meta": "pending_dialog"}, timeout=2.0
+                    ).get("dialog")
+                if pending_dialog:
+                    break
+                try:
+                    eval_res = _daemon_cdp(
+                        daemon_name,
+                        "Runtime.evaluate",
+                        expression=_GUARD_PROBE_JS,
+                        returnByValue=True,
+                    )
+                    raw_val = (eval_res.get("result") or {}).get("value")
+                    if isinstance(raw_val, str) and raw_val:
+                        parsed = json.loads(raw_val)
+                        if isinstance(parsed, dict):
+                            probe_data = parsed
+                            ready = str(parsed.get("ready") or "")
+                            text = str(parsed.get("text") or "")
+                            if ready == "complete":
+                                if complete_since is None:
+                                    complete_since = time.monotonic()
+                                if len(text) >= 40 or (time.monotonic() - complete_since) >= 1.5:
+                                    break
+                except Exception:
+                    pass
+                time.sleep(0.3)
+
+            if not probe_data and not pending_dialog:
+                return None
+
+            screenshot_bytes: bytes | None = None
+            if not pending_dialog:
+                shot_fn = getattr(browser, "_screenshot", None)
+                if callable(shot_fn):
+                    with contextlib.suppress(Exception):
+                        raw_shot = shot_fn(5.0)
+                        if isinstance(raw_shot, (bytes, bytearray)) and raw_shot:
+                            screenshot_bytes = bytes(raw_shot)
+
+            cur_tab: dict[str, Any] = {}
+            with contextlib.suppress(Exception):
+                cur_tab = _daemon_request(daemon_name, {"meta": "current_tab"}, timeout=2.0)
+
+            return {
+                "url": str((probe_data or {}).get("url") or cur_tab.get("url") or target_url),
+                "title": str((probe_data or {}).get("title") or cur_tab.get("title") or ""),
+                "visible_text": str((probe_data or {}).get("text") or ""),
+                "dialog": pending_dialog,
+                "screenshot": screenshot_bytes,
+            }
+
+        try:
+            return await asyncio.to_thread(_probe_sync)
+        except Exception:
+            logger.warning(
+                "guardrail Jev: falha ao inspecionar página no browser; seguindo fail-open",
+                exc_info=True,
+            )
+            return None
+
+    async def _classify_guard_snapshot(
+        self,
+        jev_client: Any,
+        job: JobPosting,
+        snapshot: dict[str, Any],
+    ) -> Any | None:
+        dialog_info = snapshot.get("dialog")
+        dialog_line = f"\nDialog Open: {json.dumps(dialog_info, ensure_ascii=False)}" if dialog_info else ""
+        state_text = (
+            f"Job Title: {job.title or ''}\n"
+            f"Company: {job.company or ''}\n"
+            f"Platform: {job.source_platform.value}\n"
+            f"Target URL: {job.canonical_url}\n"
+            f"Current URL: {snapshot.get('url') or job.canonical_url}\n"
+            f"Page Title: {snapshot.get('title') or ''}"
+            f"{dialog_line}\n"
+            f"Visible Text:\n{str(snapshot.get('visible_text') or '')[:3500]}"
+        )
+        try:
+            return await jev_client.choice(
+                state_text,
+                _BROWSER_GUARD_OPTIONS,
+                _BROWSER_GUARD_QUERY,
+                image_b64=snapshot.get("screenshot"),
+            )
+        except Exception as exc:
+            logger.warning(
+                "guardrail Jev falhou (fail-open para o agente principal)",
+                extra={"job_id": job.id, "error": str(exc)[:300]},
+            )
+            return None
+
+    async def _run_browser_guardrail(
+        self,
+        *,
+        job: JobPosting,
+        repository: JobRepository,
+        browser: Any,
+        owns_browser: bool,
+        jev_client_provider: Callable[[], Any] | None = None,
+    ) -> tuple[JobStatus | None, bool]:
+        if not getattr(self._settings, "JEV_ENABLED", False) or not getattr(
+            self._settings, "JEV_BROWSER_GUARD_ENABLED", False
+        ):
+            return None, False
+
+        snapshot = await self._capture_guard_snapshot(browser, job, navigate=True)
+        if snapshot is None:
+            return None, False
+
+        navigated = self._guard_snapshot_fn is None
+        local_client: Any = None
+        owns_local_client = False
+        try:
+            if jev_client_provider is not None:
+                client = jev_client_provider()
+            elif self._jev_client is not None:
+                client = self._jev_client
+            else:
+                local_client = self._create_jev_client()
+                owns_local_client = True
+                client = local_client
+        except Exception as exc:
+            logger.warning(
+                "guardrail Jev: falha ao inicializar JevClient (fail-open)",
+                extra={"job_id": job.id, "error": str(exc)[:300]},
+            )
+            return None, navigated
+
+        try:
+            choice_res = await self._classify_guard_snapshot(client, job, snapshot)
+            if choice_res is None:
+                return None, navigated
+
+            label = str(getattr(choice_res, "choice", "") or "").strip()
+            confidence = float(getattr(choice_res, "confidence", 0.0) or 0.0)
+            current_url = str(snapshot.get("url") or job.canonical_url)
+
+            if confidence < self._guard_min_confidence:
+                logger.info(
+                    "guardrail Jev abaixo do limiar de confiança; prosseguindo fail-open",
+                    extra={
+                        "job_id": job.id,
+                        "choice": label,
+                        "confidence": confidence,
+                        "min_confidence": self._guard_min_confidence,
+                    },
+                )
+                return None, navigated
+
+            async def _handle_terminal_choice(chosen: str, url: str, conf: float) -> JobStatus | None:
+                if chosen == "expired":
+                    reason = f"Vaga encerrada/expirada detectada pelo guardrail Jev (conf={conf:.2f})"
+                    repository.update_status(
+                        job.id,
+                        JobStatus.EXPIRED,
+                        error=f"expired: {reason}"[:500],
+                    )
+                    if owns_browser:
+                        await self._safe_stop_browser(browser)
+                    logger.info(
+                        "guardrail Jev interceptou vaga EXPIRED",
+                        extra={"job_id": job.id, "confidence": conf, "url": url},
+                    )
+                    return JobStatus.EXPIRED
+
+                if chosen == "already_applied":
+                    reason = (
+                        f"Candidatura já realizada detectada pelo guardrail Jev (conf={conf:.2f})"
+                    )
+                    repository.mark_already_applied(job.id, reason, url)
+                    if owns_browser:
+                        await self._safe_stop_browser(browser)
+                    logger.info(
+                        "guardrail Jev interceptou vaga já candidatada (APPLIED sem cota)",
+                        extra={"job_id": job.id, "confidence": conf, "url": url},
+                    )
+                    return JobStatus.APPLIED
+                return None
+
+            terminal = await _handle_terminal_choice(label, current_url, confidence)
+            if terminal is not None:
+                return terminal, navigated
+
+            if label in {"captcha_cloudflare", "login_required"}:
+                reason = f"Bloqueio '{label}' detectado pelo guardrail Jev (conf={confidence:.2f})"
+                if self._interactive or self._human_pause_handler is not None:
+                    pause_fn = self._human_pause_handler or _prompt_terminal_human_resolution
+                    logger.warning(
+                        "guardrail Jev detectou bloqueio interativo; aguardando resolução humana",
+                        extra={"job_id": job.id, "choice": label, "confidence": confidence, "url": current_url},
+                    )
+                    resolved = bool(pause_fn(job, reason, current_url))
+                    if resolved:
+                        refreshed = await self._capture_guard_snapshot(
+                            browser, job, navigate=False
+                        )
+                        if refreshed is not None:
+                            refreshed_res = await self._classify_guard_snapshot(
+                                client, job, refreshed
+                            )
+                            if refreshed_res is not None:
+                                ref_label = str(getattr(refreshed_res, "choice", "") or "").strip()
+                                ref_conf = float(getattr(refreshed_res, "confidence", 0.0) or 0.0)
+                                ref_url = str(refreshed.get("url") or current_url)
+                                if ref_conf >= self._guard_min_confidence:
+                                    ref_terminal = await _handle_terminal_choice(
+                                        ref_label, ref_url, ref_conf
+                                    )
+                                    if ref_terminal is not None:
+                                        return ref_terminal, navigated
+                        return None, navigated
+
+                repository.mark_hitl_pending(job.id, reason, current_url)
+                logger.warning(
+                    "guardrail Jev encaminhou vaga para HITL_PENDING sem gastar passos do agente",
+                    extra={"job_id": job.id, "choice": label, "confidence": confidence, "url": current_url},
+                )
+                return JobStatus.HITL_PENDING, navigated
+
+            return None, navigated
+        finally:
+            if owns_local_client and local_client is not None:
+                aclose_fn = getattr(local_client, "aclose", None)
+                if callable(aclose_fn):
+                    with contextlib.suppress(Exception):
+                        res = aclose_fn()
+                        if asyncio.iscoroutine(res):
+                            await res
 
     def _build_agent(
         self,
@@ -746,12 +1158,21 @@ class JobApplicator:
             return report
 
         shared_browser: Any = None
+        shared_jev_client: Any = self._jev_client
+        owns_shared_jev_client = False
 
         def _get_shared_browser() -> Any:
             nonlocal shared_browser
             if shared_browser is None:
                 shared_browser = self._browser_factory(self._settings)
             return shared_browser
+
+        def _get_shared_jev_client() -> Any:
+            nonlocal shared_jev_client, owns_shared_jev_client
+            if shared_jev_client is None:
+                shared_jev_client = self._create_jev_client()
+                owns_shared_jev_client = True
+            return shared_jev_client
 
         try:
             for idx, job in enumerate(jobs):
@@ -774,6 +1195,7 @@ class JobApplicator:
                         job,
                         repository,
                         browser_provider=None if self._dry_run else _get_shared_browser,
+                        jev_client_provider=None if self._dry_run else _get_shared_jev_client,
                     )
                 except Exception as exc:
                     report.jobs_failed += 1
@@ -818,6 +1240,13 @@ class JobApplicator:
         finally:
             if shared_browser is not None and report.hitl_pending == 0:
                 await self._safe_stop_browser(shared_browser)
+            if owns_shared_jev_client and shared_jev_client is not None:
+                aclose_fn = getattr(shared_jev_client, "aclose", None)
+                if callable(aclose_fn):
+                    with contextlib.suppress(Exception):
+                        res = aclose_fn()
+                        if asyncio.iscoroutine(res):
+                            await res
 
         report.duration_s = round(time.perf_counter() - started, 3)
         return report
