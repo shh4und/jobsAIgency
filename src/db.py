@@ -231,7 +231,7 @@ class JobRepository:
             if ats_details is not None
             else None
         )
-        clear_hitl = status in (JobStatus.CV_READY, JobStatus.EXPIRED)
+        clear_hitl = status in (JobStatus.CV_READY, JobStatus.EXPIRED, JobStatus.APPLIED)
         hitl_sql = ", hitl_reason = NULL, hitl_url = NULL" if clear_hitl else ""
         with self._transaction() as conn:
             cur = conn.execute(
@@ -429,6 +429,61 @@ class JobRepository:
         updated = cur.rowcount == 1
         if not updated:
             logger.warning("mark_applied: vaga inexistente", extra={"job_id": job_id})
+        return updated
+
+    def mark_already_applied(
+        self,
+        job_id: str,
+        reason: str = "",
+        current_url: str = "",
+    ) -> bool:
+        """Marca vaga já candidatada anteriormente como ``APPLIED`` sem consumir cota diária.
+
+        Mantém ``applied_at = NULL`` para que ``count_applied_today()`` não contabilize
+        candidaturas prévias e limpa eventuais pendências de HITL/erro.
+        """
+        now_iso = utcnow().isoformat()
+        cleaned_reason = (reason or "").strip()
+        cleaned_url = (current_url or "").strip()
+        note: str | None = None
+        if cleaned_reason or cleaned_url:
+            parts = ["[already_applied]"]
+            if cleaned_reason:
+                parts.append(cleaned_reason)
+            if cleaned_url:
+                parts.append(f"({cleaned_url})")
+            note = " ".join(parts)[:500]
+        with self._transaction() as conn:
+            cur = conn.execute(
+                """
+                UPDATE jobs
+                   SET status           = ?,
+                       applied_at       = NULL,
+                       hitl_reason      = NULL,
+                       hitl_url         = NULL,
+                       last_error       = NULL,
+                       triage_reasoning = CASE
+                           WHEN ? IS NULL THEN triage_reasoning
+                           WHEN triage_reasoning IS NULL OR trim(triage_reasoning) = '' THEN ?
+                           WHEN instr(triage_reasoning, ?) > 0 THEN triage_reasoning
+                           ELSE triage_reasoning || ' | ' || ?
+                       END,
+                       updated_at       = ?
+                 WHERE id = ?
+                """,
+                (
+                    JobStatus.APPLIED.value,
+                    note,
+                    note,
+                    note,
+                    note,
+                    now_iso,
+                    job_id,
+                ),
+            )
+        updated = cur.rowcount == 1
+        if not updated:
+            logger.warning("mark_already_applied: vaga inexistente", extra={"job_id": job_id})
         return updated
 
     # ------------------------------------------------------------------ #

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import inspect
 import json
 import logging
 import os
@@ -24,6 +26,24 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _DEFAULT_MAX_STEPS = 35
+_ULTRAFAST_SYSTEM_EXTENSION = (
+    "Regras operacionais obrigatórias para candidaturas:\n"
+    "1. No REPL Python em mode='ultrafast', use sempre `bu.state(max=3000)`, `bu.click(id)` "
+    "e `bu.type(id, text, enter=...)` (e `cdp('DOM.setFileInputFiles', backendNodeId=id, files=[...])` "
+    "para upload). NUNCA execute `import browser_harness`, `from browser_harness import ...`, "
+    "`goto(...)`, seletores CSS inválidos como `span[textContent*=...]` nem loops de `screenshot()`.\n"
+    "2. É TERMINANTEMENTE PROIBIDO usar Python (`open`, `os`, `glob`, `pathlib`, `subprocess`, `sqlite3`) "
+    "para ler, listar ou inspecionar arquivos locais do workspace ou do sistema "
+    "(`/home/dnxx/...`, `src/`, `data/jobs.db`, `data/perfil.json`, `.env`). Toda informação necessária "
+    "já foi fornecida na tarefa.\n"
+    "3. `request_human_review`, `mark_already_applied` e `mark_job_expired` são tools do agente "
+    "(tool calls): NUNCA as chame como funções Python dentro do bloco `python`.\n"
+    "4. Playbook Glassdoor -> `smartapply.indeed.com`: diferencie 'Candidatura rápida' / "
+    "'Candidatar-se agora' de 'Salvar vaga'; após clicar no botão de candidatura, chame `list_tabs()` "
+    "e troque para a nova aba do ATS (`switch_tab(target_id)`) se aberta; se a página exibir "
+    "'Você se candidatou', 'Você já se candidatou' ou 'Candidatou-se', chame imediatamente a tool "
+    "`mark_already_applied` (NUNCA `mark_job_expired`)."
+)
 _INTERACTIVE_BLOCKER_HINTS: tuple[str, ...] = (
     "captcha",
     "cloudflare",
@@ -82,6 +102,7 @@ class ApplicationError(RuntimeError):
 class ApplicationReport:
     jobs_ready: int = 0
     applied: int = 0
+    already_applied: int = 0
     hitl_pending: int = 0
     expired: int = 0
     jobs_failed: int = 0
@@ -144,19 +165,47 @@ def build_application_prompt(
         f"comportamentais/psicométricos.\n"
         f"   (d) Perguntas dissertativas abertas ou perguntas eliminatórias sem resposta "
         f"direta no `perfil.json`.\n"
-        f"4. Se a página informar explicitamente que a vaga foi encerrada, expirada ou "
-        f"não aceita mais candidaturas (e NÃO for CAPTCHA/Cloudflare/login), acione "
-        f"`mark_job_expired(reason, current_url)`.\n\n"
-        f"PASSO A PASSO (REPL Python / browser-harness):\n"
-        f"- Os helpers já estão pré-importados no REPL: NUNCA execute `import browser_harness`, "
-        f"`from browser_harness import ...` nem `goto(...)`.\n"
-        f"- Para strings JS em `js(...)` ou `cdp(...)`, use aspas triplas `'''...'''` para não "
-        f"causar `SyntaxError` com aspas aninhadas.\n"
-        f"1. Abra a vaga com `new_tab({json.dumps(job.canonical_url)})`, seguido de `wait_for_load()` e `page_info()`.\n"
-        f"2. Localize o fluxo de candidatura (ex.: 'Candidatar-se', 'Apply', 'Easy Apply') usando "
-        f"`cdp('Accessibility.getFullAXTree')['nodes']`, `click_at_xy(x, y)` ou `js(...)`.\n"
-        f"3. Preencha os campos com `fill_input(selector, text)` / `type_text(text)` usando apenas os "
-        f"dados abaixo e faça upload do PDF com `upload_file(selector, {json.dumps(abs_pdf)})`.\n"
+        f"4. **Já candidatada vs Expirada (NUNCA confundir):**\n"
+        f"   (a) Se a página exibir aviso de que você já se candidatou — ex.: 'Você se candidatou', "
+        f"'Você já se candidatou', 'Candidatou-se', 'Já se candidatou', 'Already applied' ou "
+        f"'Application submitted' (no Glassdoor, `smartapply.indeed.com` ou qualquer ATS) — isso NÃO é "
+        f"vaga expirada! NUNCA acione `mark_job_expired` nem `request_human_review`: acione imediatamente "
+        f"a tool `mark_already_applied(reason, current_url)`.\n"
+        f"   (b) Acione `mark_job_expired(reason, current_url)` SOMENTE quando a página informar "
+        f"explicitamente que a vaga foi encerrada, expirada ou não aceita mais candidaturas "
+        f"(e NÃO for CAPTCHA/Cloudflare/login nem candidatura já realizada).\n"
+        f"5. **Proibição de leitura local (segurança de escopo):** é TERMINANTEMENTE PROIBIDO usar "
+        f"o REPL Python (`open`, `os`, `glob`, `pathlib`, `subprocess`, `sqlite3`, etc.) para ler, "
+        f"listar ou conectar a arquivos locais do workspace ou do sistema (`/home/dnxx/...`, `src/`, "
+        f"`data/jobs.db`, `data/perfil.json`, `.env`). O único caminho local permitido é "
+        f"`{abs_pdf}` exclusivamente para upload do currículo no formulário.\n"
+        f"6. `request_human_review`, `mark_already_applied` e `mark_job_expired` são tools do agente: "
+        f"invoque-as via tool call, NUNCA como função Python dentro do REPL.\n\n"
+        f"PASSO A PASSO (REPL Python / browser-use mode=\"ultrafast\"):\n"
+        f"- Os helpers (`bu`, `new_tab`, `goto_url`, `list_tabs`, `switch_tab`, `current_tab`, "
+        f"`wait_for_load`, `upload_file`, `cdp`, `js`) já estão pré-importados no REPL: NUNCA execute "
+        f"`import browser_harness`, `from browser_harness import ...` nem `goto(...)`.\n"
+        f"- Use sempre os helpers `bu.*` sobre os IDs numéricos exibidos por `bu.state(max=3000)`: "
+        f"NUNCA invente seletores CSS inválidos como `span[textContent*=...]` ou "
+        f"`:has(span[textContent*=...])`, e evite loops de `screenshot()`.\n"
+        f"- Para strings JS pontuais em `js(...)`, use aspas triplas `'''...'''`.\n"
+        f"1. Abra a vaga com `new_tab({json.dumps(job.canonical_url)})`; `wait_for_load()`; e leia os "
+        f"elementos com `bu.state(max=3000)` (use `bu.state(max=30000)` só se vier truncado).\n"
+        f"2. Playbook Glassdoor -> `smartapply.indeed.com` / ATS externo:\n"
+        f"   - Diferencie o botão de candidatura ('Candidatura rápida', 'Candidatar-se agora', "
+        f"'Candidatar-se', 'Easy Apply', 'Apply Now') de 'Salvar vaga' / 'Salvar' — NUNCA clique em "
+        f"'Salvar vaga' por engano.\n"
+        f"   - Se `bu.state(max=3000)` já mostrar 'Você se candidatou' ou 'Candidatou-se', acione "
+        f"a tool `mark_already_applied(reason, current_url)` imediatamente.\n"
+        f"   - Após clicar no botão de candidatura com `bu.click(id)`, chame `list_tabs()` para verificar "
+        f"se uma nova aba de ATS foi aberta (ex.: `smartapply.indeed.com`, `indeed.com`, `gupy.io`); "
+        f"se existir, troque com `switch_tab(target_id)` e rode `bu.state(max=3000)`.\n"
+        f"3. Preencha os campos com `bu.type(id, 'texto', enter=False)` (para inputs e `<select>` "
+        f"nativos — nunca clique em `<select>` — e `enter=True` apenas quando precisar confirmar), "
+        f"clique em botões/radios/checkboxes com `bu.click(id)` e faça upload do PDF usando o `id` "
+        f"do input `file` listado em `bu.state(...)` com "
+        f"`cdp('DOM.setFileInputFiles', backendNodeId=id, files=[{json.dumps(abs_pdf)}])` "
+        f"(ou `upload_file('input[type=\"file\"]', {json.dumps(abs_pdf)})`).\n"
         f"4. Aplique as regras de HITL acima antes de qualquer envio final.\n\n"
         f"PERFIL DO CANDIDATO (data/perfil.json v2):\n"
         f"```json\n{profile_json}\n```"
@@ -266,7 +315,7 @@ class JobApplicator:
             )
             return job.status
 
-        from browser_use import ActionResult, Agent, Tools
+        from browser_use import ActionResult, Tools
 
         owns_browser = browser is None and browser_provider is None
         if browser is None:
@@ -288,11 +337,49 @@ class JobApplicator:
             "triggered": False,
             "reason": None,
         }
+        already_applied_state: dict[str, Any] = {
+            "triggered": False,
+            "reason": None,
+            "current_url": None,
+        }
         agent_task: asyncio.Task[Any] | None = None
 
         @tools.action(
+            "Marca a vaga como já candidatada anteriormente no site (status APPLIED sem "
+            "consumir cota diária) quando a página exibir 'Você se candidatou', "
+            "'Você já se candidatou', 'Candidatou-se' ou 'Already applied'. NUNCA usar "
+            "mark_job_expired nesses casos."
+        )
+        def mark_already_applied(reason: str, current_url: str = "") -> Any:
+            already_applied_state["triggered"] = True
+            already_applied_state["reason"] = reason
+            already_applied_state["current_url"] = current_url
+
+            def _mark_already_applied_and_cancel_on_main_loop() -> None:
+                repository.mark_already_applied(job.id, reason, current_url)
+                if agent_task is not None and not agent_task.done():
+                    agent_task.cancel()
+
+            main_loop.call_soon_threadsafe(_mark_already_applied_and_cancel_on_main_loop)
+            logger.info(
+                "vaga já candidatada anteriormente detectada durante candidatura",
+                extra={
+                    "job_id": job.id,
+                    "title": job.title,
+                    "reason": reason,
+                    "current_url": current_url,
+                },
+            )
+            return ActionResult(
+                extracted_content=(
+                    f"Vaga marcada como APPLIED sem consumir cota diária ({reason})."
+                )
+            )
+
+        @tools.action(
             "Marca a vaga como EXPIRED no SQLite quando a página informar explicitamente "
-            "que a vaga expirou ou foi encerrada (nunca usar em CAPTCHA/Cloudflare/login)."
+            "que a vaga expirou ou foi encerrada (nunca usar em CAPTCHA/Cloudflare/login "
+            "nem quando a página informar que você já se candidatou)."
         )
         def mark_job_expired(reason: str, current_url: str) -> Any:
             expired_state["triggered"] = True
@@ -377,80 +464,229 @@ class JobApplicator:
                 )
             )
 
-        if self._agent_factory is not None:
-            agent = self._agent_factory(
-                task=prompt,
-                llm=llm,
-                browser=browser,
-                tools=tools,
-                judge=False,
-            )
-        else:
-            agent = Agent(
-                task=prompt,
-                llm=llm,
-                browser=browser,
-                tools=tools,
-                judge=False,
-            )
+        agent = self._build_agent(
+            task=prompt,
+            llm=llm,
+            browser=browser,
+            tools=tools,
+        )
 
         result: Any = None
         agent_task = asyncio.create_task(agent.run(max_steps=self._max_steps))
         try:
-            result = await agent_task
-        except asyncio.CancelledError:
-            if not hitl_state["triggered"] and not expired_state["triggered"]:
+            try:
+                result = await agent_task
+            except asyncio.CancelledError:
+                if (
+                    not hitl_state["triggered"]
+                    and not expired_state["triggered"]
+                    and not already_applied_state["triggered"]
+                ):
+                    if owns_browser:
+                        await self._safe_stop_browser(browser)
+                    raise
+            finally:
+                # Em Browser(keep_alive=True), Agent.run() deixa o subprocesso REPL (e o thread
+                # daemon AxHelpers._watch drenando BU_NAME) vivos; fechar o REPL aqui evita
+                # múltiplos agentes competindo pelo mesmo buffer de eventos na próxima vaga.
+                await self._close_agent_repl(agent, browser)
+
+            if already_applied_state["triggered"]:
+                repository.mark_already_applied(
+                    job.id,
+                    str(already_applied_state["reason"] or "Candidatura já realizada anteriormente"),
+                    str(already_applied_state["current_url"] or job.canonical_url),
+                )
                 if owns_browser:
                     await self._safe_stop_browser(browser)
-                raise
+                return JobStatus.APPLIED
 
-        if expired_state["triggered"]:
-            repository.update_status(
-                job.id,
-                JobStatus.EXPIRED,
-                error=f"expired: {expired_state['reason'] or 'Vaga encerrada'}"[:500],
-            )
+            if expired_state["triggered"]:
+                repository.update_status(
+                    job.id,
+                    JobStatus.EXPIRED,
+                    error=f"expired: {expired_state['reason'] or 'Vaga encerrada'}"[:500],
+                )
+                if owns_browser:
+                    await self._safe_stop_browser(browser)
+                return JobStatus.EXPIRED
+
+            if hitl_state["triggered"]:
+                # Garante persistência mesmo em mocks/factories customizados.
+                repository.mark_hitl_pending(
+                    job.id,
+                    str(hitl_state["reason"] or "Revisão humana solicitada"),
+                    str(hitl_state["current_url"] or job.canonical_url),
+                )
+                return JobStatus.HITL_PENDING
+
+            err_msg = self._extract_agent_error(result)
+            agent_status = getattr(result, "status", None)
+            if result is None or err_msg or agent_status in {"error", "timeout"}:
+                if owns_browser:
+                    await self._safe_stop_browser(browser)
+                raise ApplicationError(
+                    err_msg or f"agente encerrou com falha (status={agent_status})"
+                )
+
+            if self._auto_submit and self._is_agent_completed(result):
+                repository.mark_applied(job.id)
+                if owns_browser:
+                    await self._safe_stop_browser(browser)
+                logger.info(
+                    "candidatura enviada e marcada como APPLIED",
+                    extra={"job_id": job.id, "title": job.title, "company": job.company},
+                )
+                return JobStatus.APPLIED
+
+            if not self._auto_submit:
+                # Trava defensiva: sem auto_submit e sem erro do agente, exige revisão manual.
+                reason = "Execução encerrada sem envio automático (auto_submit=False); revise manualmente."
+                repository.mark_hitl_pending(job.id, reason, job.canonical_url)
+                return JobStatus.HITL_PENDING
+
             if owns_browser:
                 await self._safe_stop_browser(browser)
-            return JobStatus.EXPIRED
+            raise ApplicationError("agente encerrou sem concluir a candidatura")
+        finally:
+            if not owns_browser:
+                await self._reset_shared_browser_between_jobs(
+                    browser,
+                    preserve_tabs=bool(hitl_state["triggered"]),
+                )
 
-        if hitl_state["triggered"]:
-            # Garante persistência mesmo em mocks/factories customizados.
-            repository.mark_hitl_pending(
-                job.id,
-                str(hitl_state["reason"] or "Revisão humana solicitada"),
-                str(hitl_state["current_url"] or job.canonical_url),
-            )
-            return JobStatus.HITL_PENDING
+    def _build_agent(
+        self,
+        *,
+        task: str,
+        llm: Any,
+        browser: Any,
+        tools: Any,
+    ) -> Any:
+        from browser_use import Agent
 
-        err_msg = self._extract_agent_error(result)
-        agent_status = getattr(result, "status", None)
-        if result is None or err_msg or agent_status in {"error", "timeout"}:
-            if owns_browser:
-                await self._safe_stop_browser(browser)
-            raise ApplicationError(
-                err_msg or f"agente encerrou com falha (status={agent_status})"
-            )
+        factory = self._agent_factory if self._agent_factory is not None else Agent
+        kwargs: dict[str, Any] = {
+            "task": task,
+            "llm": llm,
+            "browser": browser,
+            "tools": tools,
+            "judge": False,
+        }
+        browser_mode = getattr(self._settings, "BROWSER_AGENT_MODE", None) or "ultrafast"
+        optional: dict[str, Any] = {
+            "mode": browser_mode,
+            "extend_system_message": _ULTRAFAST_SYSTEM_EXTENSION,
+        }
 
-        if self._auto_submit and self._is_agent_completed(result):
-            repository.mark_applied(job.id)
-            if owns_browser:
-                await self._safe_stop_browser(browser)
-            logger.info(
-                "candidatura enviada e marcada como APPLIED",
-                extra={"job_id": job.id, "title": job.title, "company": job.company},
-            )
-            return JobStatus.APPLIED
+        try:
+            sig = inspect.signature(factory)
+        except (TypeError, ValueError):
+            if factory is Agent:
+                kwargs.update(optional)
+            return factory(**kwargs)
 
-        if not self._auto_submit:
-            # Trava defensiva: sem auto_submit e sem erro do agente, exige revisão manual.
-            reason = "Execução encerrada sem envio automático (auto_submit=False); revise manualmente."
-            repository.mark_hitl_pending(job.id, reason, job.canonical_url)
-            return JobStatus.HITL_PENDING
+        params = sig.parameters
+        accepts_var_kw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+        for key, value in optional.items():
+            if accepts_var_kw or key in params:
+                kwargs[key] = value
+        return factory(**kwargs)
 
-        if owns_browser:
-            await self._safe_stop_browser(browser)
-        raise ApplicationError("agente encerrou sem concluir a candidatura")
+    @staticmethod
+    async def _close_agent_repl(agent: Any, browser: Any) -> None:
+        """Encerra o worker REPL (e o thread `AxHelpers._watch`) sem parar o browser."""
+        keep_alive = bool(getattr(browser, "keep_alive", False))
+        try:
+            if keep_alive and callable(getattr(agent, "close", None)):
+                res = agent.close()
+                if asyncio.iscoroutine(res):
+                    await res
+                return
+            repl = getattr(agent, "_repl", None)
+            if repl is not None and callable(getattr(repl, "close", None)):
+                res = repl.close()
+                if asyncio.iscoroutine(res):
+                    await res
+                with contextlib.suppress(Exception):
+                    agent._repl = None
+        except Exception:
+            logger.debug("falha não-crítica ao encerrar REPL do agente", exc_info=True)
+
+    @staticmethod
+    async def _reset_shared_browser_between_jobs(
+        browser: Any,
+        *,
+        preserve_tabs: bool,
+    ) -> None:
+        """Limpa abas residuais e drena o buffer de eventos do daemon entre vagas sequenciais."""
+        daemon_name = getattr(browser, "name", None)
+        browser_env = getattr(browser, "_env", None)
+        if not isinstance(daemon_name, str) or not daemon_name or browser_env is None:
+            return
+
+        def _cleanup_sync() -> None:
+            from browser_use.browser.browser import _daemon_cdp, _daemon_request
+
+            with contextlib.suppress(Exception):
+                pending = _daemon_request(
+                    daemon_name, {"meta": "pending_dialog"}, timeout=2.0
+                ).get("dialog")
+                if pending:
+                    _daemon_cdp(daemon_name, "Page.handleJavaScriptDialog", accept=False)
+
+            blank_id: str | None = None
+            with contextlib.suppress(Exception):
+                created = _daemon_cdp(
+                    daemon_name,
+                    "Target.createTarget",
+                    url="about:blank",
+                    background=True,
+                )
+                blank_id = created.get("targetId")
+                if blank_id:
+                    sid = _daemon_cdp(
+                        daemon_name,
+                        "Target.attachToTarget",
+                        targetId=blank_id,
+                        flatten=True,
+                    ).get("sessionId")
+                    if sid:
+                        _daemon_request(
+                            daemon_name,
+                            {
+                                "meta": "set_session",
+                                "session_id": sid,
+                                "target_id": blank_id,
+                            },
+                            timeout=5.0,
+                        )
+
+            if not preserve_tabs and blank_id:
+                with contextlib.suppress(Exception):
+                    targets = _daemon_cdp(daemon_name, "Target.getTargets").get(
+                        "targetInfos", []
+                    )
+                    for target in targets:
+                        tid = target.get("targetId")
+                        if target.get("type") == "page" and tid and tid != blank_id:
+                            with contextlib.suppress(Exception):
+                                _daemon_cdp(daemon_name, "Target.closeTarget", targetId=tid)
+
+            with contextlib.suppress(Exception):
+                _daemon_request(daemon_name, {"meta": "drain_events"}, timeout=2.0)
+
+            remember_fn = getattr(browser, "remember_tab", None)
+            if callable(remember_fn):
+                with contextlib.suppress(Exception):
+                    remember_fn()
+
+        try:
+            await asyncio.to_thread(_cleanup_sync)
+        except Exception:
+            logger.debug("falha não-crítica ao resetar estado do browser compartilhado", exc_info=True)
 
     @staticmethod
     def _is_agent_completed(result: Any) -> bool:
@@ -570,7 +806,11 @@ class JobApplicator:
                         }
                     )
                 elif outcome == JobStatus.APPLIED:
-                    report.applied += 1
+                    saved_job = repository.get_job(job.id)
+                    if saved_job is not None and saved_job.applied_at is None:
+                        report.already_applied += 1
+                    else:
+                        report.applied += 1
                 elif outcome == JobStatus.HITL_PENDING:
                     report.hitl_pending += 1
                 elif outcome == JobStatus.EXPIRED:

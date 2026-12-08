@@ -11,7 +11,7 @@ import unittest
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from main import build_parser, format_status_table
 from src.agent.applicator import (
@@ -19,6 +19,7 @@ from src.agent.applicator import (
     JobApplicator,
     _create_chromium_browser,
     _create_openrouter_llm,
+    build_application_prompt,
 )
 from src.config import (
     CandidateProfile,
@@ -161,6 +162,55 @@ class TestPhase3DatabaseMigrationAndMethods(unittest.TestCase):
                 )
                 repo.insert_job(j_old)
                 self.assertEqual(repo.count_applied_today(), 1)
+
+    def test_mark_already_applied_avoids_expired_clears_hitl_and_preserves_daily_quota(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "already_applied.db"
+            with JobRepository(db_path) as repo:
+                j1 = JobPosting(
+                    canonical_url="https://www.glassdoor.com.br/job-listing/123",
+                    title="Desenvolvedor Júnior",
+                    company="Empresa X",
+                    status=JobStatus.CV_READY,
+                    triage_reasoning="Aderência Python/Go",
+                )
+                repo.insert_job(j1)
+                repo.mark_hitl_pending(j1.id, "HITL antigo", "https://www.glassdoor.com.br/job-listing/123")
+
+                self.assertTrue(
+                    repo.mark_already_applied(
+                        j1.id,
+                        reason="Página exibe 'Candidatou-se'",
+                        current_url="https://smartapply.indeed.com/beta/indeedapply/123",
+                    )
+                )
+                saved = repo.get_job(j1.id)
+                assert saved is not None
+                self.assertEqual(saved.status, JobStatus.APPLIED)
+                self.assertNotEqual(saved.status, JobStatus.EXPIRED)
+                self.assertIsNone(saved.applied_at)
+                self.assertIsNone(saved.hitl_reason)
+                self.assertIsNone(saved.hitl_url)
+                self.assertIsNone(saved.last_error)
+                self.assertIn("[already_applied]", saved.triage_reasoning or "")
+                self.assertIn("Aderência Python/Go", saved.triage_reasoning or "")
+                self.assertEqual(repo.count_applied_today(), 0)
+                self.assertEqual(
+                    repo.list_ready_to_apply(include_hitl=True, include_errors=True),
+                    [],
+                )
+
+                # Idempotência: segunda chamada não duplica a nota.
+                self.assertTrue(
+                    repo.mark_already_applied(
+                        j1.id,
+                        reason="Página exibe 'Candidatou-se'",
+                        current_url="https://smartapply.indeed.com/beta/indeedapply/123",
+                    )
+                )
+                saved_again = repo.get_job(j1.id)
+                assert saved_again is not None
+                self.assertEqual((saved_again.triage_reasoning or "").count("[already_applied]"), 1)
 
 
 class TestPhase3JobApplicator(unittest.IsolatedAsyncioTestCase):
@@ -702,6 +752,354 @@ class TestPhase3JobApplicator(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(repo.get_job(j_hitl.id).status, JobStatus.APPLIED)  # type: ignore[union-attr]
                 self.assertEqual(repo.get_job(j_err.id).status, JobStatus.APPLIED)  # type: ignore[union-attr]
                 self.assertEqual(repo.get_job(j_err_no_pdf.id).status, JobStatus.ERROR)  # type: ignore[union-attr]
+
+    async def test_default_agent_instantiation_passes_mode_ultrafast_and_factory_compat(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = _sample_settings(tmp_path)
+            profile = _sample_profile()
+            pdf = _make_pdf(cfg.RESUMES_DIR / "ultrafast_cv.pdf")
+            fake_browser = SimpleNamespace(keep_alive=True, stop=AsyncMock())
+
+            with JobRepository(cfg.DB_PATH) as repo:
+                job = JobPosting(
+                    canonical_url="https://www.linkedin.com/jobs/view/920301",
+                    title="Backend Go",
+                    company="Acme",
+                    status=JobStatus.CV_READY,
+                    pdf_path=pdf,
+                )
+                repo.insert_job(job)
+
+                captured_kwargs: dict[str, object] = {}
+
+                class MockAgentCtor:
+                    def __init__(self, **kwargs) -> None:
+                        captured_kwargs.update(kwargs)
+
+                    async def run(self, max_steps: int = 35):
+                        return SimpleNamespace(
+                            status="completed",
+                            is_done=lambda: True,
+                            is_successful=lambda: True,
+                        )
+
+                    async def close(self) -> None:
+                        pass
+
+                applicator = JobApplicator(
+                    cfg,
+                    profile,
+                    dry_run=False,
+                    auto_submit=True,
+                    browser_factory=lambda _: fake_browser,  # type: ignore[arg-type,return-value]
+                    llm_factory=lambda _: SimpleNamespace(model="test"),
+                )
+                with patch("browser_use.Agent", side_effect=lambda **kw: MockAgentCtor(**kw)):
+                    status = await applicator.apply_job(job, repo)
+
+                self.assertEqual(status, JobStatus.APPLIED)
+                self.assertEqual(captured_kwargs.get("mode"), "ultrafast")
+                self.assertFalse(captured_kwargs.get("judge"))
+                self.assertTrue(bool(captured_kwargs.get("extend_system_message")))
+
+                # Settings com BROWSER_AGENT_MODE customizado é respeitado.
+                captured_custom: dict[str, object] = {}
+                custom_settings = SimpleNamespace(
+                    PROFILE_PATH=cfg.PROFILE_PATH,
+                    BROWSER_AGENT_MODE="default",
+                )
+                applicator_custom = JobApplicator(
+                    custom_settings,  # type: ignore[arg-type]
+                    profile,
+                    dry_run=False,
+                    auto_submit=True,
+                    browser_factory=lambda _: fake_browser,  # type: ignore[arg-type,return-value]
+                    llm_factory=lambda _: SimpleNamespace(model="test"),
+                )
+                with patch("browser_use.Agent", side_effect=lambda **kw: (captured_custom.update(kw), MockAgentCtor(**kw))[1]):
+                    await applicator_custom.apply_job(job, repo)
+                self.assertEqual(captured_custom.get("mode"), "default")
+
+                # Factory explícita só com `mode` (sem `extend_system_message` nem `**kwargs`) funciona.
+                mode_only_seen: dict[str, object] = {}
+
+                class ModeOnlyAgent:
+                    def __init__(self, *, task, llm, browser, tools, judge=False, mode=None) -> None:
+                        mode_only_seen["mode"] = mode
+
+                    async def run(self, max_steps: int = 35):
+                        return SimpleNamespace(
+                            status="completed",
+                            is_done=lambda: True,
+                            is_successful=lambda: True,
+                        )
+
+                applicator_mode_only = JobApplicator(
+                    cfg,
+                    profile,
+                    dry_run=False,
+                    auto_submit=True,
+                    browser_factory=lambda _: fake_browser,  # type: ignore[arg-type,return-value]
+                    llm_factory=lambda _: SimpleNamespace(model="test"),
+                    agent_factory=ModeOnlyAgent,
+                )
+                await applicator_mode_only.apply_job(job, repo)
+                self.assertEqual(mode_only_seen.get("mode"), "ultrafast")
+
+    def test_prompt_contains_ultrafast_bu_rules_local_file_block_and_glassdoor_playbook(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = _sample_settings(tmp_path)
+            profile = _sample_profile()
+            pdf = _make_pdf(cfg.RESUMES_DIR / "prompt_cv.pdf")
+            job = JobPosting(
+                canonical_url="https://www.glassdoor.com.br/partner/jobListing.htm?jobListingId=555",
+                source_platform=SourcePlatform.GLASSDOOR,
+                title="Desenvolvedor Júnior",
+                company="Empresa Glassdoor",
+                status=JobStatus.CV_READY,
+                pdf_path=pdf,
+            )
+
+            prompt = build_application_prompt(job, profile, auto_submit=False)
+            for snippet in (
+                "bu.state(max=3000)",
+                "bu.click(",
+                "bu.type(",
+                "import browser_harness",
+                "goto(...)",
+                "span[textContent*=",
+                "/home/dnxx/",
+                "data/jobs.db",
+                ".env",
+                "src/",
+                "Candidatura rápida",
+                "Candidatar-se agora",
+                "Salvar vaga",
+                "smartapply.indeed.com",
+                "list_tabs()",
+                "switch_tab(",
+                "Você se candidatou",
+                "Candidatou-se",
+                "mark_already_applied",
+            ):
+                self.assertIn(snippet, prompt)
+
+    async def test_mark_already_applied_tool_from_worker_thread_preserves_daily_quota(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = _sample_settings(tmp_path, MAX_DAILY_APPLICATIONS=1)
+            profile = _sample_profile()
+            pdf1 = _make_pdf(cfg.RESUMES_DIR / "already1.pdf")
+            pdf2 = _make_pdf(cfg.RESUMES_DIR / "new2.pdf")
+            fake_browser = SimpleNamespace(keep_alive=True, stop=AsyncMock())
+
+            class FakeAlreadyThenSubmitAgent:
+                def __init__(self, *, task, tools, **kwargs) -> None:
+                    self._task = task
+                    self._tools = tools
+
+                async def run(self, max_steps: int = 35):
+                    if "920401" in self._task:
+                        fn = next(
+                            t.function for t in self._tools.functions if t.name == "mark_already_applied"
+                        )
+                        await asyncio.to_thread(
+                            fn,
+                            "Página exibe 'Candidatou-se' / 'Você se candidatou'",
+                            "https://smartapply.indeed.com/beta/indeedapply/920401",
+                        )
+                        await asyncio.sleep(5.0)
+                    return SimpleNamespace(
+                        status="completed",
+                        is_done=lambda: True,
+                        is_successful=lambda: True,
+                    )
+
+            with JobRepository(cfg.DB_PATH) as repo:
+                j_prev = JobPosting(
+                    canonical_url="https://www.glassdoor.com.br/partner/jobListing.htm?jobListingId=920401",
+                    title="Dev Python Jr",
+                    status=JobStatus.CV_READY,
+                    pdf_path=pdf1,
+                )
+                j_new = JobPosting(
+                    canonical_url="https://www.linkedin.com/jobs/view/920402",
+                    title="Dev Go Pleno",
+                    status=JobStatus.CV_READY,
+                    pdf_path=pdf2,
+                )
+                repo.insert_jobs([j_prev, j_new])
+
+                applicator = JobApplicator(
+                    cfg,
+                    profile,
+                    dry_run=False,
+                    auto_submit=True,
+                    browser_factory=lambda _: fake_browser,  # type: ignore[arg-type,return-value]
+                    llm_factory=lambda _: SimpleNamespace(model="test"),
+                    agent_factory=FakeAlreadyThenSubmitAgent,
+                )
+                rep = await applicator.run(repo, max_jobs=2)
+
+                self.assertEqual(rep.jobs_ready, 2)
+                self.assertEqual(rep.already_applied, 1)
+                self.assertEqual(rep.applied, 1)
+                self.assertEqual(rep.expired, 0)
+                self.assertEqual(rep.jobs_failed, 0)
+                self.assertFalse(rep.daily_limit_reached)
+                self.assertEqual(rep.skipped_daily_limit, 0)
+                self.assertEqual(repo.count_applied_today(), 1)
+
+                saved_prev = repo.get_job(j_prev.id)
+                saved_new = repo.get_job(j_new.id)
+                assert saved_prev is not None and saved_new is not None
+                self.assertEqual(saved_prev.status, JobStatus.APPLIED)
+                self.assertIsNone(saved_prev.applied_at)
+                self.assertIn("[already_applied]", saved_prev.triage_reasoning or "")
+                self.assertEqual(saved_new.status, JobStatus.APPLIED)
+                self.assertIsNotNone(saved_new.applied_at)
+
+    async def test_shared_browser_keep_alive_closes_repl_and_drains_daemon_between_jobs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = _sample_settings(tmp_path)
+            profile = _sample_profile()
+            pdf1 = _make_pdf(cfg.RESUMES_DIR / "seq1.pdf")
+            pdf2 = _make_pdf(cfg.RESUMES_DIR / "seq2.pdf")
+
+            fake_browser = SimpleNamespace(
+                keep_alive=True,
+                name="bu_test999",
+                _env={"BU_NAME": "bu_test999", "BU_OWN_BROWSER": "1"},
+                stop=AsyncMock(),
+                remember_tab=MagicMock(),
+            )
+            created_agents: list[object] = []
+
+            class FakeSequentialAgent:
+                def __init__(self, *, task, tools, mode=None, **kwargs) -> None:
+                    self._task = task
+                    self._tools = tools
+                    self.mode = mode
+                    self.close = AsyncMock()
+                    created_agents.append(self)
+
+                async def run(self, max_steps: int = 35):
+                    return SimpleNamespace(
+                        status="completed",
+                        is_done=lambda: True,
+                        is_successful=lambda: True,
+                    )
+
+            daemon_requests: list[tuple[str, dict[str, object]]] = []
+            cdp_calls: list[tuple[str, str, dict[str, object]]] = []
+
+            def fake_daemon_request(name: str, req: dict[str, object], timeout: float = 30):
+                daemon_requests.append((name, req))
+                if req.get("meta") == "pending_dialog":
+                    return {"dialog": None}
+                if req.get("meta") == "drain_events":
+                    return {"events": [{"method": "Network.requestWillBeSent"}]}
+                return {"session_id": "sid_blank"}
+
+            def fake_daemon_cdp(name: str, method: str, session_id=None, **params):
+                cdp_calls.append((name, method, params))
+                if method == "Target.createTarget":
+                    return {"targetId": "blank_tab"}
+                if method == "Target.attachToTarget":
+                    return {"sessionId": "sid_blank"}
+                if method == "Target.getTargets":
+                    return {
+                        "targetInfos": [
+                            {"targetId": "old_glassdoor", "type": "page", "url": "https://glassdoor.com.br"},
+                            {"targetId": "old_smartapply", "type": "page", "url": "https://smartapply.indeed.com"},
+                            {"targetId": "blank_tab", "type": "page", "url": "about:blank"},
+                        ]
+                    }
+                return {}
+
+            with (
+                JobRepository(cfg.DB_PATH) as repo,
+                patch("browser_use.browser.browser._daemon_request", side_effect=fake_daemon_request),
+                patch("browser_use.browser.browser._daemon_cdp", side_effect=fake_daemon_cdp),
+            ):
+                j1 = JobPosting(
+                    canonical_url="https://www.glassdoor.com.br/partner/jobListing.htm?jobListingId=920501",
+                    title="Dev 1",
+                    status=JobStatus.CV_READY,
+                    pdf_path=pdf1,
+                )
+                j2 = JobPosting(
+                    canonical_url="https://www.glassdoor.com.br/partner/jobListing.htm?jobListingId=920502",
+                    title="Dev 2",
+                    status=JobStatus.CV_READY,
+                    pdf_path=pdf2,
+                )
+                repo.insert_jobs([j1, j2])
+
+                applicator = JobApplicator(
+                    cfg,
+                    profile,
+                    dry_run=False,
+                    auto_submit=True,
+                    browser_factory=lambda _: fake_browser,  # type: ignore[arg-type,return-value]
+                    llm_factory=lambda _: SimpleNamespace(model="test"),
+                    agent_factory=FakeSequentialAgent,
+                )
+                rep = await applicator.run(repo, max_jobs=2)
+
+            self.assertEqual(rep.applied, 2)
+            self.assertEqual(len(created_agents), 2)
+            for ag in created_agents:
+                ag.close.assert_awaited_once()  # type: ignore[attr-defined]
+            fake_browser.stop.assert_awaited_once()
+            self.assertEqual(fake_browser.remember_tab.call_count, 2)
+
+            drain_calls = [req for _, req in daemon_requests if req.get("meta") == "drain_events"]
+            self.assertEqual(len(drain_calls), 2)
+            closed_targets = [
+                params["targetId"]
+                for _, method, params in cdp_calls
+                if method == "Target.closeTarget"
+            ]
+            self.assertEqual(closed_targets.count("old_glassdoor"), 2)
+            self.assertEqual(closed_targets.count("old_smartapply"), 2)
+            self.assertNotIn("blank_tab", closed_targets)
+
+            # Em HITL, as abas do usuário devem ser preservadas (sem Target.closeTarget), mas o buffer ainda é drenado.
+            cdp_calls.clear()
+            daemon_requests.clear()
+            with (
+                patch("browser_use.browser.browser._daemon_request", side_effect=fake_daemon_request),
+                patch("browser_use.browser.browser._daemon_cdp", side_effect=fake_daemon_cdp),
+            ):
+                await JobApplicator._reset_shared_browser_between_jobs(
+                    fake_browser,
+                    preserve_tabs=True,
+                )
+            self.assertFalse(any(m == "Target.closeTarget" for _, m, _ in cdp_calls))
+            self.assertTrue(any(r.get("meta") == "drain_events" for _, r in daemon_requests))
+
+        # Verifica com Agent real do browser-use 1.0.9 que keep_alive=True + close() fecha apenas _repl.
+        from browser_use import Agent, Browser, ChatOpenAI
+
+        real_browser = Browser("chromium", headless=False, keep_alive=True)
+        real_browser.stop = AsyncMock()  # type: ignore[method-assign]
+        real_llm = ChatOpenAI(model="google/gemini-3.1-pro-preview", api_key="sk-test")
+        real_agent = Agent(
+            task="test",
+            llm=real_llm,
+            browser=real_browser,
+            mode="ultrafast",
+            judge=False,
+        )
+        fake_repl = SimpleNamespace(close=AsyncMock())
+        real_agent._repl = fake_repl  # type: ignore[assignment]
+        await JobApplicator._close_agent_repl(real_agent, real_browser)
+        fake_repl.close.assert_awaited_once()
+        real_browser.stop.assert_not_called()
 
 
 class TestPhase3MCPServerAndCLI(unittest.IsolatedAsyncioTestCase):
