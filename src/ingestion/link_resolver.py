@@ -57,7 +57,7 @@ _BLOCKED_HOSTS: tuple[str, ...] = (
 _DISCARD_PATH_RE = re.compile(
     r"(?:"
     r"/(?:alerts|manage-alerts|alert-settings|email-settings)(?:/|$)"
-    r"|/jobs/search(?:/|$)"
+    r"|/jobs/search(?:-results)?(?:/|$)"
     r"|/empregos-"
     r"|/vagas-"
     r"|/member(?:/|$)"
@@ -295,10 +295,12 @@ def _linkedin_job_id(path: str) -> str | None:
 
 def is_job_url(canonical_url: str, platform: SourcePlatform | None = None) -> bool:
     """Heurística: a URL canônica aponta para uma vaga específica?"""
+    parts = urlsplit(canonical_url)
+    if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
+        return False
     if should_discard_url(canonical_url):
         return False
     platform = platform or detect_platform(canonical_url)
-    parts = urlsplit(canonical_url)
     path = parts.path.lower()
     query_keys = {k.lower() for k, _ in parse_qsl(parts.query)}
     match platform:
@@ -347,11 +349,14 @@ def _unwrap_redirect_wrapper(url: str) -> str | None:
         path.startswith(("/authwall", "/login", "/uas/login", "/checkpoint", "/signup"))
     ):
         target = params.get("sessionredirect") or params.get("session_redirect")
-        return unquote(target) if target else None
-    if host in {"google.com", "google.com.br"} and path == "/url":
+    elif host in {"google.com", "google.com.br"} and path == "/url":
         target = params.get("q") or params.get("url")
-        return unquote(target) if target else None
-    return None
+    else:
+        return None
+    if not target:
+        return None
+    resolved = urljoin(url, unquote(target).strip())
+    return resolved if urlsplit(resolved).scheme.lower() in {"http", "https"} else None
 
 
 # --------------------------------------------------------------------------- #

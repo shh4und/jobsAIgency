@@ -8,6 +8,7 @@ import binascii
 import io
 import json
 import logging
+import time
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, TypeAlias
 
@@ -548,6 +549,24 @@ class JevClient:
             "questions": normalized_questions,
         }
 
+        started = time.perf_counter()
+        logger.debug(
+            "jev decision request",
+            extra={
+                "model": self._settings.JEV_MODEL,
+                "url": self._settings.JEV_DECISIONS_URL,
+                "questions": {
+                    qid: str(spec.get("type") or "")
+                    for qid, spec in normalized_questions.items()
+                },
+                "has_image": image_b64 is not None,
+                "state_preview": (
+                    state[:500]
+                    if isinstance(state, str)
+                    else f"{type(state).__name__}"
+                ),
+            },
+        )
         body = await self._post_with_retries(payload)
         raw_answers = body.get("answers")
         if not isinstance(raw_answers, Mapping):
@@ -566,7 +585,7 @@ class JevClient:
 
         raw_usage = body.get("usage")
         usage = dict(raw_usage) if isinstance(raw_usage, Mapping) else {}
-        return JevDecisionResponse(
+        decision_resp = JevDecisionResponse(
             id=str(body["id"]) if body.get("id") is not None else None,
             model=str(body.get("model") or self._settings.JEV_MODEL),
             provider=str(body["provider"]) if body.get("provider") is not None else None,
@@ -574,6 +593,21 @@ class JevClient:
             usage=usage,
             raw=body,
         )
+        logger.debug(
+            "jev decision response",
+            extra={
+                "response_id": decision_resp.id,
+                "model": decision_resp.model,
+                "provider": decision_resp.provider,
+                "latency_ms": round((time.perf_counter() - started) * 1000.0, 1),
+                "usage": usage,
+                "answers": {
+                    qid: ans.model_dump(exclude={"raw"})
+                    for qid, ans in parsed_answers.items()
+                },
+            },
+        )
+        return decision_resp
 
     async def noul(
         self,

@@ -47,6 +47,7 @@ from src.config import (
     match_excluded_title,
 )
 from src.db import JobRepository
+from src.logging_utils import save_session_artifact
 
 logger = logging.getLogger(__name__)
 
@@ -675,6 +676,10 @@ class JDExtractor:
             await asyncio.sleep(min(self._challenge_poll_interval_s, remaining))
 
     async def _scrape_job_page(self, page: Page, job: JobPosting) -> ExtractedJobPage:
+        parsed_url = urlsplit(job.canonical_url)
+        if parsed_url.scheme.lower() not in {"http", "https"} or not parsed_url.netloc:
+            raise ValueError(f"canonical_url inválida (esperado http/https absoluto): {job.canonical_url}")
+
         response = await page.goto(
             job.canonical_url,
             wait_until="domcontentloaded",
@@ -711,7 +716,37 @@ class JDExtractor:
             has_login_form=bool(probes.get("has_login_form")),
             extracted_jd_len=len(raw_jd),
         )
+        host_slug = (urlsplit(final_url).hostname or "unknown").replace(":", "_")
+        logger.debug(
+            "scrape página concluído",
+            extra={
+                "job_id": job.id,
+                "canonical_url": job.canonical_url,
+                "final_url": final_url,
+                "http_status": http_status,
+                "page_title": page_title,
+                "raw_jd_chars": len(raw_jd),
+                "extracted_title": title,
+                "extracted_company": company,
+                "has_captcha": bool(probes.get("has_captcha")),
+                "has_login_form": bool(probes.get("has_login_form")),
+                "block_reason": block_reason,
+            },
+        )
         if block_reason is not None:
+            save_session_artifact(
+                f"{job.id[:12]}_jd_blocked_{host_slug}.json",
+                {
+                    "job_id": job.id,
+                    "canonical_url": job.canonical_url,
+                    "final_url": final_url,
+                    "http_status": http_status,
+                    "page_title": page_title,
+                    "block_reason": block_reason,
+                    "probes": probes,
+                    "visible_body_excerpt": visible_body[:3000],
+                },
+            )
             raise AuthBlockError(block_reason, url=final_url)
 
         expired_reason = detect_expired_job(
@@ -729,9 +764,35 @@ class JDExtractor:
             )
 
         if http_status is not None and http_status >= 400 and len(raw_jd) < _MIN_JD_CHARS:
+            save_session_artifact(
+                f"{job.id[:12]}_jd_http_{http_status}_{host_slug}.json",
+                {
+                    "job_id": job.id,
+                    "canonical_url": job.canonical_url,
+                    "final_url": final_url,
+                    "http_status": http_status,
+                    "page_title": page_title,
+                    "raw_jd_chars": len(raw_jd),
+                    "probes": probes,
+                    "visible_body_excerpt": visible_body[:3000],
+                },
+            )
             raise ValueError(f"HTTP {http_status} ao carregar página da vaga ({final_url})")
 
         if len(raw_jd) < _MIN_JD_CHARS:
+            save_session_artifact(
+                f"{job.id[:12]}_jd_short_{host_slug}.json",
+                {
+                    "job_id": job.id,
+                    "canonical_url": job.canonical_url,
+                    "final_url": final_url,
+                    "http_status": http_status,
+                    "page_title": page_title,
+                    "raw_jd_chars": len(raw_jd),
+                    "probes": probes,
+                    "visible_body_excerpt": visible_body[:3000],
+                },
+            )
             raise ValueError(
                 f"descrição extraída muito curta ({len(raw_jd)} caracteres) em {final_url}"
             )
@@ -740,11 +801,14 @@ class JDExtractor:
 
     @staticmethod
     async def _reset_page(context: BrowserContext, page: Page) -> Page:
+        # Abre a nova aba antes de fechar a atual para impedir que o Chromium
+        # encerre a janela/contexto ao fechar a última aba restante.
+        new_page = await context.new_page()
         try:
             await page.close()
         except PlaywrightError:
             pass
-        return await context.new_page()
+        return new_page
 
 
 async def _safe_page_title(page: Page) -> str | None:
