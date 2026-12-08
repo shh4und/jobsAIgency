@@ -15,7 +15,14 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from main import _cmd_pipeline, _cmd_triage, _print_triage_summary, build_parser
+from main import (
+    _cmd_pipeline,
+    _cmd_triage,
+    _print_apply_summary,
+    _print_triage_summary,
+    build_parser,
+)
+from src.agent.applicator import ApplicationReport
 from src.config import (
     CandidateProfile,
     JobPosting,
@@ -1038,6 +1045,31 @@ class TestCLIConcurrencyAndSummary(unittest.IsolatedAsyncioTestCase):
                 mock_pipe_triage.assert_awaited_once()
                 self.assertEqual(mock_pipe_triage.await_args.kwargs["concurrency"], 5)
                 self.assertEqual(mock_pipe_triage.await_args.kwargs["max_jobs"], 12)
+
+    def test_print_apply_summary_includes_already_applied(self) -> None:
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            _print_apply_summary(
+                ApplicationReport(
+                    jobs_ready=5,
+                    applied=1,
+                    already_applied=2,
+                    hitl_pending=1,
+                    expired=1,
+                ),
+                dry_run=False,
+            )
+        out = buf.getvalue()
+        self.assertIn("[apply:LIVE]", out)
+        self.assertIn("Enviadas (APPLIED): 1", out)
+        self.assertIn("Já candidatadas: 2", out)
+        self.assertIn("HITL: 1", out)
+        self.assertIn("Expiradas: 1", out)
+
+        buf_zero = io.StringIO()
+        with redirect_stderr(buf_zero):
+            _print_apply_summary(ApplicationReport(jobs_ready=1, applied=1), dry_run=False)
+        self.assertNotIn("Já candidatadas:", buf_zero.getvalue())
 
 
 if __name__ == "__main__":

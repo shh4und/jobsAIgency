@@ -280,10 +280,15 @@ def _print_build_cv_summary(report: ResumeBuildReport) -> None:
 def _print_apply_summary(report: ApplicationReport, *, dry_run: bool) -> None:
     mode = "DRY-RUN" if dry_run else "LIVE"
     limit_note = " | LIMITE DIÁRIO ATINGIDO" if report.daily_limit_reached else ""
+    already_note = (
+        f" | Já candidatadas: {report.already_applied}"
+        if report.already_applied
+        else ""
+    )
     expired_note = f" | Expiradas: {report.expired}" if report.expired else ""
     lines = [
         f"\n[apply:{mode}] Elegíveis: {report.jobs_ready} | "
-        f"Enviadas (APPLIED): {report.applied} | HITL: {report.hitl_pending}"
+        f"Enviadas (APPLIED): {report.applied}{already_note} | HITL: {report.hitl_pending}"
         f"{expired_note} | Dry-run: {report.dry_run_count} | Erros: {report.jobs_failed} | "
         f"Puladas (limite): {report.skipped_daily_limit}{limit_note}"
     ]
