@@ -138,53 +138,311 @@ _PAGE_CATALOG_JS = r"""(() => {
 })()"""
 
 
+_SUBMISSION_CONFIRMATION_MARKERS: tuple[str, ...] = (
+    "sua candidatura foi enviada",
+    "candidatura enviada agora",
+    "candidatura enviada com sucesso",
+    "sua inscrição foi enviada",
+    "inscrição enviada com sucesso",
+    "você se candidatou a esta vaga",
+    "você se candidatou em",
+    "sua candidatura foi registrada",
+    "candidatura recebida",
+    "your application was sent",
+    "your application has been submitted",
+    "application submitted",
+    "application received",
+    "you've applied",
+    "you applied on",
+    "applied to this job",
+)
+
+
+def detect_submission_confirmation(page_catalog: dict[str, Any] | None) -> str | None:
+    """Detecta banner/confirmação explícita (EN + PT-BR) de que a candidatura atual foi enviada."""
+    if not isinstance(page_catalog, dict):
+        return None
+    visible_text = str(page_catalog.get("visible_text") or "")
+    if not visible_text:
+        return None
+    head = " ".join(visible_text[:2000].split()).casefold()
+    for marker in _SUBMISSION_CONFIRMATION_MARKERS:
+        if marker in head:
+            return marker
+    return None
+
+
 def _host_slug(url: str) -> str:
     host = (urlsplit(url).hostname or "unknown").strip().lower()
     return host.replace(":", "_") or "unknown"
 
 
+def _strip_binary_fields(obj: Any) -> Any:
+    """Remove blobs binários / base64 em mensagens serializadas mantendo metadados."""
+    if isinstance(obj, (bytes, bytearray)):
+        return f"[binary omitted ({len(obj)} bytes)]"
+    if isinstance(obj, list):
+        return [_strip_binary_fields(item) for item in obj]
+    if isinstance(obj, dict):
+        if obj.get("kind") == "binary" and "data" in obj:
+            data = obj.get("data")
+            size = len(data) if isinstance(data, (str, bytes, bytearray)) else 0
+            return {
+                **{k: v for k, v in obj.items() if k != "data"},
+                "data": f"[binary omitted ({size} chars)]",
+            }
+        return {k: _strip_binary_fields(v) for k, v in obj.items()}
+    return obj
+
+
+def _serialize_message(msg: Any) -> Any:
+    """Serializa ``ModelRequest``/``ModelResponse``/dicts sem blobs binários."""
+    if hasattr(msg, "model_dump"):
+        return _strip_binary_fields(msg.model_dump(mode="json"))
+    if isinstance(msg, dict):
+        return _strip_binary_fields(msg)
+    try:
+        from pydantic_core import to_jsonable_python
+
+        return _strip_binary_fields(to_jsonable_python(msg, fallback=repr))
+    except Exception:
+        return repr(msg)
+
+
+def _install_live_history_tracker(agent: Any) -> None:
+    """Anexa uma capability leve em ``browser_use.Agent`` para preservar histórico parcial em cancelamentos."""
+    if agent is None or getattr(agent, "_live_history_hooked", False):
+        return
+    if not (hasattr(agent, "_agent") and callable(getattr(agent, "_build", None))):
+        return
+
+    try:
+        from pydantic_ai.capabilities import AbstractCapability, CombinedCapability
+    except Exception:
+        return
+
+    agent._live_history_hooked = True
+    if not hasattr(agent, "_partial_messages"):
+        agent._partial_messages = []
+    if not hasattr(agent, "_partial_session"):
+        agent._partial_session = None
+    if not hasattr(agent, "_partial_started"):
+        agent._partial_started = time.monotonic()
+
+    class _PartialHistoryCapability(AbstractCapability[Any]):
+        def _snapshot(self, ctx: Any, extra_response: Any = None) -> None:
+            deps = getattr(ctx, "deps", None)
+            if deps is not None:
+                agent._partial_session = deps
+            msgs = list(getattr(ctx, "messages", None) or ())
+            if extra_response is not None:
+                msgs.append(extra_response)
+            agent._partial_messages = msgs
+
+        async def before_model_request(self, ctx: Any, request_context: Any) -> Any:
+            self._snapshot(ctx)
+            return request_context
+
+        async def after_model_request(
+            self, ctx: Any, *, request_context: Any, response: Any
+        ) -> Any:
+            self._snapshot(ctx, extra_response=response)
+            return response
+
+        async def before_tool_execute(
+            self, ctx: Any, *, call: Any, tool_def: Any, args: Any
+        ) -> Any:
+            self._snapshot(ctx)
+            return args
+
+        async def after_tool_execute(
+            self, ctx: Any, *, call: Any, tool_def: Any, args: Any, result: Any
+        ) -> Any:
+            self._snapshot(ctx)
+            return result
+
+    def _attach_to_inner_agent() -> None:
+        inner = getattr(agent, "_agent", None)
+        if inner is None:
+            return
+        rc = getattr(inner, "root_capability", None)
+        if isinstance(rc, CombinedCapability):
+            if not any(isinstance(c, _PartialHistoryCapability) for c in rc.capabilities):
+                inner._root_capability = CombinedCapability([rc, _PartialHistoryCapability()])
+        elif rc is not None and not isinstance(rc, _PartialHistoryCapability):
+            inner._root_capability = CombinedCapability([rc, _PartialHistoryCapability()])
+        elif rc is None:
+            inner._root_capability = CombinedCapability([_PartialHistoryCapability()])
+
+    if getattr(agent, "_agent", None) is not None:
+        _attach_to_inner_agent()
+        return
+
+    orig_build = agent._build
+
+    def _wrapped_build(*args: Any, **kwargs: Any) -> Any:
+        res = orig_build(*args, **kwargs)
+        _attach_to_inner_agent()
+        return res
+
+    agent._build = _wrapped_build
+
+
+def _usage_to_dict(usage_val: Any) -> dict[str, Any] | None:
+    if isinstance(usage_val, dict):
+        return dict(usage_val)
+    if usage_val is not None and hasattr(usage_val, "__dict__"):
+        return dict(vars(usage_val))
+    if usage_val is not None and hasattr(usage_val, "items"):
+        try:
+            return dict(usage_val.items())
+        except Exception:
+            return None
+    return None
+
+
+def _is_response_message(msg: Any) -> bool:
+    if isinstance(msg, dict):
+        return msg.get("kind") == "response" or msg.get("role") == "assistant"
+    return getattr(msg, "kind", None) == "response"
+
+
 def _serialize_agent_history(result: Any, agent: Any) -> dict[str, Any]:
-    """Serializa ``AgentHistoryList`` (ou ``agent._history`` parcial) sem blobs base64."""
+    """Serializa ``AgentHistoryList`` (ou estado parcial de ``agent`` em cancelamento) sem blobs base64."""
+    session = getattr(agent, "_partial_session", None) if agent is not None else None
+
     raw_messages = getattr(result, "messages", None)
     if raw_messages is None and agent is not None:
-        raw_messages = getattr(agent, "_history", None)
+        for candidate in (
+            getattr(agent, "_partial_messages", None),
+            getattr(session, "messages", None),
+            getattr(agent, "_history", None),
+        ):
+            if candidate:
+                raw_messages = candidate
+                break
+
+    if isinstance(raw_messages, list) and session is not None:
+        secrets = getattr(getattr(session, "repl", None), "secrets", None)
+        if secrets:
+            with contextlib.suppress(Exception):
+                from browser_use.agent.loop import redact_part
+                from browser_use.repl.session import secret_forms
+
+                forms = secret_forms(secrets)
+                if forms:
+                    raw_messages = [
+                        type(m)(
+                            **{
+                                **{
+                                    k: getattr(m, k)
+                                    for k in getattr(m, "__dataclass_fields__", {})
+                                    if k != "parts"
+                                },
+                                "parts": [redact_part(p, forms) for p in m.parts],
+                            }
+                        )
+                        if hasattr(m, "parts") and hasattr(m, "__dataclass_fields__")
+                        else m
+                        for m in raw_messages
+                    ]
 
     serialized_messages: list[Any] = []
     if isinstance(raw_messages, list):
         for msg in raw_messages:
-            if hasattr(msg, "model_dump"):
-                serialized_messages.append(msg.model_dump(mode="json"))
-            elif isinstance(msg, dict):
-                serialized_messages.append(msg)
-            else:
-                serialized_messages.append(repr(msg))
+            serialized_messages.append(_serialize_message(msg))
 
-    usage_val = getattr(result, "usage", None)
-    usage_dict = dict(usage_val) if isinstance(usage_val, dict) else (dict(vars(usage_val)) if usage_val is not None and hasattr(usage_val, "__dict__") else None)
-    if usage_val is not None and hasattr(usage_val, "items") and usage_dict is None:
-        try:
-            usage_dict = dict(usage_val.items())
-        except Exception:
-            usage_dict = None
+    usage_dict = _usage_to_dict(getattr(result, "usage", None))
+    status = getattr(result, "status", None)
+    steps = getattr(result, "steps", None)
+    duration_s = getattr(result, "duration_s", None)
+    cost_usd = getattr(result, "cost_usd", None)
+    partial = getattr(result, "partial", None)
+    error = getattr(result, "error", None)
+
+    if result is None and agent is not None:
+        status = "cancelled"
+        rec = getattr(getattr(agent, "_reports", None), "rec", None)
+        rec_steps = getattr(rec, "steps", None)
+
+        if steps is None:
+            if isinstance(raw_messages, list) and raw_messages:
+                steps = sum(1 for m in raw_messages if _is_response_message(m))
+            if (not steps) and isinstance(rec_steps, list):
+                steps = len(rec_steps)
+
+        if usage_dict is None:
+            model_msgs = (
+                [m for m in raw_messages if hasattr(m, "parts") and _is_response_message(m)]
+                if isinstance(raw_messages, list)
+                else []
+            )
+            if model_msgs:
+                try:
+                    from browser_use.agent.loop import usage_and_cost
+
+                    summaries = list(getattr(session, "summaries", None) or ())
+                    model_ref = getattr(agent, "_model_ref", "") or ""
+                    computed_usage, computed_cost = usage_and_cost(
+                        [*model_msgs, *summaries], model_ref
+                    )
+                    usage_dict = dict(computed_usage)
+                    if cost_usd is None:
+                        cost_usd = computed_cost
+                except Exception:
+                    usage_dict = None
+            if usage_dict is None and isinstance(rec_steps, list) and rec_steps:
+                usage_dict = {
+                    "input": sum(int(getattr(s, "inp", 0) or 0) for s in rec_steps),
+                    "output": sum(int(getattr(s, "out", 0) or 0) for s in rec_steps),
+                    "cache_read": sum(int(getattr(s, "cached", 0) or 0) for s in rec_steps),
+                    "cache_write": 0,
+                    "requests": int(getattr(rec, "attempts", len(rec_steps)) or len(rec_steps)),
+                }
+
+        if duration_s is None:
+            started = getattr(session, "started", None)
+            if isinstance(started, (int, float)):
+                duration_s = round(max(0.0, time.monotonic() - float(started)), 3)
+            else:
+                rec_t0 = getattr(rec, "t0", None)
+                if isinstance(rec_t0, (int, float)) and rec_t0 > 0:
+                    duration_s = round(max(0.0, (time.perf_counter_ns() - int(rec_t0)) / 1e9), 3)
+                else:
+                    partial_started = getattr(agent, "_partial_started", None)
+                    if isinstance(partial_started, (int, float)):
+                        duration_s = round(max(0.0, time.monotonic() - float(partial_started)), 3)
+
+        if partial is None and session is not None and callable(getattr(session, "partial", None)):
+            with contextlib.suppress(Exception):
+                partial = session.partial()
+
+        if error is None and session is not None:
+            error = getattr(session, "error_type", None)
 
     return {
-        "status": getattr(result, "status", None),
+        "status": status,
         "success": getattr(result, "success", None),
-        "steps": getattr(result, "steps", None),
-        "duration_s": getattr(result, "duration_s", None),
-        "cost_usd": getattr(result, "cost_usd", None),
+        "steps": steps,
+        "duration_s": duration_s,
+        "cost_usd": cost_usd,
         "usage": usage_dict,
         "text": getattr(result, "text", None),
-        "partial": getattr(result, "partial", None),
-        "error": getattr(result, "error", None),
+        "partial": partial,
+        "error": error,
         "messages": serialized_messages,
     }
+
+
 _ULTRAFAST_SYSTEM_EXTENSION = (
     "Regras operacionais obrigatórias para candidaturas:\n"
-    "1. No REPL Python em mode='ultrafast', use sempre `bu.state(max=3000)`, `bu.click(id)` "
-    "e `bu.type(id, text, enter=...)` (e `cdp('DOM.setFileInputFiles', backendNodeId=id, files=[...])` "
-    "para upload). NUNCA execute `import browser_harness`, `from browser_harness import ...`, "
-    "`goto(...)`, seletores CSS inválidos como `span[textContent*=...]` nem loops de `screenshot()`.\n"
+    "1. No REPL Python em mode='ultrafast', use `bu.state(max=3000)` na leitura inicial; se aparecer "
+    "`cut here` / `lines cut` (comum no `inhire.app` com descrição longa acima do formulário), "
+    "chame OBRIGATORIAMENTE `bu.state(max=30000)` ou `js(...)` para listar TODOS os campos antes de "
+    "preencher ou encerrar. Use `bu.click(id)`, `bu.type(id, text, enter=...)` e "
+    "`cdp('DOM.setFileInputFiles', backendNodeId=id, files=[...])`. NUNCA execute "
+    "`import browser_harness`, `from browser_harness import ...`, `goto(...)`, seletores CSS inválidos "
+    "como `span[textContent*=...]` nem loops de `screenshot()`.\n"
     "2. É TERMINANTEMENTE PROIBIDO usar Python (`open`, `os`, `glob`, `pathlib`, `subprocess`, `sqlite3`) "
     "para ler, listar ou inspecionar arquivos locais do workspace ou do sistema "
     "(`/home/dnxx/...`, `src/`, `data/jobs.db`, `data/perfil.json`, `.env`). Toda informação necessária "
@@ -195,7 +453,23 @@ _ULTRAFAST_SYSTEM_EXTENSION = (
     "'Candidatar-se agora' de 'Salvar vaga'; após clicar no botão de candidatura, chame `list_tabs()` "
     "e troque para a nova aba do ATS (`switch_tab(target_id)`) se aberta; se a página exibir "
     "'Você se candidatou', 'Você já se candidatou' ou 'Candidatou-se', chame imediatamente a tool "
-    "`mark_already_applied` (NUNCA `mark_job_expired`)."
+    "`mark_already_applied` (NUNCA `mark_job_expired`).\n"
+    "5. **Telefone DDI (+55) & CEP:** ANTES de digitar o telefone, confira e troque qualquer seletor "
+    "de bandeira/país (`phoneCountry`, dropdown `+1`/EUA) para **`Brasil (+55)`**. Se o campo/prefixo "
+    "já exibir `+55`, remova `+55` do início e digite apenas DDD + número (ex.: `79998857727`). "
+    "É TERMINANTEMENTE PROIBIDO preencher ou enviar telefone se o prefixo ficar preso em `+1` ou DDI "
+    "não brasileiro — acione imediatamente `request_human_review`. Use sempre o `zip_code` exato do `perfil.json`.\n"
+    "6. **Rádios/Checkboxes customizados & Validação antes do HITL:** Se `bu.click(id)` em rádio/checkbox "
+    "falhar com `Target hidden` (comum no LinkedIn), clique no `<label>` ou `<span>` visível associado "
+    "via `js(...)` ou `click_at_xy(...)` e confirme `checked` no `bu.state`. Antes de chamar "
+    "`request_human_review` como 'pronto para envio', verifique TODOS os campos `*` (inclusive Nome, E-mail, "
+    "Telefone, LinkedIn, CEP, Currículo, Pretensão) e se o botão de envio não está `disabled`.\n"
+    "7. **Iframes cross-origin (OOPIF, ex.: `form-app.inhire.app`):** `bu.click(id)` / `bu.type(id)` "
+    "e `js(...)` sem `target_id` atuam no documento pai e falham em OOPIFs (`No node with given id found` / "
+    "`Target covered`). Para interagir em um iframe externo: encontre `tid = iframe_target('...')`, "
+    "inspecione/execute via `js(..., target_id=tid)` e, para clicar, some a origem do `<iframe>` no "
+    "documento pai com o centro do elemento no iframe e use `click_at_xy(x, y)`. Se o iframe não "
+    "responder após 1-2 tentativas ou exibir testes/perguntas dissertativas, pare e chame `request_human_review`."
 )
 _INTERACTIVE_BLOCKER_HINTS: tuple[str, ...] = (
     "captcha",
@@ -332,18 +606,33 @@ def build_application_prompt(
         f"listar ou conectar a arquivos locais do workspace ou do sistema (`/home/dnxx/...`, `src/`, "
         f"`data/jobs.db`, `data/perfil.json`, `.env`). O único caminho local permitido é "
         f"`{abs_pdf}` exclusivamente para upload do currículo no formulário.\n"
-        f"6. `request_human_review`, `mark_already_applied` e `mark_job_expired` são tools do agente: "
+        f"6. **Telefone DDI (+55 / Brasil) e CEP (`zip_code`):**\n"
+        f"   - Se o formulário tiver seletor de idioma (ex.: `EN` / `Português [BR]`), prefira `Português [BR]`.\n"
+        f"   - ANTES de digitar o número de telefone, inspecione o seletor de país/bandeira/DDI "
+        f"(`phoneCountry`, dropdown `+1` / EUA, etc.) e troque OBRIGATORIAMENTE para **`Brasil (+55)`**.\n"
+        f"   - Se o campo ou prefixo já exibir `+55`, remova `+55` do início de `personal.phone` e "
+        f"digite apenas DDD + número (ex.: `79998857727`), sem duplicar `+55`. Só inclua `+55` se o campo "
+        f"for texto livre único sem seletor/prefixo de DDI.\n"
+        f"   - **É TERMINANTEMENTE PROIBIDO** preencher ou enviar o formulário com o prefixo de telefone "
+        f"preso em `+1` ou qualquer país diferente do Brasil: se não conseguir trocar para `Brasil (+55)`, "
+        f"pare e chame imediatamente `request_human_review(reason, current_url)`.\n"
+        f"   - Sempre verifique e preencha o CEP usando exatamente `personal.zip_code` do `perfil.json` "
+        f"(formatando com hífen apenas se a máscara exigir; nunca invente ou altere dígitos).\n"
+        f"7. `request_human_review`, `mark_already_applied` e `mark_job_expired` são tools do agente: "
         f"invoque-as via tool call, NUNCA como função Python dentro do REPL.\n\n"
         f"PASSO A PASSO (REPL Python / browser-use mode=\"ultrafast\"):\n"
         f"- Os helpers (`bu`, `new_tab`, `goto_url`, `list_tabs`, `switch_tab`, `current_tab`, "
-        f"`wait_for_load`, `upload_file`, `cdp`, `js`) já estão pré-importados no REPL: NUNCA execute "
-        f"`import browser_harness`, `from browser_harness import ...` nem `goto(...)`.\n"
+        f"`wait_for_load`, `upload_file`, `cdp`, `js`, `iframe_target`, `click_at_xy`) já estão "
+        f"pré-importados no REPL: NUNCA execute `import browser_harness`, `from browser_harness import ...` "
+        f"nem `goto(...)`.\n"
         f"- Use sempre os helpers `bu.*` sobre os IDs numéricos exibidos por `bu.state(max=3000)`: "
         f"NUNCA invente seletores CSS inválidos como `span[textContent*=...]` ou "
         f"`:has(span[textContent*=...])`, e evite loops de `screenshot()`.\n"
         f"- Para strings JS pontuais em `js(...)`, use aspas triplas `'''...'''`.\n"
         f"1. Abra a vaga com `new_tab({json.dumps(job.canonical_url)})`; `wait_for_load()`; e leia os "
-        f"elementos com `bu.state(max=3000)` (use `bu.state(max=30000)` só se vier truncado).\n"
+        f"elementos com `bu.state(max=3000)`. ATENÇÃO: se aparecer `cut here` / `lines cut` (muito comum "
+        f"no `inhire.app`, onde os campos de Nome/E-mail/Telefone/LinkedIn ficam escondidos no corte), "
+        f"execute IMEDIATAMENTE `bu.state(max=30000)` ou `js(...)` para inspecionar todos os inputs!\n"
         f"2. Playbook Glassdoor -> `smartapply.indeed.com` / ATS externo:\n"
         f"   - Diferencie o botão de candidatura ('Candidatura rápida', 'Candidatar-se agora', "
         f"'Candidatar-se', 'Easy Apply', 'Apply Now') de 'Salvar vaga' / 'Salvar' — NUNCA clique em "
@@ -355,11 +644,28 @@ def build_application_prompt(
         f"se existir, troque com `switch_tab(target_id)` e rode `bu.state(max=3000)`.\n"
         f"3. Preencha os campos com `bu.type(id, 'texto', enter=False)` (para inputs e `<select>` "
         f"nativos — nunca clique em `<select>` — e `enter=True` apenas quando precisar confirmar), "
-        f"clique em botões/radios/checkboxes com `bu.click(id)` e faça upload do PDF usando o `id` "
-        f"do input `file` listado em `bu.state(...)` com "
+        f"clique em botões/radios/checkboxes com `bu.click(id)` (se um radio/checkbox der `Target hidden`, "
+        f"clique no `<label>`/`<span>` visível correspondente via `js(...)` ou `click_at_xy(...)` e valide "
+        f"`checked`) e faça upload do PDF usando o `id` do input `file` listado em `bu.state(...)` com "
         f"`cdp('DOM.setFileInputFiles', backendNodeId=id, files=[{json.dumps(abs_pdf)}])` "
         f"(ou `upload_file('input[type=\"file\"]', {json.dumps(abs_pdf)})`).\n"
-        f"4. Aplique as regras de HITL acima antes de qualquer envio final.\n\n"
+        f"4. **Playbook para iframes cross-origin (OOPIF, ex.: `form-app.inhire.app`):**\n"
+        f"   - Quando `bu.state(...)` mostrar `--- frame https://... ---`, NÃO repita `bu.click(id)` em "
+        f"loop se retornar `CDP -32000: No node with given id found` ou `Target covered by another element`: "
+        f"em OOPIFs o `bu.*` e o `js(...)` padrão operam apenas no documento pai.\n"
+        f"   - Use `tid = iframe_target('form-app.inhire.app')` (ou trecho da URL do iframe) e inspecione "
+        f"o conteúdo interno com `js('''...''', target_id=tid)`.\n"
+        f"   - Para clicar em um botão dentro do iframe (ex.: 'Iniciar'): obtenha a origem `(x, y)` do "
+        f"`<iframe>` no documento pai com `js(...)`, some o centro `(x, y)` do botão dentro do iframe "
+        f"com `js(..., target_id=tid)` (após `scrollIntoView({{block:'center'}})`), e chame "
+        f"`click_at_xy(iframe_x + btn_x, iframe_y + btn_y)` (ou `sid = cdp('Target.attachToTarget', "
+        f"targetId=tid, flatten=True)['sessionId']` + `cdp('Target.detachFromTarget', sessionId=sid)`).\n"
+        f"   - Se após 1-2 tentativas com `iframe_target` + `click_at_xy` o iframe não avançar, ou se "
+        f"contiver testes/perguntas dissertativas, pare imediatamente e chame `request_human_review`.\n"
+        f"5. Antes de chamar `request_human_review` como revisão final, confirme que TODOS os campos `*` "
+        f"(Nome, E-mail, Telefone +55, LinkedIn, CEP, Currículo, Pretensão e perguntas) estão preenchidos "
+        f"e que o botão de envio NÃO está `disabled`; se ainda estiver `disabled` ou houver reCAPTCHA, "
+        f"informe exatamente o motivo em `reason`. Aplique as regras de HITL acima antes de qualquer envio.\n\n"
         f"PERFIL DO CANDIDATO (data/perfil.json v2):\n"
         f"```json\n{profile_json}\n```"
     )
@@ -376,24 +682,104 @@ def _validate_pdf_file(pdf_path: Path | None) -> Path:
     return resolved
 
 
-def _create_chromium_browser(settings: Settings) -> Browser:
-    """Instancia ``browser_use.Browser`` para Chromium nativo persistente.
+def _ensure_chromium_pt_br_preferences(user_data_dir: Path | str | None) -> None:
+    """Configura ``intl.accept_languages`` para ``pt-BR,pt`` no perfil do Chromium."""
+    if not user_data_dir:
+        return
+    try:
+        prefs_path = Path(user_data_dir).expanduser() / "Default" / "Preferences"
+        prefs: dict[str, Any] = {}
+        if prefs_path.is_file():
+            raw = prefs_path.read_text(encoding="utf-8")
+            if raw.strip():
+                loaded = json.loads(raw)
+                if isinstance(loaded, dict):
+                    prefs = loaded
+        intl = prefs.get("intl")
+        if not isinstance(intl, dict):
+            intl = {}
+            prefs["intl"] = intl
+        if intl.get("accept_languages") != "pt-BR,pt" or intl.get("selected_languages") != "pt-BR,pt":
+            intl["accept_languages"] = "pt-BR,pt"
+            intl["selected_languages"] = "pt-BR,pt"
+            prefs_path.parent.mkdir(parents=True, exist_ok=True)
+            prefs_path.write_text(json.dumps(prefs, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        logger.debug("falha não-crítica ao configurar Preferences pt-BR do Chromium", exc_info=True)
 
-    Nota: no ``browser-use`` 1.x, ``BrowserProfile``, ``args`` e
+
+def _apply_pt_br_locale_cdp(browser: Any) -> None:
+    """Aplica override de locale ``pt-BR`` e ``Accept-Language`` ``pt-BR,pt;q=0.9`` via CDP."""
+    daemon_name = getattr(browser, "name", None)
+    browser_env = getattr(browser, "_env", None)
+    if not isinstance(daemon_name, str) or not daemon_name or browser_env is None:
+        return
+    try:
+        from browser_use.browser.browser import _daemon_cdp
+    except Exception:
+        return
+
+    with contextlib.suppress(Exception):
+        _daemon_cdp(daemon_name, "Emulation.setLocaleOverride", locale="pt-BR")
+
+    with contextlib.suppress(Exception):
+        version = _daemon_cdp(daemon_name, "Browser.getVersion")
+        user_agent = str((version or {}).get("userAgent") or "").strip()
+        if user_agent:
+            _daemon_cdp(
+                daemon_name,
+                "Emulation.setUserAgentOverride",
+                userAgent=user_agent,
+                acceptLanguage="pt-BR,pt;q=0.9",
+            )
+
+
+def _wrap_browser_pt_br_locale(browser: Browser) -> Browser:
+    """Envolve ``browser.start`` para aplicar perfil e overrides CDP em ``pt-BR``."""
+    orig_start = getattr(browser, "start", None)
+    if not callable(orig_start) or getattr(browser, "_pt_br_wrapped", False):
+        return browser
+
+    async def _start_with_pt_br(*args: Any, **kwargs: Any) -> Any:
+        _ensure_chromium_pt_br_preferences(getattr(browser, "user_data_dir", None))
+        prev_language = os.environ.get("LANGUAGE")
+        os.environ["LANGUAGE"] = "pt_BR:pt"
+        try:
+            env = await orig_start(*args, **kwargs)
+        finally:
+            if prev_language is None:
+                os.environ.pop("LANGUAGE", None)
+            else:
+                os.environ["LANGUAGE"] = prev_language
+        await asyncio.to_thread(_apply_pt_br_locale_cdp, browser)
+        return env
+
+    browser._pt_br_wrapped = True  # type: ignore[attr-defined]
+    browser.start = _start_with_pt_br  # type: ignore[method-assign]
+    return browser
+
+
+def _create_chromium_browser(settings: Settings) -> Browser:
+    """Instancia ``browser_use.Browser`` para Chromium nativo persistente em ``pt-BR``.
+
+    Nota: no ``browser-use`` 1.x, ``BrowserProfile``, ``args``, ``env``, ``locale`` e
     ``ignore_default_args`` foram removidos de ``Browser(...)``; o modo
-    ``'chromium'`` já inicia o binário nativamente via CDP sem ``--enable-automation``.
+    ``'chromium'`` já inicia o binário nativamente via CDP sem ``--enable-automation``,
+    e o locale ``pt-BR`` (``pt-BR,pt;q=0.9``) é aplicado em ``start()`` via
+    ``Default/Preferences``, ``LANGUAGE=pt_BR:pt`` e CDP ``Emulation.*``.
     """
     from browser_use import Browser
 
     exec_path = settings.CHROMIUM_EXECUTABLE_PATH
     executable = str(exec_path) if exec_path and exec_path.exists() else None
-    return Browser(
+    browser = Browser(
         "chromium",
         executable_path=executable,
         user_data_dir=settings.CHROMIUM_USER_DATA_DIR,
         headless=False,
         keep_alive=True,
     )
+    return _wrap_browser_pt_br_locale(browser)
 
 
 def _create_openrouter_llm(settings: Settings) -> ChatOpenAI:
@@ -505,6 +891,7 @@ class JobApplicator:
             "current_url": None,
         }
         preserve_hitl_tabs = False
+        captured_post_catalog: dict[str, Any] | None = None
         agent: Any = None
         agent_task: asyncio.Task[Any] | None = None
         result: Any = None
@@ -663,6 +1050,8 @@ class JobApplicator:
                 browser=browser,
                 tools=tools,
             )
+            _install_live_history_tracker(agent)
+            await asyncio.to_thread(_apply_pt_br_locale_cdp, browser)
 
             logger.debug(
                 "apply: iniciando agente",
@@ -682,6 +1071,10 @@ class JobApplicator:
             try:
                 result = await agent_task
             except asyncio.CancelledError:
+                if agent_task is not None and not agent_task.done():
+                    agent_task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await agent_task
                 if (
                     not hitl_state["triggered"]
                     and not expired_state["triggered"]
@@ -690,6 +1083,14 @@ class JobApplicator:
                     if owns_browser:
                         await self._safe_stop_browser(browser)
                     raise
+            except BaseException:
+                if agent_task is not None and not agent_task.done():
+                    agent_task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await agent_task
+                if owns_browser:
+                    await self._safe_stop_browser(browser)
+                raise
             finally:
                 # Em Browser(keep_alive=True), Agent.run() deixa o subprocesso REPL (e o thread
                 # daemon AxHelpers._watch drenando BU_NAME) vivos; fechar o REPL aqui evita
@@ -717,14 +1118,16 @@ class JobApplicator:
                 return JobStatus.EXPIRED
 
             if hitl_state["triggered"]:
-                preserve_hitl_tabs = True
-                # Garante persistência mesmo em mocks/factories customizados.
-                repository.mark_hitl_pending(
-                    job.id,
-                    str(hitl_state["reason"] or "Revisão humana solicitada"),
-                    str(hitl_state["current_url"] or job.canonical_url),
+                status, captured_post_catalog = await self._resolve_hitl_or_manual_submission(
+                    job=job,
+                    repository=repository,
+                    browser=browser,
+                    owns_browser=owns_browser,
+                    reason=str(hitl_state["reason"] or "Revisão humana solicitada"),
+                    hitl_url=str(hitl_state["current_url"] or job.canonical_url),
                 )
-                return JobStatus.HITL_PENDING
+                preserve_hitl_tabs = status == JobStatus.HITL_PENDING
+                return status
 
             err_msg = self._extract_agent_error(result)
             agent_status = getattr(result, "status", None)
@@ -746,11 +1149,16 @@ class JobApplicator:
                 return JobStatus.APPLIED
 
             if not self._auto_submit:
-                preserve_hitl_tabs = True
-                # Trava defensiva: sem auto_submit e sem erro do agente, exige revisão manual.
-                reason = "Execução encerrada sem envio automático (auto_submit=False); revise manualmente."
-                repository.mark_hitl_pending(job.id, reason, job.canonical_url)
-                return JobStatus.HITL_PENDING
+                status, captured_post_catalog = await self._resolve_hitl_or_manual_submission(
+                    job=job,
+                    repository=repository,
+                    browser=browser,
+                    owns_browser=owns_browser,
+                    reason="Execução encerrada sem envio automático (auto_submit=False); revise manualmente.",
+                    hitl_url=job.canonical_url,
+                )
+                preserve_hitl_tabs = status == JobStatus.HITL_PENDING
+                return status
 
             if owns_browser:
                 await self._safe_stop_browser(browser)
@@ -773,7 +1181,11 @@ class JobApplicator:
                         **history_payload,
                     },
                 )
-                post_catalog = await self._capture_page_catalog(browser, job.canonical_url)
+                post_catalog = (
+                    captured_post_catalog
+                    if captured_post_catalog is not None
+                    else await self._capture_page_catalog(browser, job.canonical_url)
+                )
                 post_page_path: Path | None = None
                 if post_catalog is not None:
                     post_url = str(post_catalog.get("url") or job.canonical_url)
@@ -1203,6 +1615,38 @@ class JobApplicator:
                 kwargs[key] = value
         return factory(**kwargs)
 
+    async def _resolve_hitl_or_manual_submission(
+        self,
+        *,
+        job: JobPosting,
+        repository: JobRepository,
+        browser: Any,
+        owns_browser: bool,
+        reason: str,
+        hitl_url: str,
+    ) -> tuple[JobStatus, dict[str, Any] | None]:
+        """Promove para APPLIED se a página já confirmar envio; caso contrário grava HITL_PENDING."""
+        post_catalog = await self._capture_page_catalog(browser, job.canonical_url)
+        confirm_marker = detect_submission_confirmation(post_catalog)
+        if confirm_marker is not None:
+            repository.mark_applied(job.id)
+            logger.info(
+                "confirmação de envio detectada na página após pausa/execução; marcando como APPLIED",
+                extra={
+                    "job_id": job.id,
+                    "title": job.title,
+                    "company": job.company,
+                    "marker": confirm_marker,
+                    "url": (post_catalog or {}).get("url") or job.canonical_url,
+                },
+            )
+            if owns_browser:
+                await self._safe_stop_browser(browser)
+            return JobStatus.APPLIED, post_catalog
+
+        repository.mark_hitl_pending(job.id, reason, hitl_url)
+        return JobStatus.HITL_PENDING, post_catalog
+
     async def _capture_page_catalog(
         self,
         browser: Any,
@@ -1350,6 +1794,8 @@ class JobApplicator:
 
             with contextlib.suppress(Exception):
                 _daemon_request(daemon_name, {"meta": "drain_events"}, timeout=2.0)
+
+            _apply_pt_br_locale_cdp(browser)
 
             remember_fn = getattr(browser, "remember_tab", None)
             if callable(remember_fn):

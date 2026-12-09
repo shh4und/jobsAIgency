@@ -5,6 +5,8 @@ Endpoints reais mapeados em ``Resume-Matcher/apps/backend/app/routers``:
 - ``GET  /api/v1/status``                     -> ``llm_configured``, ``has_master_resume``
 - ``PUT  /api/v1/config/api-keys``            -> ``{"openrouter": "<key>"}``
 - ``PUT  /api/v1/config/llm-api-key``         -> ``{"provider": "openrouter", "model": "..."}``
+- ``GET  /api/v1/config/prompts``             -> ``{"default_prompt_id": "...", ...}``
+- ``PUT  /api/v1/config/prompts``             -> ``{"default_prompt_id": "nudge"}``
 - ``GET  /api/v1/resumes/list?include_master=true`` -> lista currículos (masters e adaptados)
 - ``POST /api/v1/resumes/upload``             -> multipart ``.docx``/``.pdf`` -> ``ResumeData``
 - ``POST /api/v1/jobs/upload``                -> ``{"job_descriptions": [...], "resume_id": ...}``
@@ -31,6 +33,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import time
 import zipfile
 from collections.abc import Sequence
@@ -226,6 +229,7 @@ class ResumeBuildReport:
     jobs_pending: int = 0
     cvs_built: int = 0
     jobs_failed: int = 0
+    proxy_spawned: bool = False
     backend_spawned: bool = False
     frontend_spawned: bool = False
     exported_via_backend_pdf: int = 0
@@ -870,12 +874,20 @@ class ResumeMatcherBridge:
         *,
         http_client: httpx.AsyncClient | None = None,
         frontend_http_client: httpx.AsyncClient | None = None,
+        proxy_http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self._settings = settings
         self._base_url = settings.RESUMEMATCHER_URL.rstrip("/")
         self._frontend_url = settings.RESUMEMATCHER_FRONTEND_URL.rstrip("/")
+        proxy_parts = urlsplit(settings.OPENROUTER_PROXY_URL.strip())
+        self._proxy_base_url = (
+            f"{proxy_parts.scheme}://{proxy_parts.netloc}"
+            if proxy_parts.scheme and proxy_parts.netloc
+            else settings.OPENROUTER_PROXY_URL.rstrip("/")
+        )
         self._external_http = http_client is not None
         self._external_frontend_http = frontend_http_client is not None
+        self._external_proxy_http = proxy_http_client is not None
         self._http = http_client or httpx.AsyncClient(
             base_url=self._base_url,
             timeout=httpx.Timeout(
@@ -884,6 +896,10 @@ class ResumeMatcherBridge:
         )
         self._frontend_http = frontend_http_client or httpx.AsyncClient(
             base_url=self._frontend_url,
+            timeout=httpx.Timeout(5.0, connect=3.0),
+        )
+        self._proxy_http = proxy_http_client or httpx.AsyncClient(
+            base_url=self._proxy_base_url,
             timeout=httpx.Timeout(5.0, connect=3.0),
         )
         self._master_template_settings: dict[str, Any] | None = None
@@ -907,6 +923,8 @@ class ResumeMatcherBridge:
             await self._http.aclose()
         if not self._external_frontend_http:
             await self._frontend_http.aclose()
+        if not self._external_proxy_http:
+            await self._proxy_http.aclose()
 
     # ------------------------------------------------------------------ #
     # Healthcheck e autostart do backend FastAPI e frontend Next.js
@@ -917,6 +935,89 @@ class ResumeMatcherBridge:
             return resp.status_code == 200 and resp.json().get("status") == "healthy"
         except (httpx.HTTPError, ValueError):
             return False
+
+    async def is_proxy_healthy(self) -> bool:
+        try:
+            resp = await self._proxy_http.get("/health", timeout=3.0)
+            return resp.status_code == 200 and resp.json().get("status") == "ok"
+        except (httpx.HTTPError, ValueError):
+            return False
+
+    async def ensure_proxy_running(self) -> bool:
+        """Garante que o proxy OpenRouter no-think esteja ativo antes do Resume-Matcher."""
+        if self._external_http and not self._external_proxy_http:
+            return False
+        if not self._settings.OPENROUTER_PROXY_AUTOSTART:
+            return False
+        if await self.is_proxy_healthy():
+            return False
+
+        script_path = self._settings.OPENROUTER_PROXY_SCRIPT
+        if not script_path.exists():
+            raise ResumeMatcherError(
+                f"OPENROUTER_PROXY_URL ({self._proxy_base_url}) inacessível e script "
+                f"OPENROUTER_PROXY_SCRIPT não existe: {script_path}"
+            )
+
+        parsed = urlsplit(self._proxy_base_url)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        reasoning_mode = self._settings.OPENROUTER_PROXY_REASONING_MODE
+
+        self._settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        log_path = self._settings.DATA_DIR / "openrouter_proxy.log"
+        logger.info(
+            "proxy OpenRouter no-think offline; iniciando em background",
+            extra={
+                "script": str(script_path),
+                "url": self._proxy_base_url,
+                "reasoning_mode": reasoning_mode,
+                "log_path": str(log_path),
+            },
+        )
+
+        with log_path.open("ab") as log_fh:
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable,
+                str(script_path),
+                "--host",
+                host,
+                "--port",
+                str(port),
+                "--reasoning-mode",
+                reasoning_mode,
+                cwd=str(script_path.parent.parent),
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+
+        deadline = (
+            time.monotonic() + self._settings.OPENROUTER_PROXY_STARTUP_TIMEOUT_SECONDS
+        )
+        while time.monotonic() < deadline:
+            if proc.returncode is not None:
+                tail = _tail_file(log_path)
+                raise ResumeMatcherError(
+                    f"proxy OpenRouter encerrou prematuramente (code={proc.returncode}). Log:\n{tail}"
+                )
+            if await self.is_proxy_healthy():
+                logger.info(
+                    "proxy OpenRouter no-think online após healthcheck",
+                    extra={
+                        "pid": proc.pid,
+                        "url": self._proxy_base_url,
+                        "reasoning_mode": reasoning_mode,
+                    },
+                )
+                return True
+            await asyncio.sleep(0.25)
+
+        tail = _tail_file(log_path)
+        raise ResumeMatcherError(
+            f"timeout ({self._settings.OPENROUTER_PROXY_STARTUP_TIMEOUT_SECONDS}s) aguardando "
+            f"healthcheck do proxy OpenRouter em {self._proxy_base_url}/health. Log:\n{tail}"
+        )
 
     async def is_frontend_healthy(self) -> bool:
         try:
@@ -1041,7 +1142,7 @@ class ResumeMatcherBridge:
         )
 
     async def ensure_llm_configured(self) -> None:
-        """Configura OpenRouter, ``RESUMEMATCHER_MODEL`` e features no Resume-Matcher."""
+        """Configura OpenRouter, ``RESUMEMATCHER_MODEL``, features e prompt no Resume-Matcher."""
         status = await self._request_json("GET", "/api/v1/status")
         if status.get("agent_mode"):
             return
@@ -1066,12 +1167,14 @@ class ResumeMatcherBridge:
                 json={"provider": "openrouter", "model": desired_model},
             )
             await self._sync_feature_flags()
+            await self._sync_prompt_config()
             return
 
         explicit_model = (self._settings.RESUMEMATCHER_MODEL or "").strip()
         if explicit_model:
             await self._sync_llm_model(explicit_model)
         await self._sync_feature_flags()
+        await self._sync_prompt_config()
 
     async def _sync_llm_model(self, explicit_model: str) -> None:
         try:
@@ -1137,6 +1240,36 @@ class ResumeMatcherBridge:
             "PUT",
             "/api/v1/config/features",
             json={"enable_interview_prep": desired},
+        )
+
+    async def _sync_prompt_config(self) -> None:
+        desired = self._settings.RESUMEMATCHER_PROMPT_ID
+        try:
+            resp = await self._http.get("/api/v1/config/prompts", timeout=5.0)
+        except httpx.HTTPError:
+            return
+        if resp.status_code != 200:
+            return
+        try:
+            current = resp.json()
+        except ValueError:
+            return
+        if not isinstance(current, dict):
+            return
+        if str(current.get("default_prompt_id") or "").strip() == desired:
+            return
+
+        logger.info(
+            "atualizando prompt padrão do Resume-Matcher",
+            extra={
+                "previous_prompt_id": current.get("default_prompt_id"),
+                "default_prompt_id": desired,
+            },
+        )
+        await self._request_json(
+            "PUT",
+            "/api/v1/config/prompts",
+            json={"default_prompt_id": desired},
         )
 
     # ------------------------------------------------------------------ #
@@ -1264,10 +1397,15 @@ class ResumeMatcherBridge:
             raise ResumeMatcherError("resposta de /api/v1/jobs/upload sem job_id")
         rm_job_id = str(rm_job_ids[0])
 
+        prompt_id = self._settings.RESUMEMATCHER_PROMPT_ID
         improved = await self._request_json(
             "POST",
             "/api/v1/resumes/improve",
-            json={"resume_id": master_resume_id, "job_id": rm_job_id},
+            json={
+                "resume_id": master_resume_id,
+                "job_id": rm_job_id,
+                "prompt_id": prompt_id,
+            },
         )
         data = improved.get("data") or {}
         tailored_resume_id = data.get("resume_id")
@@ -1333,6 +1471,7 @@ class ResumeMatcherBridge:
                 "job_id": job.id,
                 "rm_job_id": rm_job_id,
                 "tailored_resume_id": tailored_resume_id,
+                "prompt_id": prompt_id,
                 "headline_applied": headline_applied,
                 "ats_score": ats_score,
                 "used_backend_pdf": used_backend_pdf,
@@ -1592,6 +1731,7 @@ class ResumeMatcherBridge:
             logger.info("nenhuma vaga TRIAGED_IN pendente de geração de CV")
             return report
 
+        report.proxy_spawned = await self.ensure_proxy_running()
         report.backend_spawned = await self.ensure_backend_running()
         report.frontend_spawned = await self.ensure_frontend_running()
         await self.ensure_llm_configured()

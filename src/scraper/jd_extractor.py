@@ -60,6 +60,8 @@ _CLOUDFLARE_TRANSIENT_TITLES: tuple[str, ...] = (
     "um momento",
     "just a moment",
     "attention required",
+    "verificação adicional necessária",
+    "verificacao adicional necessaria",
 )
 
 # Caminhos de URL final que indicam redirecionamento definitivo para login/checkpoint.
@@ -111,6 +113,14 @@ _AUTH_BLOCK_TEXT_MARKERS: tuple[str, ...] = (
     "unusual activity from your network",
     "let's do a quick security check",
     "faça uma verificação rápida de segurança",
+    "verificação adicional necessária",
+    "verificacao adicional necessaria",
+    "seu ray id desta solicitação",
+    "your ray id for this request",
+    "como resolver erros da cloudflare",
+    "how to fix cloudflare errors",
+    "esperando a resposta de",
+    "checking if the site connection is secure",
 )
 
 _EXPIRED_PHRASES: tuple[str, ...] = (
@@ -141,21 +151,124 @@ _EXPAND_SELECTORS: tuple[str, ...] = (
     "button[aria-label*='mais detalhes' i]",
 )
 
-# Containers prioritários onde fica o texto principal da vaga por plataforma/ATS.
-_JD_CONTAINER_SELECTORS: tuple[str, ...] = (
+# Containers específicos onde fica o texto principal da vaga por plataforma/ATS
+# (checar antes de JSON-LD; fallbacks amplos como article/main vêm depois).
+_SPECIFIC_JD_CONTAINER_SELECTORS: tuple[str, ...] = (
     "#job-details",
     ".jobs-description__content",
     ".jobs-box__html-content",
     ".show-more-less-html__markup",
     ".description__text",
+    "[data-testid='expandable-text-box']",
     "[data-test='jobDescriptionContent']",
     "[class*='JobDetails_jobDescription']",
     "#JobDescriptionContainer",
     "#jobDescriptionText",
     "[data-testid='job-description']",
+)
+
+_BROAD_JD_CONTAINER_SELECTORS: tuple[str, ...] = (
     "article",
     "main",
     "[role='main']",
+)
+
+# Compatibilidade: união dos containers em ordem de especificidade.
+_JD_CONTAINER_SELECTORS: tuple[str, ...] = (
+    *_SPECIFIC_JD_CONTAINER_SELECTORS,
+    *_BROAD_JD_CONTAINER_SELECTORS,
+)
+
+# Marcadores bilíngues (PT-BR + EN) usados quando o LinkedIn cai no fallback <main>.
+_LINKEDIN_JD_HEADINGS: frozenset[str] = frozenset({"sobre a vaga", "about the job"})
+_LINKEDIN_CONTACT_HEADINGS: tuple[str, ...] = (
+    "pessoas que você pode contatar",
+    "people you can contact",
+    "conheça a equipe de contratação",
+    "meet the hiring team",
+)
+_LINKEDIN_POST_JD_MARKERS: tuple[str, ...] = (
+    "ative um alerta para vagas semelhantes",
+    "set alert for similar jobs",
+    "turn on job alerts",
+    "faça sua candidatura se destacar",
+    "stand out as a top applicant",
+    "get a competitive edge",
+    "unlock exclusive insights",
+    "how your profile matches",
+    "contrate um redator de currículos",
+    "hire a resume writer",
+    "avalie seu currículo",
+    "review your resume",
+    "estatísticas sobre as candidaturas",
+    "applicant insights",
+    "applicants for this job",
+    "veja como sua candidatura se compara",
+    "see how you compare",
+    "estatísticas sobre a empresa",
+    "company insights",
+    "estatísticas exclusivas de pessoas à procura de emprego",
+    "exclusive applicant insights",
+    "pessoas também visualizaram",
+    "people also viewed",
+    "mais vagas",
+    "more jobs",
+    "similar jobs",
+    "ver mais vagas como esta",
+    "see more jobs like this",
+)
+_LINKEDIN_HEADER_NOISE_EXACT: frozenset[str] = frozenset(
+    {
+        "·",
+        "...",
+        "candidatar-se",
+        "candidatar-se no site da empresa",
+        "candidatura simplificada",
+        "usar a candidatura simplificada para esta vaga",
+        "apply",
+        "apply now",
+        "easy apply",
+        "salvar",
+        "salva",
+        "save",
+        "saved",
+        "vaga verificada",
+        "verified job",
+        "respostas gerenciadas fora do linkedin",
+        "responses managed off linkedin",
+        "avaliando candidaturas",
+        "actively reviewing applicants",
+        "ainda não há estatísticas de resposta disponíveis",
+        "no response insights available yet",
+        "use a ia para avaliar a adequação do seu perfil",
+        "use ai to assess your fit",
+        "exibir detalhes da correspondência",
+        "show match details",
+        "exibir tudo",
+        "show all",
+        "exibir mais",
+        "exibir menos",
+        "ver mais",
+        "ver menos",
+        "show more",
+        "show less",
+    }
+)
+_LINKEDIN_HEADER_NOISE_RE = re.compile(
+    r"^(?:"
+    r"\d+\s+notificaç(?:ão|ões)"
+    r"|\d+\s+notifications?"
+    r"|compartilhada\s+há\b"
+    r"|anunciada\s+há\b"
+    r"|há\s+\d+\s+(?:minuto|hora|dia|semana|mês|meses)"
+    r"|(?:re)?posted\s+(?:\d+|on)\b"
+    r"|(?:mais de\s+)?\d+\s+(?:pessoas?\s+clicaram|candidaturas?|applicants?)"
+    r"|over\s+\d+\s+applicants?"
+    r"|be\s+an\s+early\s+applicant"
+    r"|promovida\s+por\b"
+    r"|promoted\s+by\b"
+    r")",
+    re.IGNORECASE,
 )
 
 _NOISE_SELECTORS = (
@@ -253,7 +366,7 @@ def detect_auth_block(
 
     text_low = visible_text.casefold()
     for marker in _AUTH_BLOCK_TEXT_MARKERS:
-        if marker in text_low and extracted_jd_len < 250:
+        if marker in text_low and extracted_jd_len < 600:
             return f"desafio de verificação humana detectado ({marker!r})"
 
     if has_captcha_widget and extracted_jd_len < 250:
@@ -282,6 +395,64 @@ def detect_expired_job(
     return None
 
 
+def clean_linkedin_jd_text(text: str) -> str:
+    """Remove widgets, estatísticas e listas de outras vagas em páginas do LinkedIn (EN + PT-BR)."""
+    normalized = clean_jd_text(text)
+    if not normalized:
+        return ""
+
+    lines = [ln.strip() for ln in normalized.splitlines()]
+    jd_heading_idx = next(
+        (i for i, ln in enumerate(lines) if ln.casefold() in _LINKEDIN_JD_HEADINGS),
+        None,
+    )
+
+    body_start = jd_heading_idx if jd_heading_idx is not None else 0
+    end_idx = len(lines)
+    scan_from = body_start + 1 if jd_heading_idx is not None else 0
+
+    for i in range(scan_from, len(lines)):
+        low = lines[i].casefold()
+        if any(marker in low for marker in _LINKEDIN_POST_JD_MARKERS):
+            end_idx = i
+            break
+        # Após "Sobre a vaga" / "About the job", se aparecer o card lateral "Sobre a empresa"
+        # / "About the company" seguido do rodapé de seguidores/funcionários, interrompe ali.
+        if jd_heading_idx is not None and low in {"sobre a empresa", "about the company"}:
+            end_idx = i
+            break
+        if jd_heading_idx is not None and any(
+            low.startswith(prefix) for prefix in _LINKEDIN_CONTACT_HEADINGS
+        ):
+            end_idx = i
+            break
+
+    header_lines: list[str] = []
+    if jd_heading_idx is not None:
+        for ln in lines[:jd_heading_idx]:
+            low = ln.casefold()
+            if not ln:
+                continue
+            if any(low.startswith(prefix) for prefix in _LINKEDIN_CONTACT_HEADINGS):
+                break
+            if low in _LINKEDIN_HEADER_NOISE_EXACT or _LINKEDIN_HEADER_NOISE_RE.search(ln):
+                continue
+            header_lines.append(ln)
+
+    body_lines = [
+        ln
+        for ln in lines[body_start:end_idx]
+        if ln.casefold() not in {"exibir mais", "exibir menos", "ver mais", "ver menos", "show more", "show less"}
+    ]
+
+    combined = clean_jd_text("\n".join([*header_lines, "", *body_lines]))
+    if len(combined) >= _MIN_JD_CHARS:
+        return combined
+    # Fallback seguro: preserva trecho do corpo sem descarte de cabeçalho se ficar curto.
+    fallback = clean_jd_text("\n".join(lines[:end_idx]))
+    return fallback if len(fallback) >= _MIN_JD_CHARS else normalized
+
+
 def clean_jd_text(text: str) -> str:
     """Normaliza quebras de linha, espaços e caracteres invisíveis."""
     text = text.replace("\u200b", "").replace("\ufeff", "").replace("\xa0", " ")
@@ -308,7 +479,7 @@ def extract_job_content_from_html(
     title = dom_title or ld_title or _fallback_page_title(soup)
     company = dom_company or ld_company
 
-    # Procura container específico da descrição da vaga antes de cair no <body>.
+    # Procura container específico da descrição da vaga antes de JSON-LD ou fallbacks amplos.
     jd_text = ""
     if platform is SourcePlatform.GUPY:
         sections = soup.select("[data-testid='text-section']")
@@ -316,7 +487,7 @@ def extract_job_content_from_html(
             jd_text = "\n\n".join(s.get_text("\n", strip=True) for s in sections)
 
     if len(clean_jd_text(jd_text)) < _MIN_JD_CHARS:
-        for selector in _JD_CONTAINER_SELECTORS:
+        for selector in _SPECIFIC_JD_CONTAINER_SELECTORS:
             node = soup.select_one(selector)
             if node is not None:
                 candidate = clean_jd_text(node.get_text("\n", strip=True))
@@ -329,10 +500,23 @@ def extract_job_content_from_html(
         jd_text = clean_jd_text(ld_soup.get_text("\n", strip=True))
 
     if len(clean_jd_text(jd_text)) < _MIN_JD_CHARS:
+        for selector in _BROAD_JD_CONTAINER_SELECTORS:
+            node = soup.select_one(selector)
+            if node is not None:
+                candidate = clean_jd_text(node.get_text("\n", strip=True))
+                if len(candidate) >= _MIN_JD_CHARS:
+                    jd_text = candidate
+                    break
+
+    if len(clean_jd_text(jd_text)) < _MIN_JD_CHARS:
         body = soup.body or soup
         jd_text = clean_jd_text(body.get_text("\n", strip=True))
 
-    return clean_jd_text(jd_text), _clean_meta(title), _clean_company(company)
+    cleaned_jd = clean_jd_text(jd_text)
+    if platform is SourcePlatform.LINKEDIN:
+        cleaned_jd = clean_linkedin_jd_text(cleaned_jd)
+
+    return cleaned_jd, _clean_meta(title), _clean_company(company)
 
 
 def _extract_json_ld_job(soup: BeautifulSoup) -> tuple[str | None, str | None, str | None]:
