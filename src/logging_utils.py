@@ -174,6 +174,38 @@ class KeyValueFormatter(logging.Formatter):
         return f"{base} | {rendered}"
 
 
+class _SessionRecordDedupFilter(logging.Filter):
+    """Evita gravar o mesmo LogRecord mais de uma vez no mesmo handler de sessão."""
+
+    def __init__(self, handler: logging.Handler) -> None:
+        super().__init__()
+        self._handler_id = id(handler)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        seen: set[int] | None = getattr(record, "_session_handler_ids", None)
+        if seen is None:
+            seen = set()
+            record._session_handler_ids = seen
+        if self._handler_id in seen:
+            return False
+        seen.add(self._handler_id)
+        return True
+
+
+def _handler_reachable_above(logger: logging.Logger, handler: logging.Handler) -> bool:
+    """Retorna True se ``handler`` já é atingido por propagação acima de ``logger``."""
+    if not logger.propagate:
+        return False
+    current = logger.parent
+    while current is not None:
+        if handler in current.handlers:
+            return True
+        if not current.propagate:
+            return False
+        current = current.parent
+    return False
+
+
 def _close_active_file_handler() -> None:
     global _ACTIVE_FILE_HANDLER
     handler = _ACTIVE_FILE_HANDLER
@@ -183,9 +215,9 @@ def _close_active_file_handler() -> None:
     root = logging.getLogger()
     if handler in root.handlers:
         root.removeHandler(handler)
-    bu_logger = logging.getLogger("browser_use")
-    if handler in bu_logger.handlers:
-        bu_logger.removeHandler(handler)
+    for obj in list(logging.Logger.manager.loggerDict.values()):
+        if isinstance(obj, logging.Logger) and handler in obj.handlers:
+            obj.removeHandler(handler)
     try:
         handler.flush()
     finally:
@@ -198,6 +230,12 @@ def attach_session_file_handler(logger_name: str) -> None:
     if handler is None:
         return
     target = logging.getLogger(logger_name)
+    # Quando o logger já propaga até o root (ou a um pai com este handler), anexar
+    # aqui duplicaria cada linha no session.jsonl.
+    if _handler_reachable_above(target, handler):
+        if handler in target.handlers:
+            target.removeHandler(handler)
+        return
     if handler not in target.handlers:
         target.addHandler(handler)
 
@@ -227,6 +265,7 @@ def configure_logging(
         file_handler = logging.FileHandler(session_jsonl_path, encoding="utf-8")
         file_handler.setLevel(file_level_num)
         file_handler.setFormatter(JsonFormatter())
+        file_handler.addFilter(_SessionRecordDedupFilter(file_handler))
         handlers.append(file_handler)
         _ACTIVE_FILE_HANDLER = file_handler
         root_level_num = min(stderr_level_num, file_level_num)
@@ -238,7 +277,11 @@ def configure_logging(
     # Bibliotecas de transporte / baixo nível ruidosas.
     for noisy in (
         "httpx",
+        "httpx2",
         "httpcore",
+        "httpcore2",
+        "openai._base_client",
+        "cdp_use",
         "googleapiclient.discovery_cache",
         "urllib3",
         "hpack",

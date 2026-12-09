@@ -118,6 +118,7 @@ class Settings(BaseSettings):
         PROJECT_ROOT.parent / "Resume-Matcher" / "apps" / "backend"
     )
     RESUMEMATCHER_MODEL: str | None = None
+    RESUMEMATCHER_PROMPT_ID: Literal["nudge", "keywords", "full", "heavy"] = "nudge"
     RESUMEMATCHER_ENABLE_INTERVIEW_PREP: bool = False
     RESUMEMATCHER_FRONTEND_URL: str = "http://127.0.0.1:3000"
     RESUMEMATCHER_FRONTEND_DIR: Path = (
@@ -126,6 +127,17 @@ class Settings(BaseSettings):
     RESUMEMATCHER_AUTOSTART_FRONTEND: bool = True
     RESUMEMATCHER_STARTUP_TIMEOUT_SECONDS: float = Field(default=60.0, gt=0)
     RESUMEMATCHER_REQUEST_TIMEOUT_SECONDS: float = Field(default=300.0, gt=0)
+
+    # Proxy local OpenRouter no-think (iniciado antes do Resume-Matcher)
+    OPENROUTER_PROXY_AUTOSTART: bool = True
+    OPENROUTER_PROXY_URL: str = "http://127.0.0.1:8787"
+    OPENROUTER_PROXY_SCRIPT: Path = (
+        PROJECT_ROOT / "scripts" / "openrouter_nothink_proxy.py"
+    )
+    OPENROUTER_PROXY_REASONING_MODE: Literal["enabled_false", "effort_none"] = (
+        "enabled_false"
+    )
+    OPENROUTER_PROXY_STARTUP_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0)
 
     # Gmail
     GMAIL_CREDENTIALS_PATH: Path = PROJECT_ROOT / "credentials.json"
@@ -173,6 +185,7 @@ class Settings(BaseSettings):
         "SESSION_LOGS_DIR",
         "RESUMEMATCHER_BACKEND_DIR",
         "RESUMEMATCHER_FRONTEND_DIR",
+        "OPENROUTER_PROXY_SCRIPT",
         "GMAIL_CREDENTIALS_PATH",
         "GMAIL_TOKEN_PATH",
         mode="after",
