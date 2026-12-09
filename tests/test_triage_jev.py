@@ -51,6 +51,7 @@ def _make_profile() -> CandidateProfile:
                 "city": "São Paulo",
                 "state": "SP",
                 "country": "Brasil",
+                "zip_code": "01001-000",
             },
             "links": {
                 "github": "https://github.com/alexdev",

@@ -19,12 +19,17 @@ from PIL import Image
 
 from main import build_parser, format_status_table
 from src.agent.applicator import (
+    _ULTRAFAST_SYSTEM_EXTENSION,
     ApplicationReport,
     JobApplicator,
+    _apply_pt_br_locale_cdp,
     _create_chromium_browser,
     _create_openrouter_llm,
+    _serialize_agent_history,
     build_application_prompt,
+    detect_submission_confirmation,
 )
+from src.logging_utils import close_session_logging, start_session_logging
 from src.config import (
     CandidateProfile,
     JobPosting,
@@ -1534,6 +1539,448 @@ class TestPhase3JobApplicator(unittest.IsolatedAsyncioTestCase):
                 assert saved is not None
                 self.assertEqual(saved.status, JobStatus.HITL_PENDING)
                 self.assertIn("captcha_cloudflare", saved.hitl_reason or "")
+
+    async def test_hitl_cancellation_preserves_partial_transcript_and_usage_with_real_agent(self) -> None:
+        from browser_use import Agent, Browser
+        from pydantic_ai import BinaryContent
+        from pydantic_ai.messages import (
+            ModelMessage,
+            ModelRequest,
+            ModelResponse,
+            TextPart,
+            ToolCallPart,
+            ToolReturnPart,
+            UserPromptPart,
+        )
+        from pydantic_ai.models.function import AgentInfo, FunctionModel
+        from pydantic_ai.usage import RequestUsage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = _sample_settings(
+                tmp_path,
+                JEV_ENABLED=False,
+                JEV_BROWSER_GUARD_ENABLED=False,
+                SESSION_LOGS_DIR=tmp_path / "sessions",
+            )
+            profile = _sample_profile()
+            pdf = _make_pdf(cfg.RESUMES_DIR / "partial_hitl.pdf")
+            ctx = start_session_logging("apply", cfg.SESSION_LOGS_DIR)
+            self.addCleanup(close_session_logging)
+
+            class FakeRepl:
+                def __init__(self, workspace, env, **kwargs) -> None:
+                    self.workspace = workspace
+                    self.env = env
+                    self.mode = kwargs.get("mode", "ultrafast")
+                    self.secrets = kwargs.get("secrets") or {}
+                    self.search = None
+                    self.state = workspace / ".browser-use"
+                    self.state.mkdir(parents=True, exist_ok=True)
+                    self.start_ns = 0
+
+                async def call(self, op: str, expr: str, timeout: float = 30.0) -> dict[str, object]:
+                    return {
+                        "output": "[state] InHire | https://agtaxtech.inhire.app\n[1578] button \"Iniciar\"\n[/state]",
+                        "error": None,
+                        "images": [],
+                        "stats": {},
+                    }
+
+                async def close(self) -> None:
+                    pass
+
+            turn = 0
+
+            def fake_model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+                nonlocal turn
+                turn += 1
+                if turn == 1:
+                    return ModelResponse(
+                        parts=[ToolCallPart("python", {"code": "print(bu.state(max=3000))"}, "call_1")],
+                        usage=RequestUsage(input_tokens=120, output_tokens=30, cache_read_tokens=20),
+                        model_name="google/gemma-4-31b-it",
+                    )
+                return ModelResponse(
+                    parts=[
+                        ToolCallPart(
+                            "request_human_review",
+                            {
+                                "reason": "Iframe form-app.inhire.app exige intervenção humana",
+                                "current_url": "https://agtaxtech.inhire.app/vagas/1",
+                            },
+                            "call_2",
+                        )
+                    ],
+                    usage=RequestUsage(input_tokens=180, output_tokens=45, cache_read_tokens=40),
+                    model_name="google/gemma-4-31b-it",
+                )
+
+            real_browser = Browser("chromium", headless=False, keep_alive=True)
+            real_browser.start = AsyncMock(return_value={"BU_NAME": "bu_mock_partial"})  # type: ignore[method-assign]
+            real_browser.remember_tab = MagicMock()  # type: ignore[method-assign]
+            real_browser.note_downloads = MagicMock()  # type: ignore[method-assign]
+            real_browser.stop = AsyncMock()  # type: ignore[method-assign]
+
+            with JobRepository(cfg.DB_PATH) as repo:
+                job = JobPosting(
+                    canonical_url="https://www.linkedin.com/jobs/view/920701",
+                    title="Dev Python",
+                    company="Grupo AG Capital",
+                    status=JobStatus.CV_READY,
+                    pdf_path=pdf,
+                )
+                repo.insert_job(job)
+
+                applicator = JobApplicator(
+                    cfg,
+                    profile,
+                    dry_run=False,
+                    auto_submit=False,
+                    browser_factory=lambda _: real_browser,
+                    llm_factory=lambda _: FunctionModel(fake_model),
+                    agent_factory=Agent,
+                )
+
+                with (
+                    patch("browser_use.agent.service.Repl", FakeRepl),
+                    patch("browser_use.agent.service.provider_preflight", return_value=None),
+                    patch("browser_use.agent.service.Browser.stop", new_callable=AsyncMock),
+                    patch("src.agent.applicator.JobApplicator._capture_page_catalog", new=AsyncMock(return_value=None)),
+                ):
+                    outcome = await applicator.apply_job(job, repo)
+
+                self.assertEqual(outcome, JobStatus.HITL_PENDING)
+
+            transcript_file = ctx.pages_dir / f"{job.id[:12]}_transcript.json"
+            self.assertTrue(transcript_file.exists())
+            data = json.loads(transcript_file.read_text(encoding="utf-8"))
+            self.assertEqual(data["status"], "cancelled")
+            self.assertTrue(data["hitl_state"]["triggered"])
+            self.assertEqual(data["steps"], 2)
+            self.assertIsNotNone(data["duration_s"])
+            self.assertEqual(data["usage"]["input"], 300)
+            self.assertEqual(data["usage"]["output"], 75)
+            self.assertEqual(data["usage"]["cache_read"], 60)
+            self.assertEqual(data["usage"]["requests"], 2)
+            self.assertGreaterEqual(len(data["messages"]), 4)
+            self.assertTrue(all(isinstance(m, dict) for m in data["messages"]))
+
+            # Garante que BinaryContent em ModelRequest é sanitizado sem blobs base64.
+            sample_msgs = [
+                ModelRequest(
+                    parts=[
+                        UserPromptPart(content="hi"),
+                        ToolReturnPart(
+                            tool_name="python",
+                            content=[BinaryContent(data=b"\x89PNG\r\n\x1a\n" * 20, media_type="image/png")],
+                            tool_call_id="c1",
+                        ),
+                    ]
+                ),
+                ModelResponse(
+                    parts=[TextPart(content="ok")],
+                    usage=RequestUsage(input_tokens=50, output_tokens=10),
+                ),
+            ]
+            fake_rec = SimpleNamespace(
+                steps=[SimpleNamespace(inp=99, out=11, cached=5)],
+                attempts=1,
+                t0=0,
+            )
+            serialized_binary = _serialize_agent_history(
+                None,
+                SimpleNamespace(
+                    _partial_messages=sample_msgs,
+                    _partial_session=None,
+                    _reports=SimpleNamespace(rec=fake_rec),
+                    _model_ref="",
+                ),
+            )
+            self.assertEqual(serialized_binary["status"], "cancelled")
+            self.assertEqual(serialized_binary["steps"], 1)
+            self.assertEqual(serialized_binary["usage"]["input"], 50)
+            binary_part = serialized_binary["messages"][0]["parts"][1]["content"][0]
+            self.assertEqual(binary_part["kind"], "binary")
+            self.assertIn("binary omitted", binary_part["data"])
+
+            # Fallback via RunRecorder quando _partial_messages não existe.
+            serialized_rec_only = _serialize_agent_history(
+                None,
+                SimpleNamespace(
+                    _partial_messages=[],
+                    _partial_session=None,
+                    _reports=SimpleNamespace(rec=fake_rec),
+                ),
+            )
+            self.assertEqual(serialized_rec_only["status"], "cancelled")
+            self.assertEqual(serialized_rec_only["steps"], 1)
+            self.assertEqual(serialized_rec_only["usage"]["input"], 99)
+            self.assertEqual(serialized_rec_only["usage"]["output"], 11)
+            self.assertEqual(serialized_rec_only["usage"]["cache_read"], 5)
+
+    async def test_external_cancellation_saves_partial_transcript_and_stops_browser(self) -> None:
+        from pydantic_ai.messages import ModelResponse, TextPart
+        from pydantic_ai.usage import RequestUsage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = _sample_settings(
+                tmp_path,
+                JEV_ENABLED=False,
+                JEV_BROWSER_GUARD_ENABLED=False,
+                SESSION_LOGS_DIR=tmp_path / "sessions",
+            )
+            profile = _sample_profile()
+            pdf = _make_pdf(cfg.RESUMES_DIR / "kb_interrupt.pdf")
+            ctx = start_session_logging("apply", cfg.SESSION_LOGS_DIR)
+            self.addCleanup(close_session_logging)
+
+            fake_browser = SimpleNamespace(stop=AsyncMock())
+            agent_started = asyncio.Event()
+
+            class SlowCancellableAgent:
+                def __init__(self, **kwargs) -> None:
+                    self._partial_messages = [
+                        ModelResponse(
+                            parts=[TextPart(content="step 1 partial")],
+                            usage=RequestUsage(input_tokens=210, output_tokens=40),
+                        )
+                    ]
+                    self._partial_started = 0.0
+
+                async def run(self, max_steps: int = 35):
+                    agent_started.set()
+                    await asyncio.sleep(10.0)
+                    return SimpleNamespace(status="completed")
+
+            with JobRepository(cfg.DB_PATH) as repo:
+                job = JobPosting(
+                    canonical_url="https://www.linkedin.com/jobs/view/920702",
+                    title="Dev Python",
+                    status=JobStatus.CV_READY,
+                    pdf_path=pdf,
+                )
+                repo.insert_job(job)
+
+                applicator = JobApplicator(
+                    cfg,
+                    profile,
+                    dry_run=False,
+                    browser_factory=lambda _: fake_browser,  # type: ignore[arg-type,return-value]
+                    llm_factory=lambda _: SimpleNamespace(model="test"),
+                    agent_factory=SlowCancellableAgent,
+                )
+                apply_task = asyncio.create_task(applicator.apply_job(job, repo))
+                await agent_started.wait()
+                apply_task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await apply_task
+
+            fake_browser.stop.assert_awaited_once()
+            transcript_file = ctx.pages_dir / f"{job.id[:12]}_transcript.json"
+            self.assertTrue(transcript_file.exists())
+            data = json.loads(transcript_file.read_text(encoding="utf-8"))
+            self.assertEqual(data["status"], "cancelled")
+            self.assertEqual(data["steps"], 1)
+            self.assertEqual(data["usage"]["input"], 210)
+            self.assertEqual(data["usage"]["output"], 40)
+
+    async def test_chromium_browser_configures_pt_br_preferences_and_cdp_locale(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = _sample_settings(tmp_path)
+            prefs_path = cfg.CHROMIUM_USER_DATA_DIR / "Default" / "Preferences"
+            prefs_path.parent.mkdir(parents=True, exist_ok=True)
+            prefs_path.write_text(json.dumps({"browser": {"show_home_button": True}}), encoding="utf-8")
+
+            seen_cdp: list[tuple[str, str, dict[str, object]]] = []
+            seen_language_during_start: list[str | None] = []
+
+            async def fake_orig_start(self_browser):
+                seen_language_during_start.append(os.environ.get("LANGUAGE"))
+                self_browser.name = "bu_locale_test"
+                self_browser._env = {"BU_NAME": "bu_locale_test"}
+                return self_browser._env
+
+            def fake_daemon_cdp(name: str, method: str, session_id=None, **params):
+                seen_cdp.append((name, method, params))
+                if method == "Browser.getVersion":
+                    return {"userAgent": "Mozilla/5.0 Chrome/131.0.0.0"}
+                return {}
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {"LANGUAGE": "en_US", "BH_HOME": str(tmp_path / "bh-home")},
+                    clear=False,
+                ),
+                patch("browser_use.Browser.start", new=fake_orig_start),
+                patch("browser_use.browser.browser._daemon_cdp", side_effect=fake_daemon_cdp),
+            ):
+                browser = _create_chromium_browser(cfg)
+                self.assertEqual(browser.kind, "chromium")
+                self.assertFalse(browser.headless)
+                self.assertTrue(browser.keep_alive)
+
+                env = await browser.start()
+                self.assertEqual(env, {"BU_NAME": "bu_locale_test"})
+                self.assertEqual(seen_language_during_start, ["pt_BR:pt"])
+                self.assertEqual(os.environ.get("LANGUAGE"), "en_US")
+
+                saved_prefs = json.loads(prefs_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved_prefs["browser"]["show_home_button"], True)
+                self.assertEqual(saved_prefs["intl"]["accept_languages"], "pt-BR,pt")
+                self.assertEqual(saved_prefs["intl"]["selected_languages"], "pt-BR,pt")
+
+                self.assertIn(
+                    ("bu_locale_test", "Emulation.setLocaleOverride", {"locale": "pt-BR"}),
+                    seen_cdp,
+                )
+                self.assertIn(
+                    (
+                        "bu_locale_test",
+                        "Emulation.setUserAgentOverride",
+                        {"userAgent": "Mozilla/5.0 Chrome/131.0.0.0", "acceptLanguage": "pt-BR,pt;q=0.9"},
+                    ),
+                    seen_cdp,
+                )
+
+                # Verifica também reaplicação de locale após reset entre vagas.
+                seen_cdp.clear()
+                _apply_pt_br_locale_cdp(browser)
+                self.assertTrue(any(m == "Emulation.setLocaleOverride" for _, m, _ in seen_cdp))
+
+    def test_prompt_and_extension_enforce_phone_ddi_zip_and_oopif_playbook(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = _sample_settings(tmp_path)
+            profile = _sample_profile()
+            pdf = _make_pdf(cfg.RESUMES_DIR / "inhire_cv.pdf")
+            job = JobPosting(
+                canonical_url="https://www.linkedin.com/jobs/view/4496645733",
+                source_platform=SourcePlatform.LINKEDIN,
+                title="Desenvolvedor de Software - Python",
+                company="Grupo AG Capital",
+                status=JobStatus.CV_READY,
+                pdf_path=pdf,
+            )
+
+            prompt = build_application_prompt(job, profile, auto_submit=False)
+            for snippet in (
+                "Brasil (+55)",
+                "+55",
+                "+1",
+                "zip_code",
+                "Português [BR]",
+                "iframe_target",
+                "target_id=tid",
+                "click_at_xy",
+                "Target.attachToTarget",
+                "CDP -32000: No node with given id found",
+                "request_human_review",
+                "bu.state(max=30000)",
+                "cut here",
+                "Target hidden",
+                "disabled",
+            ):
+                self.assertIn(snippet, prompt)
+
+            for ext_snippet in (
+                "Brasil (+55)",
+                "+1",
+                "zip_code",
+                "iframe_target",
+                "target_id=tid",
+                "click_at_xy",
+                "request_human_review",
+                "bu.state(max=30000)",
+                "Target hidden",
+                "disabled",
+            ):
+                self.assertIn(ext_snippet, _ULTRAFAST_SYSTEM_EXTENSION)
+
+    def test_detect_submission_confirmation_bilingual(self) -> None:
+        self.assertEqual(
+            detect_submission_confirmation(
+                {"visible_text": "Sua candidatura foi enviada para Dexian. Candidatura enviada agora."}
+            ),
+            "sua candidatura foi enviada",
+        )
+        self.assertEqual(
+            detect_submission_confirmation(
+                {"visible_text": "Your application was sent to Acme Corp!"}
+            ),
+            "your application was sent",
+        )
+        self.assertIsNone(
+            detect_submission_confirmation(
+                {"visible_text": "Candidate-se à empresa Dexian. 5 de 5 páginas. Enviar candidatura."}
+            )
+        )
+        self.assertIsNone(detect_submission_confirmation(None))
+
+    async def test_post_hitl_confirmation_promotes_job_to_applied(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = _sample_settings(tmp_path)
+            profile = _sample_profile()
+            pdf = _make_pdf(cfg.RESUMES_DIR / "dexian.pdf")
+            job = JobPosting(
+                canonical_url="https://www.linkedin.com/jobs/view/4497576152",
+                source_platform=SourcePlatform.LINKEDIN,
+                title="Desenvolvedor full stack",
+                company="Dexian",
+                status=JobStatus.CV_READY,
+                pdf_path=pdf,
+            )
+
+            class FakeAgent:
+                def __init__(self, *, task, llm, browser, tools, **kwargs) -> None:
+                    self._tools = tools
+
+                async def run(self, max_steps: int = 35):
+                    fn = next(
+                        t.function for t in self._tools.functions if t.name == "request_human_review"
+                    )
+                    fn(reason="Pronto para envio", current_url=job.canonical_url)
+                    await asyncio.sleep(5.0)
+                    return SimpleNamespace(status="completed")
+            class FakeBrowser:
+                async def stop(self) -> None:
+                    return None
+
+            with JobRepository(cfg.DB_PATH) as repo:
+                repo.insert_job(job)
+                applicator = JobApplicator(
+                    cfg,
+                    profile,
+                    auto_submit=False,
+                    browser_factory=lambda _cfg: FakeBrowser(),
+                    llm_factory=lambda _cfg: object(),
+                    agent_factory=FakeAgent,
+                    guard_snapshot_fn=lambda *_args, **_kw: None,
+                )
+                with patch.object(
+                    JobApplicator,
+                    "_capture_page_catalog",
+                    new=AsyncMock(
+                        return_value={
+                            "url": job.canonical_url,
+                            "title": "Desenvolvedor full stack | Dexian | LinkedIn",
+                            "visible_text": "Sua candidatura foi enviada para Dexian. Candidatura enviada agora.",
+                            "controls": [],
+                        }
+                    ),
+                ):
+                    outcome = await applicator.apply_job(job, repo)
+
+                self.assertEqual(outcome, JobStatus.APPLIED)
+                saved = repo.get_job(job.id)
+                assert saved is not None
+                self.assertEqual(saved.status, JobStatus.APPLIED)
+                self.assertIsNotNone(saved.applied_at)
+                self.assertIsNone(saved.hitl_reason)
 
 
 class TestPhase3MCPServerAndCLI(unittest.IsolatedAsyncioTestCase):

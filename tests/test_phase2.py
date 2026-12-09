@@ -5,14 +5,17 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import sys
 import tempfile
 import unittest
+from unittest.mock import AsyncMock, patch
 import zipfile
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
+from pydantic import ValidationError
 
 from main import build_parser
 from src.config import (
@@ -29,6 +32,7 @@ from src.db import JobRepository
 from src.ingestion.link_resolver import LinkResolver, extract_links, is_job_url, should_discard_url
 from src.resume.matcher_bridge import (
     ResumeMatcherBridge,
+    ResumeMatcherError,
     build_pdf_query_params,
     clean_jd_for_tailoring,
     markdown_to_docx_bytes,
@@ -37,6 +41,7 @@ from src.resume.matcher_bridge import (
 )
 from src.scraper.jd_extractor import (
     JDExtractor,
+    clean_linkedin_jd_text,
     detect_auth_block,
     detect_expired_job,
     extract_job_content_from_html,
@@ -118,9 +123,30 @@ class TestConfigAndTitlePatterns(unittest.TestCase):
         )
         self.assertFalse(clean_settings.HEADLESS)
         self.assertEqual(clean_settings.GMAIL_QUERY, "label:vagas is:unread")
+        self.assertEqual(clean_settings.RESUMEMATCHER_PROMPT_ID, "nudge")
 
         env_settings = get_settings()
         self.assertFalse(env_settings.HEADLESS)
+
+    def test_resumematcher_prompt_id_validation(self) -> None:
+        for prompt_id in ("nudge", "keywords", "full", "heavy"):
+            cfg = Settings(
+                _env_file=None,
+                OPENROUTER_API_KEY="sk-test",
+                BROWSER_AGENT_MODEL="test/model",
+                CHROMIUM_USER_DATA_DIR="/tmp/chrome-test",
+                RESUMEMATCHER_PROMPT_ID=prompt_id,
+            )
+            self.assertEqual(cfg.RESUMEMATCHER_PROMPT_ID, prompt_id)
+
+        with self.assertRaises(ValidationError):
+            Settings(
+                _env_file=None,
+                OPENROUTER_API_KEY="sk-test",
+                BROWSER_AGENT_MODEL="test/model",
+                CHROMIUM_USER_DATA_DIR="/tmp/chrome-test",
+                RESUMEMATCHER_PROMPT_ID="invalid_mode",  # type: ignore[arg-type]
+            )
 
     def test_title_exclude_patterns_word_boundaries(self) -> None:
         excluded_titles = [
@@ -415,6 +441,141 @@ class TestJDExtractorBrowser(unittest.IsolatedAsyncioTestCase):
                     assert still_new is not None
                     self.assertEqual(still_new.status, JobStatus.NEW)
 
+    def test_linkedin_extract_strips_noise_in_pt_and_en_and_prefers_jsonld(self) -> None:
+        pt_html = """
+        <html><body><main>
+          <div>Serasa Experian</div>
+          <h1>Desenvolvedor(a) Backend Golang Júnior</h1>
+          <div>São Paulo, Brasil</div>
+          <div>Compartilhada há 6 dias</div>
+          <div>Mais de 100 pessoas clicaram em Candidate-se</div>
+          <div>Híbrido</div>
+          <div>Tempo integral</div>
+          <button>Candidatar-se</button><button>Salvar</button>
+          <div>Use a IA para avaliar a adequação do seu perfil</div>
+          <div>Pessoas que você pode contatar</div>
+          <div>Ex-alunos da Universidade Federal</div>
+          <h2>Sobre a vaga</h2>
+          <p>Responsabilidades: construir APIs REST em Golang e integrações entre serviços com observabilidade e testes automatizados.</p>
+          <p>Diferenciais: Java e IA.</p>
+          <button>Exibir mais</button>
+          <h3>Ative um alerta para vagas semelhantes</h3>
+          <p>Contrate um redator de currículos</p>
+          <h3>Estatísticas sobre a empresa</h3>
+          <p>Concorrentes: Equifax, Boa Vista, cybersecurity...</p>
+          <h3>Sobre a empresa</h3>
+          <p>766.244 seguidores</p>
+          <h3>Mais vagas</h3>
+          <p>Sezzle Brasil (Remoto) · Kavak.com</p>
+        </main></body></html>
+        """
+        pt_jd, _, _ = extract_job_content_from_html(pt_html, platform=SourcePlatform.LINKEDIN)
+        self.assertIn("Sobre a vaga", pt_jd)
+        self.assertIn("APIs REST em Golang", pt_jd)
+        self.assertIn("Híbrido", pt_jd)
+        for noise in (
+            "Mais de 100 pessoas clicaram",
+            "Use a IA para avaliar",
+            "Pessoas que você pode contatar",
+            "Ative um alerta",
+            "Concorrentes",
+            "766.244 seguidores",
+            "Mais vagas",
+            "Kavak.com",
+        ):
+            self.assertNotIn(noise, pt_jd)
+
+        en_html = """
+        <html><body><main>
+          <div>Acme Corp</div>
+          <h1>Junior Backend Engineer</h1>
+          <div>Brazil</div>
+          <div>Posted 3 days ago</div>
+          <div>Over 100 applicants</div>
+          <div>Remote</div>
+          <div>Full-time</div>
+          <button>Easy Apply</button><button>Save</button>
+          <div>People you can contact</div>
+          <h2>About the job</h2>
+          <p>Build reliable Python and Go microservices, REST APIs, and PostgreSQL data pipelines in a collaborative agile team.</p>
+          <h3>Set alert for similar jobs</h3>
+          <h3>Applicant insights</h3>
+          <p>50% have a Bachelor's degree</p>
+          <h3>Company insights</h3>
+          <p>Competitors and hiring trends</p>
+          <h3>More jobs</h3>
+          <p>OtherCompany Senior Staff Role</p>
+        </main></body></html>
+        """
+        en_jd, _, _ = extract_job_content_from_html(en_html, platform=SourcePlatform.LINKEDIN)
+        self.assertIn("About the job", en_jd)
+        self.assertIn("Python and Go microservices", en_jd)
+        self.assertIn("Remote", en_jd)
+        for noise in (
+            "Over 100 applicants",
+            "People you can contact",
+            "Set alert for similar jobs",
+            "Applicant insights",
+            "Company insights",
+            "More jobs",
+            "OtherCompany",
+        ):
+            self.assertNotIn(noise, en_jd)
+
+        # JSON-LD JobPosting deve ter precedência sobre <main> ruidoso.
+        jsonld_html = """
+        <html><head>
+        <script type="application/ld+json">
+        {"@type": "JobPosting", "title": "Go Dev", "hiringOrganization": {"name": "CleanCo"},
+         "description": "<p>Clean JSON-LD job description covering Golang, REST APIs, Docker, PostgreSQL, observability and automated tests.</p>"}
+        </script>
+        </head><body><main><p>Menu bar noise and lots of unrelated sidebar widgets that exceed 80 chars easily in practice.</p></main></body></html>
+        """
+        ld_jd, ld_title, ld_company = extract_job_content_from_html(
+            jsonld_html, platform=SourcePlatform.LINKEDIN
+        )
+        self.assertEqual(ld_title, "Go Dev")
+        self.assertEqual(ld_company, "CleanCo")
+        self.assertIn("Clean JSON-LD job description", ld_jd)
+        self.assertNotIn("unrelated sidebar widgets", ld_jd)
+
+        # Limpeza direta no texto também funciona como utilitário puro.
+        self.assertNotIn("Mais vagas", clean_linkedin_jd_text("Sobre a vaga\nDesc " * 15 + "\nMais vagas\nX"))
+
+    def test_detect_auth_block_bilingual_cloudflare_without_blocking_real_jds(self) -> None:
+        pt_cf = (
+            "Verificação adicional necessária\n"
+            "Seu Ray ID desta solicitação é a66d9b93ae00f61e\n"
+            "Verificação bem-sucedida. Esperando a resposta de co.indeed.com\n"
+            "Como resolver erros da Cloudflare"
+        )
+        self.assertIsNotNone(
+            detect_auth_block(
+                final_url="https://co.indeed.com/viewjob?jk=3207dc15331f4c04",
+                page_title="Verificação adicional necessária",
+                visible_text=pt_cf,
+                extracted_jd_len=len(pt_cf),
+            )
+        )
+        self.assertIsNotNone(
+            detect_auth_block(
+                final_url="https://example.com/job",
+                page_title="Just a moment...",
+                visible_text="Verify you are human before continuing.",
+                extracted_jd_len=42,
+            )
+        )
+        # Página de vaga real com widget reCAPTCHA embutido (ex.: InHire) não deve ser bloqueada.
+        self.assertIsNone(
+            detect_auth_block(
+                final_url="https://jump.inhire.app/vagas/123",
+                page_title="Desenvolvedor(a) Backend",
+                visible_text="Descrição da vaga " * 40,
+                has_captcha_widget=True,
+                extracted_jd_len=1200,
+            )
+        )
+
 
 class TestTriageClassifierSeniorityAndYears(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
@@ -428,6 +589,7 @@ class TestTriageClassifierSeniorityAndYears(unittest.IsolatedAsyncioTestCase):
                     "city": "São Paulo",
                     "state": "SP",
                     "country": "Brasil",
+                    "zip_code": "01001-000",
                 },
                 "tech_stack": {
                     "primary_role": "Backend Software Engineer",
@@ -602,6 +764,7 @@ class TestResumeMatcherBridgeAndCLI(unittest.IsolatedAsyncioTestCase):
                     "/api/v1/resumes/t1/ats-score",
                     "/api/v1/config/llm-api-key",
                     "/api/v1/config/features",
+                    "/api/v1/config/prompts",
                 ):
                     return httpx.Response(404, json={"detail": "Not mocked"})
                 raise AssertionError(p)
@@ -882,6 +1045,28 @@ Na CI&T, a inclusão começa no primeiro contato. Se você é pessoa com defici�
                             "enable_interview_prep": False,
                         },
                     )
+                if p == "/api/v1/config/prompts" and req.method == "GET":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "default_prompt_id": "full",
+                            "prompt_options": [
+                                {"id": "nudge", "label": "Light nudge"},
+                                {"id": "keywords", "label": "Keywords"},
+                                {"id": "full", "label": "Full"},
+                                {"id": "heavy", "label": "Heavy"},
+                            ],
+                        },
+                    )
+                if p == "/api/v1/config/prompts" and req.method == "PUT":
+                    captured["updated_prompt"] = json.loads(req.content.decode("utf-8"))
+                    return httpx.Response(
+                        200,
+                        json={
+                            "default_prompt_id": captured["updated_prompt"]["default_prompt_id"],  # type: ignore[index]
+                            "prompt_options": [],
+                        },
+                    )
                 if p == "/api/v1/resumes/list":
                     return httpx.Response(
                         200,
@@ -902,6 +1087,7 @@ Na CI&T, a inclusão começa no primeiro contato. Se você é pessoa com defici�
                     captured["uploaded_jd"] = json.loads(req.content.decode("utf-8"))["job_descriptions"][0]
                     return httpx.Response(200, json={"job_id": ["j1"]})
                 if p == "/api/v1/resumes/improve":
+                    captured["improve_body"] = json.loads(req.content.decode("utf-8"))
                     return httpx.Response(
                         200,
                         json={
@@ -1007,6 +1193,14 @@ Na CI&T, a inclusão começa no primeiro contato. Se você é pessoa com defici�
                     captured["updated_features"],  # type: ignore[index]
                     {"enable_interview_prep": False},
                 )
+                self.assertEqual(
+                    captured["updated_prompt"],  # type: ignore[index]
+                    {"default_prompt_id": "nudge"},
+                )
+                self.assertEqual(
+                    captured["improve_body"],  # type: ignore[index]
+                    {"resume_id": "m1", "job_id": "j1", "prompt_id": "nudge"},
+                )
                 self.assertNotIn("martech", str(captured["uploaded_jd"]))
                 self.assertNotIn("Plano de saúde", str(captured["uploaded_jd"]))
                 self.assertEqual(
@@ -1054,6 +1248,314 @@ Na CI&T, a inclusão começa no primeiro contato. Se você é pessoa com defici�
                 await bridge_down.aclose()
                 await ok_fe.aclose()
                 await down_fe.aclose()
+
+    async def test_sync_prompt_config_and_improve_prompt_id_variants(self) -> None:
+        live = get_settings()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = live.model_copy(
+                update={
+                    "DATA_DIR": tmp_path,
+                    "RESUMES_DIR": tmp_path / "resumes",
+                    "RESUMEMATCHER_PROMPT_ID": "nudge",
+                }
+            )
+
+            # 1) Already matches desired -> no PUT issued
+            calls_match: list[tuple[str, str]] = []
+
+            def match_handler(req: httpx.Request) -> httpx.Response:
+                calls_match.append((req.method, req.url.path))
+                if req.url.path == "/api/v1/config/prompts" and req.method == "GET":
+                    return httpx.Response(
+                        200,
+                        json={"default_prompt_id": "nudge", "prompt_options": []},
+                    )
+                raise AssertionError(f"Unexpected request: {req.method} {req.url.path}")
+
+            c_match = httpx.AsyncClient(
+                base_url="http://127.0.0.1:8000",
+                transport=httpx.MockTransport(match_handler),
+            )
+            b_match = ResumeMatcherBridge(cfg, http_client=c_match)
+            try:
+                await b_match._sync_prompt_config()
+            finally:
+                await b_match.aclose()
+                await c_match.aclose()
+            self.assertEqual(calls_match, [("GET", "/api/v1/config/prompts")])
+
+            # 2) Different backend value -> PUTs {"default_prompt_id": "nudge"}
+            put_bodies: list[dict[str, object]] = []
+
+            def diff_handler(req: httpx.Request) -> httpx.Response:
+                if req.url.path == "/api/v1/config/prompts" and req.method == "GET":
+                    return httpx.Response(
+                        200,
+                        json={"default_prompt_id": "heavy", "prompt_options": []},
+                    )
+                if req.url.path == "/api/v1/config/prompts" and req.method == "PUT":
+                    put_bodies.append(json.loads(req.content.decode("utf-8")))
+                    return httpx.Response(
+                        200,
+                        json={"default_prompt_id": "nudge", "prompt_options": []},
+                    )
+                raise AssertionError(f"Unexpected request: {req.method} {req.url.path}")
+
+            c_diff = httpx.AsyncClient(
+                base_url="http://127.0.0.1:8000",
+                transport=httpx.MockTransport(diff_handler),
+            )
+            b_diff = ResumeMatcherBridge(cfg, http_client=c_diff)
+            try:
+                await b_diff._sync_prompt_config()
+            finally:
+                await b_diff.aclose()
+                await c_diff.aclose()
+            self.assertEqual(put_bodies, [{"default_prompt_id": "nudge"}])
+
+            # 3) 404 or HTTPError on GET -> gracefully ignored
+            def err_handler(req: httpx.Request) -> httpx.Response:
+                raise httpx.ConnectError("connection refused", request=req)
+
+            c_404 = httpx.AsyncClient(
+                base_url="http://127.0.0.1:8000",
+                transport=httpx.MockTransport(lambda _: httpx.Response(404)),
+            )
+            c_err = httpx.AsyncClient(
+                base_url="http://127.0.0.1:8000",
+                transport=httpx.MockTransport(err_handler),
+            )
+            b_404 = ResumeMatcherBridge(cfg, http_client=c_404)
+            b_err = ResumeMatcherBridge(cfg, http_client=c_err)
+            try:
+                await b_404._sync_prompt_config()
+                await b_err._sync_prompt_config()
+            finally:
+                await b_404.aclose()
+                await b_err.aclose()
+                await c_404.aclose()
+                await c_err.aclose()
+
+            # 4) build_tailored_resume sends configured RESUMEMATCHER_PROMPT_ID in /resumes/improve
+            cfg_kw = cfg.model_copy(update={"RESUMEMATCHER_PROMPT_ID": "keywords"})
+            improve_payloads: list[dict[str, object]] = []
+
+            def improve_handler(req: httpx.Request) -> httpx.Response:
+                p = req.url.path
+                if p == "/api/v1/jobs/upload":
+                    return httpx.Response(200, json={"job_id": ["j9"]})
+                if p == "/api/v1/resumes/improve":
+                    improve_payloads.append(json.loads(req.content.decode("utf-8")))
+                    return httpx.Response(
+                        200,
+                        json={
+                            "request_id": "r1",
+                            "data": {
+                                "resume_id": "t9",
+                                "job_id": "j9",
+                                "resume_preview": {
+                                    "personalInfo": {"name": "Alex Dev", "title": "Backend Dev"},
+                                    "summary": "Backend engineer.",
+                                    "workExperience": [],
+                                    "education": [],
+                                    "additional": {"technicalSkills": ["Python"]},
+                                },
+                            },
+                        },
+                    )
+                if p == "/api/v1/resumes/t9/pdf":
+                    return httpx.Response(
+                        200,
+                        content=b"%PDF-1.4\n%mocked\n",
+                        headers={"content-type": "application/pdf"},
+                    )
+                if p in ("/api/v1/resumes", "/api/v1/jobs/j9", "/api/v1/resumes/t9/ats-score"):
+                    return httpx.Response(404, json={"detail": "Not mocked"})
+                raise AssertionError(f"Unexpected request: {req.method} {p}")
+
+            c_imp = httpx.AsyncClient(
+                base_url="http://127.0.0.1:8000",
+                transport=httpx.MockTransport(improve_handler),
+            )
+            b_imp = ResumeMatcherBridge(cfg_kw, http_client=c_imp)
+            try:
+                job = JobPosting(
+                    canonical_url="https://www.linkedin.com/jobs/view/800099",
+                    title="Backend Dev",
+                    raw_jd="Python backend role with FastAPI and PostgreSQL " * 4,
+                    status=JobStatus.TRIAGED_IN,
+                )
+                await b_imp.build_tailored_resume(job, master_resume_id="m9")
+            finally:
+                await b_imp.aclose()
+                await c_imp.aclose()
+            self.assertEqual(
+                improve_payloads,
+                [{"resume_id": "m9", "job_id": "j9", "prompt_id": "keywords"}],
+            )
+
+    async def test_ensure_proxy_running_and_startup_order_before_backend(self) -> None:
+        live = get_settings()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            script_file = tmp_path / "scripts" / "openrouter_nothink_proxy.py"
+            script_file.parent.mkdir(parents=True, exist_ok=True)
+            script_file.write_text("# dummy proxy\n", encoding="utf-8")
+
+            cfg = live.model_copy(
+                update={
+                    "DATA_DIR": tmp_path,
+                    "DB_PATH": tmp_path / "jobs.db",
+                    "RESUMES_DIR": tmp_path / "resumes",
+                    "OPENROUTER_PROXY_AUTOSTART": True,
+                    "OPENROUTER_PROXY_URL": "http://127.0.0.1:8787/api/v1",
+                    "OPENROUTER_PROXY_SCRIPT": script_file,
+                    "OPENROUTER_PROXY_REASONING_MODE": "enabled_false",
+                    "OPENROUTER_PROXY_STARTUP_TIMEOUT_SECONDS": 3.0,
+                }
+            )
+
+            # 1) Proxy já online -> não inicia novo processo.
+            ok_proxy = httpx.AsyncClient(
+                base_url="http://127.0.0.1:8787",
+                transport=httpx.MockTransport(
+                    lambda req: httpx.Response(200, json={"status": "ok"})
+                    if req.url.path == "/health"
+                    else httpx.Response(404)
+                ),
+            )
+            b_ok = ResumeMatcherBridge(cfg, proxy_http_client=ok_proxy)
+            try:
+                with patch("asyncio.create_subprocess_exec", new=AsyncMock()) as mock_exec:
+                    self.assertFalse(await b_ok.ensure_proxy_running())
+                    mock_exec.assert_not_called()
+            finally:
+                await b_ok.aclose()
+                await ok_proxy.aclose()
+
+            # 2) Proxy offline -> inicia processo, aguarda /health e retorna True.
+            health_calls = {"n": 0}
+
+            def boot_handler(req: httpx.Request) -> httpx.Response:
+                self.assertEqual(req.url.path, "/health")
+                health_calls["n"] += 1
+                if health_calls["n"] == 1:
+                    raise httpx.ConnectError("connection refused", request=req)
+                return httpx.Response(200, json={"status": "ok"})
+
+            boot_proxy = httpx.AsyncClient(
+                base_url="http://127.0.0.1:8787",
+                transport=httpx.MockTransport(boot_handler),
+            )
+            fake_proc = SimpleNamespace(pid=4242, returncode=None)
+            b_boot = ResumeMatcherBridge(cfg, proxy_http_client=boot_proxy)
+            try:
+                with patch(
+                    "asyncio.create_subprocess_exec",
+                    new=AsyncMock(return_value=fake_proc),
+                ) as mock_exec:
+                    spawned = await b_boot.ensure_proxy_running()
+                    self.assertTrue(spawned)
+                    mock_exec.assert_awaited_once()
+                    args = mock_exec.call_args.args
+                    self.assertEqual(
+                        args,
+                        (
+                            sys.executable,
+                            str(script_file),
+                            "--host",
+                            "127.0.0.1",
+                            "--port",
+                            "8787",
+                            "--reasoning-mode",
+                            "enabled_false",
+                        ),
+                    )
+            finally:
+                await b_boot.aclose()
+                await boot_proxy.aclose()
+
+            # 3) Script ausente quando proxy está offline -> ResumeMatcherError.
+            down_proxy = httpx.AsyncClient(
+                base_url="http://127.0.0.1:8787",
+                transport=httpx.MockTransport(
+                    lambda req: (_ for _ in ()).throw(httpx.ConnectError("down", request=req))
+                ),
+            )
+            cfg_missing = cfg.model_copy(update={"OPENROUTER_PROXY_SCRIPT": tmp_path / "missing.py"})
+            b_missing = ResumeMatcherBridge(cfg_missing, proxy_http_client=down_proxy)
+            try:
+                with self.assertRaises(ResumeMatcherError):
+                    await b_missing.ensure_proxy_running()
+            finally:
+                await b_missing.aclose()
+                await down_proxy.aclose()
+
+            # 4) Ordem garantida em run(): proxy inicia ANTES do backend do Resume-Matcher.
+            order: list[str] = []
+            with JobRepository(cfg.DB_PATH) as repo:
+                job = JobPosting(
+                    canonical_url="https://www.linkedin.com/jobs/view/800100",
+                    title="Backend Dev",
+                    raw_jd="Python backend role with FastAPI and PostgreSQL " * 4,
+                    status=JobStatus.TRIAGED_IN,
+                )
+                repo.insert_job(job)
+
+                b_order = ResumeMatcherBridge(cfg)
+                try:
+                    async def _mock_proxy() -> bool:
+                        order.append("proxy")
+                        return True
+
+                    async def _mock_backend() -> bool:
+                        order.append("backend")
+                        return True
+
+                    async def _mock_frontend() -> bool:
+                        order.append("frontend")
+                        return False
+
+                    async def _mock_llm() -> None:
+                        order.append("llm")
+
+                    async def _mock_master() -> str:
+                        order.append("master")
+                        return "m1"
+
+                    pdf_out = cfg.RESUMES_DIR / f"{job.id}.pdf"
+                    pdf_out.parent.mkdir(parents=True, exist_ok=True)
+                    pdf_out.write_bytes(b"%PDF-1.4\n%ok\n")
+
+                    with (
+                        patch.object(b_order, "ensure_proxy_running", side_effect=_mock_proxy),
+                        patch.object(b_order, "ensure_backend_running", side_effect=_mock_backend),
+                        patch.object(b_order, "ensure_frontend_running", side_effect=_mock_frontend),
+                        patch.object(b_order, "ensure_llm_configured", side_effect=_mock_llm),
+                        patch.object(b_order, "resolve_master_resume_id", side_effect=_mock_master),
+                        patch.object(
+                            b_order,
+                            "build_tailored_resume",
+                            new=AsyncMock(
+                                return_value=SimpleNamespace(
+                                    pdf_path=pdf_out,
+                                    ats_score=80.0,
+                                    ats_details={"overall_score": 80.0},
+                                    used_backend_pdf=True,
+                                    title="Backend Dev",
+                                    headline_applied="Backend Dev",
+                                )
+                            ),
+                        ),
+                    ):
+                        rep = await b_order.run(repo)
+
+                    self.assertTrue(rep.proxy_spawned)
+                    self.assertTrue(rep.backend_spawned)
+                    self.assertEqual(order[:4], ["proxy", "backend", "frontend", "llm"])
+                finally:
+                    await b_order.aclose()
 
 
 if __name__ == "__main__":

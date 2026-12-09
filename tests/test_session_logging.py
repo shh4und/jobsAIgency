@@ -6,6 +6,7 @@ import json
 import logging
 import tempfile
 import unittest
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -28,6 +29,7 @@ from src.config import (
 )
 from src.db import JobRepository
 from src.logging_utils import (
+    attach_session_file_handler,
     close_session_logging,
     configure_logging,
     get_active_session,
@@ -60,6 +62,7 @@ def _dummy_profile() -> CandidateProfile:
             phone="+5511999999999",
             city="São Paulo",
             state="SP",
+            zip_code="01310-100",
         ),
         links=ProfessionalLinks(github="https://github.com/test"),
         tech_stack=TechStack(
@@ -148,6 +151,167 @@ class TestSessionLoggingUtils(unittest.TestCase):
             self.assertEqual(events["evento debug detalhado"]["level"], "DEBUG")
             self.assertEqual(events["evento debug detalhado"]["input_tokens"], 42)
             self.assertEqual(events["evento debug detalhado"]["api_key"], "[redacted]")
+
+    def test_http_transport_noise_suppressed_below_warning_while_app_debug_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            logs_dir = Path(td) / "sessions"
+            ctx = start_session_logging(
+                "triage",
+                logs_dir,
+                stderr_level="INFO",
+                stderr_fmt="text",
+                file_level="DEBUG",
+            )
+            self.addCleanup(close_session_logging)
+
+            logging.getLogger("httpcore.connection").debug("connect_tcp.started host='openrouter.ai'")
+            logging.getLogger("httpcore.http11").debug("send_request_headers.started")
+            logging.getLogger("httpcore2.connection").debug("connect_tcp.started host='openrouter.ai'")
+            logging.getLogger("httpcore2.http11").debug("receive_response_headers.complete set-cookie=abc")
+            logging.getLogger("httpx").info("HTTP Request: POST https://example.com")
+            logging.getLogger("httpx2").info("HTTP Request: POST https://openrouter.ai")
+            logging.getLogger("openai._base_client").debug("Building HTTP request: method=POST")
+            logging.getLogger("cdp_use.client").debug("Sec-WebSocket-Key: xyz")
+            logging.getLogger("httpcore2.http11").warning("httpcore2 warning mantido")
+            logging.getLogger("httpx2").warning("httpx2 warning mantido")
+            logging.getLogger("openai._base_client").warning("openai warning mantido")
+            logging.getLogger("cdp_use.client").warning("cdp warning mantido")
+
+            logging.getLogger("src.llm.jev_client").debug("jev decision request")
+            logging.getLogger("src.triage.classifier").debug("triagem debug")
+            logging.getLogger("asyncio").debug("Using selector: EpollSelector")
+            logging.getLogger("job_agent.cli").info("sessão iniciada")
+
+            close_session_logging()
+
+            records = [
+                json.loads(line)
+                for line in ctx.jsonl_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            events = [(r["logger"], r["level"], r["event"]) for r in records]
+            self.assertNotIn(("httpcore.connection", "DEBUG", "connect_tcp.started host='openrouter.ai'"), events)
+            self.assertNotIn(("httpcore.http11", "DEBUG", "send_request_headers.started"), events)
+            self.assertNotIn(("httpcore2.connection", "DEBUG", "connect_tcp.started host='openrouter.ai'"), events)
+            self.assertNotIn(("httpcore2.http11", "DEBUG", "receive_response_headers.complete set-cookie=abc"), events)
+            self.assertNotIn(("httpx", "INFO", "HTTP Request: POST https://example.com"), events)
+            self.assertNotIn(("httpx2", "INFO", "HTTP Request: POST https://openrouter.ai"), events)
+            self.assertNotIn(("openai._base_client", "DEBUG", "Building HTTP request: method=POST"), events)
+            self.assertNotIn(("cdp_use.client", "DEBUG", "Sec-WebSocket-Key: xyz"), events)
+
+            self.assertIn(("httpcore2.http11", "WARNING", "httpcore2 warning mantido"), events)
+            self.assertIn(("httpx2", "WARNING", "httpx2 warning mantido"), events)
+            self.assertIn(("openai._base_client", "WARNING", "openai warning mantido"), events)
+            self.assertIn(("cdp_use.client", "WARNING", "cdp warning mantido"), events)
+            self.assertIn(("src.llm.jev_client", "DEBUG", "jev decision request"), events)
+            self.assertIn(("src.triage.classifier", "DEBUG", "triagem debug"), events)
+            self.assertIn(("asyncio", "DEBUG", "Using selector: EpollSelector"), events)
+            self.assertIn(("job_agent.cli", "INFO", "sessão iniciada"), events)
+
+    def test_browser_use_logs_not_duplicated_when_propagating_to_root(self) -> None:
+        bu_logger = logging.getLogger("browser_use")
+        orig_handlers = list(bu_logger.handlers)
+        orig_propagate = bu_logger.propagate
+        orig_level = bu_logger.level
+        self.addCleanup(
+            lambda: (
+                bu_logger.handlers.__setitem__(slice(None), orig_handlers),
+                setattr(bu_logger, "propagate", orig_propagate),
+                bu_logger.setLevel(orig_level),
+            )
+        )
+        bu_logger.handlers.clear()
+        bu_logger.propagate = True
+        bu_logger.setLevel(logging.NOTSET)
+
+        stderr_buf = StringIO()
+        with tempfile.TemporaryDirectory() as td, patch("sys.stderr", stderr_buf):
+            ctx = start_session_logging(
+                "apply",
+                Path(td) / "sessions",
+                stderr_level="INFO",
+                stderr_fmt="text",
+                file_level="DEBUG",
+            )
+            self.addCleanup(close_session_logging)
+
+            attach_session_file_handler("browser_use")
+            attach_session_file_handler("browser_use")
+
+            logging.getLogger("browser_use.telemetry.service").info("telemetry line")
+            logging.getLogger("browser_use.agent.service").info("Task: test")
+            logging.getLogger("browser_use.agent.loop").info("step 1: bu.click(528)")
+
+            close_session_logging()
+
+            records = [
+                json.loads(line)
+                for line in ctx.jsonl_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+
+        step_events = [r for r in records if r["logger"] == "browser_use.agent.loop"]
+        self.assertEqual(len(step_events), 1)
+        self.assertEqual(step_events[0]["event"], "step 1: bu.click(528)")
+        self.assertEqual(
+            sum(1 for r in records if r["logger"] == "browser_use.telemetry.service"),
+            1,
+        )
+        self.assertEqual(
+            sum(1 for r in records if r["logger"] == "browser_use.agent.service"),
+            1,
+        )
+        self.assertEqual(stderr_buf.getvalue().count("step 1: bu.click(528)"), 1)
+
+    def test_browser_use_logs_written_once_when_isolated_with_propagate_false(self) -> None:
+        bu_logger = logging.getLogger("browser_use")
+        orig_handlers = list(bu_logger.handlers)
+        orig_propagate = bu_logger.propagate
+        orig_level = bu_logger.level
+        self.addCleanup(
+            lambda: (
+                bu_logger.handlers.__setitem__(slice(None), orig_handlers),
+                setattr(bu_logger, "propagate", orig_propagate),
+                bu_logger.setLevel(orig_level),
+            )
+        )
+
+        bu_stderr_buf = StringIO()
+        bu_stream = logging.StreamHandler(bu_stderr_buf)
+        bu_logger.handlers[:] = [bu_stream]
+        bu_logger.propagate = False
+        bu_logger.setLevel(logging.INFO)
+
+        root_stderr_buf = StringIO()
+        with tempfile.TemporaryDirectory() as td, patch("sys.stderr", root_stderr_buf):
+            ctx = start_session_logging(
+                "apply",
+                Path(td) / "sessions",
+                stderr_level="INFO",
+                stderr_fmt="text",
+                file_level="DEBUG",
+            )
+            self.addCleanup(close_session_logging)
+
+            attach_session_file_handler("browser_use")
+            logging.getLogger("browser_use.agent.loop").info("step 1: isolated")
+
+            # Mesmo se propagate voltar para True depois, o filtro evita duplicação no JSONL.
+            bu_logger.propagate = True
+            logging.getLogger("browser_use.agent.loop").info("step 2: flipped propagate")
+
+            close_session_logging()
+
+            records = [
+                json.loads(line)
+                for line in ctx.jsonl_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+
+        loop_events = [r["event"] for r in records if r["logger"] == "browser_use.agent.loop"]
+        self.assertEqual(loop_events, ["step 1: isolated", "step 2: flipped propagate"])
+        self.assertEqual(bu_stderr_buf.getvalue().count("step 1: isolated"), 1)
+        self.assertEqual(root_stderr_buf.getvalue().count("step 1: isolated"), 0)
 
 
 class TestSessionLoggingCLIAndApplicator(unittest.IsolatedAsyncioTestCase):
