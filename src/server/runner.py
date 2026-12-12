@@ -1,0 +1,323 @@
+"""Executor assíncrono em background das etapas do pipeline com eventos ao vivo."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Callable
+
+from src.agent.applicator import apply_for_ready_jobs
+from src.config import JobStatus, Settings, get_settings
+from src.db import JobRepository
+from src.ingestion.gmail_client import ingest_job_alerts
+from src.logging_utils import close_session_logging, start_session_logging
+from src.resume.matcher_bridge import build_resumes_for_triaged_jobs
+from src.scraper.jd_extractor import fetch_pending_jds
+from src.server.events import EventHub, capture_logs_to_hub
+from src.triage.classifier import triage_fetched_jobs
+
+logger = logging.getLogger("job_agent.server.runner")
+
+VALID_STEPS = frozenset({"ingest", "fetch-jd", "triage", "build-cv", "pipeline", "apply"})
+
+
+class PipelineConflictError(RuntimeError):
+    """Levantada ao tentar iniciar uma etapa enquanto outra está em execução."""
+
+
+@dataclass
+class TaskRunState:
+    """Estado serializável de uma execução disparada via API."""
+
+    task_id: str
+    step: str
+    status: str = "running"  # running | completed | failed | cancelled
+    started_at: str = field(
+        default_factory=lambda: datetime.now(UTC).isoformat(timespec="milliseconds")
+    )
+    finished_at: str | None = None
+    session_id: str | None = None
+    params: dict[str, Any] = field(default_factory=dict)
+    report: dict[str, Any] | None = None
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+class PipelineRunner:
+    """Coordena execuções em background do pipeline e transmite progresso via :class:`EventHub`."""
+
+    def __init__(
+        self,
+        hub: EventHub,
+        *,
+        settings_provider: Callable[[], Settings] = get_settings,
+    ) -> None:
+        self._hub = hub
+        self._settings_provider = settings_provider
+        self._active_task: asyncio.Task[None] | None = None
+        self._active_state: TaskRunState | None = None
+        self._history: list[TaskRunState] = []
+        self._lock = asyncio.Lock()
+
+    @property
+    def is_running(self) -> bool:
+        return self._active_task is not None and not self._active_task.done()
+
+    def get_status(self) -> dict[str, Any]:
+        """Retorna estado da execução ativa e histórico recente."""
+        return {
+            "running": self.is_running,
+            "active": self._active_state.to_dict() if self._active_state else None,
+            "recent": [item.to_dict() for item in self._history[-10:]][::-1],
+        }
+
+    async def start_step(
+        self,
+        step: str,
+        params: dict[str, Any] | None = None,
+    ) -> TaskRunState:
+        """Inicia uma etapa em background se nenhuma outra estiver ativa."""
+        normalized = step.strip().lower()
+        if normalized not in VALID_STEPS:
+            valid = ", ".join(sorted(VALID_STEPS))
+            raise ValueError(f"Etapa inválida: {step!r}. Valores aceitos: {valid}")
+
+        clean_params = dict(params or {})
+        async with self._lock:
+            if self.is_running:
+                active_step = self._active_state.step if self._active_state else "desconhecida"
+                raise PipelineConflictError(
+                    f"Já existe uma execução ativa ({active_step}). Aguarde ou cancele antes."
+                )
+
+            state = TaskRunState(
+                task_id=uuid.uuid4().hex[:12],
+                step=normalized,
+                params=clean_params,
+            )
+            self._active_state = state
+            self._active_task = asyncio.create_task(
+                self._run_task(state),
+                name=f"job-agent-{normalized}-{state.task_id}",
+            )
+            return state
+
+    async def cancel(self) -> dict[str, Any]:
+        """Solicita cancelamento da tarefa ativa."""
+        async with self._lock:
+            if not self.is_running or self._active_task is None:
+                return {"cancelled": False, "reason": "Nenhuma execução ativa"}
+            self._active_task.cancel()
+            task = self._active_task
+
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
+        except (asyncio.CancelledError, TimeoutError):
+            pass
+        return {
+            "cancelled": True,
+            "active": self._active_state.to_dict() if self._active_state else None,
+        }
+
+    async def shutdown(self) -> None:
+        """Cancela eventual tarefa em curso durante o desligamento do servidor."""
+        if self.is_running and self._active_task is not None:
+            self._active_task.cancel()
+            try:
+                await self._active_task
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    async def _run_task(self, state: TaskRunState) -> None:
+        settings = self._settings_provider()
+        session_ctx = None
+        hitl_before: set[str] = set()
+
+        with JobRepository(settings.DB_PATH) as repo:
+            hitl_before = {j.id for j in repo.list_by_status(JobStatus.HITL_PENDING)}
+
+        if settings.SESSION_LOGS_ENABLED:
+            session_ctx = start_session_logging(
+                f"ui_{state.step}",
+                settings.SESSION_LOGS_DIR,
+                stderr_level="INFO",
+                file_level="DEBUG",
+            )
+            state.session_id = session_ctx.session_id
+
+        self._hub.publish("task_started", state.to_dict())
+
+        try:
+            with capture_logs_to_hub(self._hub, level=logging.INFO):
+                logger.info(
+                    "etapa iniciada pela interface",
+                    extra={"task_id": state.task_id, "step": state.step, "params": state.params},
+                )
+                report_dict = await self._execute_step(settings, state.step, state.params)
+                state.report = report_dict
+                state.status = "completed"
+                state.finished_at = datetime.now(UTC).isoformat(timespec="milliseconds")
+                logger.info(
+                    "etapa concluída pela interface",
+                    extra={"task_id": state.task_id, "step": state.step},
+                )
+        except asyncio.CancelledError:
+            state.status = "cancelled"
+            state.finished_at = datetime.now(UTC).isoformat(timespec="milliseconds")
+            state.error = "Execução cancelada pelo usuário."
+            self._hub.publish("task_cancelled", state.to_dict())
+            raise
+        except Exception as exc:
+            state.status = "failed"
+            state.finished_at = datetime.now(UTC).isoformat(timespec="milliseconds")
+            state.error = str(exc)
+            logger.exception("falha ao executar etapa", extra={"step": state.step})
+            self._hub.publish("task_failed", state.to_dict())
+        finally:
+            with JobRepository(settings.DB_PATH) as repo:
+                hitl_after = repo.list_by_status(JobStatus.HITL_PENDING)
+                new_hitl = [job for job in hitl_after if job.id not in hitl_before]
+                summary = repo.get_pipeline_summary()
+
+            for job in new_hitl:
+                self._hub.publish(
+                    "hitl_pending",
+                    {
+                        "job_id": job.id,
+                        "title": job.title,
+                        "company": job.company,
+                        "hitl_reason": job.hitl_reason,
+                        "hitl_url": job.hitl_url or job.canonical_url,
+                    },
+                )
+
+            if state.status == "completed":
+                self._hub.publish("task_finished", {**state.to_dict(), "summary": summary})
+            else:
+                self._hub.publish("db_updated", {"summary": summary})
+
+            self._history.append(state)
+            if len(self._history) > 30:
+                self._history = self._history[-30:]
+
+            if session_ctx is not None:
+                close_session_logging()
+
+    async def _execute_step(
+        self,
+        settings: Settings,
+        step: str,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        max_emails = _opt_positive_int(params.get("max_emails"))
+        max_jobs = _opt_positive_int(params.get("max_jobs"))
+        concurrency = _opt_positive_int(params.get("concurrency"))
+        mark_as_read = bool(params.get("mark_as_read", True))
+        headless = params.get("headless")
+        if headless is not None:
+            headless = bool(headless)
+
+        with JobRepository(settings.DB_PATH) as repo:
+            if step == "ingest":
+                rep = await ingest_job_alerts(
+                    settings=settings,
+                    repository=repo,
+                    max_emails=max_emails,
+                    mark_as_read=mark_as_read,
+                )
+                return rep.as_dict()
+            if step == "fetch-jd":
+                rep = await fetch_pending_jds(
+                    settings=settings,
+                    repository=repo,
+                    max_jobs=max_jobs,
+                    headless=headless,
+                )
+                return rep.as_dict()
+            if step == "triage":
+                rep = await triage_fetched_jobs(
+                    settings=settings,
+                    repository=repo,
+                    max_jobs=max_jobs,
+                    concurrency=concurrency,
+                )
+                return rep.as_dict()
+            if step == "build-cv":
+                rep = await build_resumes_for_triaged_jobs(
+                    settings=settings,
+                    repository=repo,
+                    max_jobs=max_jobs,
+                )
+                return rep.as_dict()
+            if step == "apply":
+                rep = await apply_for_ready_jobs(
+                    settings=settings,
+                    repository=repo,
+                    max_jobs=max_jobs,
+                    job_id=_opt_str(params.get("job_id")),
+                    dry_run=bool(params.get("dry_run", False)),
+                    auto_submit=bool(params.get("auto_submit", False)),
+                    interactive=False,
+                    retry_hitl=bool(params.get("retry_hitl", False)),
+                    retry_errors=bool(params.get("retry_errors", False)),
+                )
+                return rep.as_dict()
+
+            # pipeline: ingest -> fetch-jd -> triage -> build-cv
+            ingest_rep = await ingest_job_alerts(
+                settings=settings,
+                repository=repo,
+                max_emails=max_emails,
+                mark_as_read=mark_as_read,
+            )
+            fetch_rep = await fetch_pending_jds(
+                settings=settings,
+                repository=repo,
+                max_jobs=max_jobs,
+                headless=headless,
+            )
+            if fetch_rep.aborted_by_auth_block:
+                return {
+                    "aborted_by_auth_block": True,
+                    "auth_block_reason": fetch_rep.auth_block_reason,
+                    "ingest": ingest_rep.as_dict(),
+                    "fetch_jd": fetch_rep.as_dict(),
+                }
+            triage_rep = await triage_fetched_jobs(
+                settings=settings,
+                repository=repo,
+                max_jobs=max_jobs,
+                concurrency=concurrency,
+            )
+            cv_rep = await build_resumes_for_triaged_jobs(
+                settings=settings,
+                repository=repo,
+                max_jobs=max_jobs,
+            )
+            return {
+                "ingest": ingest_rep.as_dict(),
+                "fetch_jd": fetch_rep.as_dict(),
+                "triage": triage_rep.as_dict(),
+                "build_cv": cv_rep.as_dict(),
+            }
+
+
+def _opt_positive_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    parsed = int(value)
+    if parsed <= 0:
+        raise ValueError("Parâmetro numérico deve ser > 0")
+    return parsed
+
+
+def _opt_str(value: Any) -> str | None:
+    if value is None:
+        return None
+    cleaned = str(value).strip()
+    return cleaned or None
