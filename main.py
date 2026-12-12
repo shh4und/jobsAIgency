@@ -28,6 +28,7 @@ from src.logging_utils import (
     start_session_logging,
 )
 from src.mcp_server import run_mcp_stdio
+from src.server.app import run_server
 from src.resume.matcher_bridge import (
     ResumeBuildReport,
     ResumeMatcherError,
@@ -196,6 +197,23 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "mcp",
         help="Fase 3: Inicia o servidor MCP em transporte stdio",
+    )
+
+    serve_cmd = sub.add_parser(
+        "serve",
+        help="Inicia o servidor REST + WebSocket local para a interface desktop Tauri",
+    )
+    serve_cmd.add_argument(
+        "--host",
+        type=str,
+        default="127.0.0.1",
+        help="Endereço de escuta (padrão: 127.0.0.1)",
+    )
+    serve_cmd.add_argument(
+        "--port",
+        type=_positive_int,
+        default=8788,
+        help="Porta HTTP/WebSocket (padrão: 8788)",
     )
 
     status_cmd = sub.add_parser(
@@ -513,7 +531,7 @@ def main(argv: list[str] | None = None) -> int:
         if (
             settings.SESSION_LOGS_ENABLED
             and not getattr(args, "no_session_log", False)
-            and args.command not in {"mcp", "status"}
+            and args.command not in {"mcp", "status", "serve"}
         ):
             session_ctx = start_session_logging(
                 args.command,
@@ -551,6 +569,9 @@ def main(argv: list[str] | None = None) -> int:
                 exit_code = asyncio.run(_cmd_apply(settings, args))
             case "mcp":
                 run_mcp_stdio()
+                exit_code = EXIT_OK
+            case "serve":
+                run_server(host=args.host, port=args.port, log_level=args.log_level)
                 exit_code = EXIT_OK
             case "status":
                 exit_code = _cmd_status(settings, args)
