@@ -1,0 +1,357 @@
+import type {
+  AccountsStatus,
+  ApiErrorBody,
+  BrowserLaunchRequest,
+  BrowserLaunchResponse,
+  CandidateProfile,
+  EditableSettingsPatch,
+  HealthResponse,
+  JobDetail,
+  JobListQuery,
+  JobListResponse,
+  PipelineCancelResponse,
+  PipelineRunRequest,
+  PipelineStatusResponse,
+  PublicSettings,
+  ServicesHealth,
+  SessionDetailResponse,
+  SessionListResponse,
+  SummaryResponse,
+  TaskRunState,
+  UpdateJobStatusRequest,
+  UpdateJobStatusResponse,
+} from "./types";
+
+const RAW_BASE_URL =
+  (import.meta.env?.VITE_API_BASE_URL as string | undefined) ||
+  "http://127.0.0.1:8788";
+
+export const API_BASE_URL = RAW_BASE_URL.replace(/\/+$/, "");
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly details?: unknown;
+  readonly body?: ApiErrorBody;
+
+  constructor(message: string, status: number, body?: ApiErrorBody) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.details = body?.details;
+    this.body = body;
+  }
+}
+
+export interface RequestOptions {
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  body?: unknown;
+  signal?: AbortSignal;
+  headers?: Record<string, string>;
+  baseUrl?: string;
+}
+
+function buildUrl(
+  path: string,
+  query?: Record<string, string | number | boolean | null | undefined>,
+  baseUrl: string = API_BASE_URL,
+): string {
+  const normalizedBase = baseUrl.replace(/\/+$/, "");
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const url = new URL(`${normalizedBase}${normalizedPath}`);
+  if (query) {
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined && value !== null && value !== "") {
+        url.searchParams.set(key, String(value));
+      }
+    }
+  }
+  return url.toString();
+}
+
+async function parseErrorResponse(response: Response): Promise<ApiError> {
+  const fallback = `HTTP ${response.status} ${response.statusText}`.trim();
+  const contentType = response.headers.get("content-type") ?? "";
+  if (contentType.includes("application/json")) {
+    try {
+      const body = (await response.json()) as ApiErrorBody;
+      const message =
+        typeof body?.error === "string" && body.error.trim()
+          ? body.error
+          : fallback;
+      return new ApiError(message, response.status, body);
+    } catch {
+      return new ApiError(fallback, response.status);
+    }
+  }
+  try {
+    const text = (await response.text()).trim();
+    return new ApiError(text || fallback, response.status);
+  } catch {
+    return new ApiError(fallback, response.status);
+  }
+}
+
+export async function apiRequest<T>(
+  path: string,
+  options: RequestOptions = {},
+  query?: Record<string, string | number | boolean | null | undefined>,
+): Promise<T> {
+  const { method = "GET", body, signal, headers, baseUrl } = options;
+  const requestHeaders: Record<string, string> = {
+    Accept: "application/json",
+    ...headers,
+  };
+  let serializedBody: string | undefined;
+  if (body !== undefined) {
+    requestHeaders["Content-Type"] = "application/json";
+    serializedBody = JSON.stringify(body);
+  }
+
+  const response = await fetch(buildUrl(path, query, baseUrl), {
+    method,
+    headers: requestHeaders,
+    body: serializedBody,
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}
+
+// ---------------------------------------------------------------------------
+// Health & Summary
+// ---------------------------------------------------------------------------
+
+export function getHealth(signal?: AbortSignal): Promise<HealthResponse> {
+  return apiRequest<HealthResponse>("/api/health", { signal });
+}
+
+export function getSummary(signal?: AbortSignal): Promise<SummaryResponse> {
+  return apiRequest<SummaryResponse>("/api/summary", { signal });
+}
+
+// ---------------------------------------------------------------------------
+// Jobs
+// ---------------------------------------------------------------------------
+
+export function listJobs(
+  query: JobListQuery = {},
+  signal?: AbortSignal,
+): Promise<JobListResponse> {
+  return apiRequest<JobListResponse>(
+    "/api/jobs",
+    { signal },
+    {
+      status: query.status,
+      platform: query.platform,
+      q: query.q,
+      limit: query.limit,
+      offset: query.offset,
+    },
+  );
+}
+
+export function getJobDetail(
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<JobDetail> {
+  return apiRequest<JobDetail>(`/api/jobs/${encodeURIComponent(jobId)}`, {
+    signal,
+  });
+}
+
+export function updateJobStatus(
+  jobId: string,
+  payload: UpdateJobStatusRequest,
+  signal?: AbortSignal,
+): Promise<UpdateJobStatusResponse> {
+  return apiRequest<UpdateJobStatusResponse>(
+    `/api/jobs/${encodeURIComponent(jobId)}/status`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export function getJobPdfUrl(
+  jobId: string,
+  baseUrl: string = API_BASE_URL,
+): string {
+  return buildUrl(`/api/jobs/${encodeURIComponent(jobId)}/pdf`, undefined, baseUrl);
+}
+
+export async function fetchJobPdfBlob(
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const response = await fetch(getJobPdfUrl(jobId), {
+    method: "GET",
+    headers: { Accept: "application/pdf" },
+    signal,
+  });
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  return response.blob();
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline
+// ---------------------------------------------------------------------------
+
+export function getPipelineStatus(
+  signal?: AbortSignal,
+): Promise<PipelineStatusResponse> {
+  return apiRequest<PipelineStatusResponse>("/api/pipeline/status", { signal });
+}
+
+export function runPipelineStep(
+  request: PipelineRunRequest,
+  signal?: AbortSignal,
+): Promise<TaskRunState> {
+  return apiRequest<TaskRunState>("/api/pipeline/run", {
+    method: "POST",
+    body: request,
+    signal,
+  });
+}
+
+export function cancelPipeline(
+  signal?: AbortSignal,
+): Promise<PipelineCancelResponse> {
+  return apiRequest<PipelineCancelResponse>("/api/pipeline/cancel", {
+    method: "POST",
+    signal,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Sessions & Artifacts
+// ---------------------------------------------------------------------------
+
+export function listSessions(
+  limit?: number,
+  signal?: AbortSignal,
+): Promise<SessionListResponse> {
+  return apiRequest<SessionListResponse>("/api/sessions", { signal }, { limit });
+}
+
+export function getSessionDetail(
+  sessionId: string,
+  options: { limit?: number; offset?: number } = {},
+  signal?: AbortSignal,
+): Promise<SessionDetailResponse> {
+  return apiRequest<SessionDetailResponse>(
+    `/api/sessions/${encodeURIComponent(sessionId)}`,
+    { signal },
+    {
+      limit: options.limit,
+      offset: options.offset,
+    },
+  );
+}
+
+export function getSessionArtifact<T = unknown>(
+  sessionId: string,
+  artifactName: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  return apiRequest<T>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactName)}`,
+    { signal },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Config: Profile & Settings
+// ---------------------------------------------------------------------------
+
+export function getProfile(signal?: AbortSignal): Promise<CandidateProfile> {
+  return apiRequest<CandidateProfile>("/api/config/profile", { signal });
+}
+
+export function saveProfile(
+  profile: CandidateProfile,
+  signal?: AbortSignal,
+): Promise<CandidateProfile> {
+  return apiRequest<CandidateProfile>("/api/config/profile", {
+    method: "PUT",
+    body: profile,
+    signal,
+  });
+}
+
+export function getSettings(signal?: AbortSignal): Promise<PublicSettings> {
+  return apiRequest<PublicSettings>("/api/config/settings", { signal });
+}
+
+export function patchSettings(
+  patch: EditableSettingsPatch,
+  signal?: AbortSignal,
+): Promise<PublicSettings> {
+  return apiRequest<PublicSettings>("/api/config/settings", {
+    method: "PATCH",
+    body: patch,
+    signal,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Accounts, Services Health & Browser Launch
+// ---------------------------------------------------------------------------
+
+export function getAccountsStatus(
+  signal?: AbortSignal,
+): Promise<AccountsStatus> {
+  return apiRequest<AccountsStatus>("/api/accounts/status", { signal });
+}
+
+export function getServicesStatus(
+  signal?: AbortSignal,
+): Promise<ServicesHealth> {
+  return apiRequest<ServicesHealth>("/api/services/status", { signal });
+}
+
+export function launchBrowser(
+  request: BrowserLaunchRequest = {},
+  signal?: AbortSignal,
+): Promise<BrowserLaunchResponse> {
+  return apiRequest<BrowserLaunchResponse>("/api/browser/launch", {
+    method: "POST",
+    body: request,
+    signal,
+  });
+}
+
+export const api = {
+  baseUrl: API_BASE_URL,
+  getHealth,
+  getSummary,
+  listJobs,
+  getJobDetail,
+  updateJobStatus,
+  getJobPdfUrl,
+  fetchJobPdfBlob,
+  getPipelineStatus,
+  runPipelineStep,
+  cancelPipeline,
+  listSessions,
+  getSessionDetail,
+  getSessionArtifact,
+  getProfile,
+  saveProfile,
+  getSettings,
+  patchSettings,
+  getAccountsStatus,
+  getServicesStatus,
+  launchBrowser,
+} as const;

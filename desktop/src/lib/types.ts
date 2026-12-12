@@ -1,0 +1,546 @@
+/**
+ * Domain, REST API, WebSocket, and Tauri IPC types for job-agent desktop UI.
+ * Mirrors src/config.py, src/db.py, src/server/app.py, src/server/services.py,
+ * src/server/runner.py, and src/server/events.py.
+ */
+
+// ---------------------------------------------------------------------------
+// Core Enums & Constants
+// ---------------------------------------------------------------------------
+
+export const JOB_STATUSES = [
+  "NEW",
+  "EXPIRED",
+  "JD_FETCHED",
+  "TRIAGED_IN",
+  "TRIAGED_OUT",
+  "CV_READY",
+  "HITL_PENDING",
+  "APPLIED",
+  "ERROR",
+] as const;
+
+export type JobStatus = (typeof JOB_STATUSES)[number];
+
+export const SOURCE_PLATFORMS = [
+  "linkedin",
+  "glassdoor",
+  "indeed",
+  "gupy",
+  "nerdin",
+  "other",
+] as const;
+
+export type SourcePlatform = (typeof SOURCE_PLATFORMS)[number];
+
+export const PIPELINE_STEPS = [
+  "ingest",
+  "fetch-jd",
+  "triage",
+  "build-cv",
+  "pipeline",
+  "apply",
+] as const;
+
+export type PipelineStep = (typeof PIPELINE_STEPS)[number];
+
+export type TaskRunStatus = "running" | "completed" | "failed" | "cancelled";
+
+// ---------------------------------------------------------------------------
+// API Error Envelope
+// ---------------------------------------------------------------------------
+
+export interface ApiErrorBody {
+  error: string;
+  details?: unknown;
+}
+
+// ---------------------------------------------------------------------------
+// Health & Summary
+// ---------------------------------------------------------------------------
+
+export interface HealthResponse {
+  status: string;
+  service: string;
+}
+
+export interface PipelineSummary {
+  counts: Record<JobStatus, number>;
+  total_jobs: number;
+  applied_today: number;
+  avg_match_score: number | null;
+  avg_ats_score: number | null;
+  max_daily_applications?: number;
+}
+
+export interface SummaryResponse extends PipelineSummary {
+  max_daily_applications: number;
+}
+
+// ---------------------------------------------------------------------------
+// Jobs
+// ---------------------------------------------------------------------------
+
+export interface JobRecord {
+  id: string;
+  canonical_url: string;
+  source_platform: SourcePlatform;
+  title: string | null;
+  company: string | null;
+  status: JobStatus;
+  match_score: number | null;
+  ats_score: number | null;
+  ats_details: Record<string, unknown> | null;
+  missing_requirements: string[];
+  triage_reasoning: string | null;
+  pdf_path: string | null;
+  has_pdf: boolean;
+  hitl_reason: string | null;
+  hitl_url: string | null;
+  applied_at: string | null;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+  raw_jd_length: number;
+  raw_jd?: string | null;
+}
+
+export interface JobDetail extends JobRecord {
+  raw_jd: string | null;
+}
+
+export interface JobListQuery {
+  status?: JobStatus | "ALL";
+  platform?: SourcePlatform | "all";
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface JobListResponse {
+  items: JobRecord[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface UpdateJobStatusRequest {
+  status: JobStatus;
+  notes?: string;
+}
+
+export interface UpdateJobStatusResponse {
+  updated: boolean;
+  job: JobDetail | null;
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline Execution
+// ---------------------------------------------------------------------------
+
+export interface TaskRunState {
+  task_id: string;
+  step: PipelineStep | string;
+  status: TaskRunStatus;
+  started_at: string;
+  finished_at: string | null;
+  session_id: string | null;
+  params: Record<string, unknown>;
+  report: Record<string, unknown> | null;
+  error: string | null;
+}
+
+export interface PipelineStatusResponse {
+  running: boolean;
+  active: TaskRunState | null;
+  recent: TaskRunState[];
+}
+
+export interface PipelineRunParams {
+  max_emails?: number | null;
+  max_jobs?: number | null;
+  concurrency?: number | null;
+  mark_as_read?: boolean;
+  headless?: boolean | null;
+  job_id?: string | null;
+  dry_run?: boolean;
+  auto_submit?: boolean;
+  retry_hitl?: boolean;
+  retry_errors?: boolean;
+}
+
+export interface PipelineRunRequest extends PipelineRunParams {
+  step: PipelineStep;
+}
+
+export interface PipelineCancelResponse {
+  cancelled: boolean;
+  reason?: string;
+  active?: TaskRunState | null;
+}
+
+// ---------------------------------------------------------------------------
+// Sessions & Artifacts
+// ---------------------------------------------------------------------------
+
+export interface SessionSummary {
+  session_id: string;
+  has_jsonl: boolean;
+  line_count: number;
+  size_bytes: number;
+  artifacts_count: number;
+  modified_at: number;
+}
+
+export interface SessionListResponse {
+  items: SessionSummary[];
+}
+
+export interface SessionLogEntry {
+  ts?: string;
+  level?: string;
+  logger?: string;
+  message?: string;
+  event?: string;
+  raw?: unknown;
+  [key: string]: unknown;
+}
+
+export interface SessionDetailResponse {
+  session_id: string;
+  total_lines: number;
+  offset: number;
+  limit: number;
+  entries: SessionLogEntry[];
+  artifacts: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Candidate Profile (mirrors src/config.py CandidateProfile v2)
+// ---------------------------------------------------------------------------
+
+export type SkillLevel = "beginner" | "basic" | "intermediate" | "advanced" | "expert";
+export type SeniorityLevel =
+  | "intern"
+  | "junior"
+  | "mid"
+  | "senior"
+  | "staff"
+  | "principal"
+  | "lead";
+export type LanguageProficiency =
+  | "beginner"
+  | "basic"
+  | "intermediate"
+  | "advanced"
+  | "fluent"
+  | "native";
+export type SalaryPeriod = "monthly" | "yearly" | "hourly";
+export type ContractType = "CLT" | "PJ" | "contractor" | "internship" | "other";
+export type WorkModel = "remote" | "hybrid" | "onsite";
+export type UnknownAnswerPolicy = "leave_blank_and_flag_hitl" | "abort_application";
+
+export interface PersonalInfo {
+  full_name: string;
+  preferred_name?: string | null;
+  email: string;
+  phone: string;
+  date_of_birth?: string | null;
+  nationality?: string | null;
+  pronouns?: string | null;
+  city: string;
+  state: string;
+  country: string;
+  zip_code: string;
+}
+
+export interface ProfessionalLinks {
+  github?: string | null;
+  linkedin?: string | null;
+  portfolio?: string | null;
+  other: Record<string, string>;
+}
+
+export interface SkillItem {
+  name: string;
+  years_of_experience: number;
+  level: SkillLevel;
+  last_used_year?: number | null;
+  professional: boolean;
+}
+
+export interface TechStack {
+  primary_role: string;
+  seniority: SeniorityLevel;
+  total_years_of_experience: number;
+  skills: SkillItem[];
+  certifications: string[];
+}
+
+export interface ExperienceItem {
+  role: string;
+  company: string;
+  employment_type?: string | null;
+  location?: string | null;
+  start_date: string;
+  end_date?: string | null;
+  current: boolean;
+  highlights: string[];
+}
+
+export interface EducationItem {
+  institution: string;
+  degree: string;
+  field_of_study: string;
+  start_date: string;
+  end_date?: string | null;
+  status?: string | null;
+  focus_areas: string[];
+}
+
+export interface ProjectItem {
+  name: string;
+  role?: string | null;
+  url?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  current: boolean;
+  highlights: string[];
+}
+
+export interface LanguageSkill {
+  language: string;
+  proficiency: LanguageProficiency;
+}
+
+export interface SalaryExpectation {
+  currency: string;
+  period: SalaryPeriod;
+  contract_types: ContractType[];
+  minimum?: number | null;
+  target?: number | null;
+  negotiable: boolean;
+}
+
+export interface WorkAuthorization {
+  country: string;
+  authorized: boolean;
+  requires_sponsorship: boolean;
+}
+
+export interface LocationPreferences {
+  current_location: string;
+  work_models: WorkModel[];
+  willing_to_relocate: boolean;
+  relocation_targets: string[];
+  accepted_timezones: string[];
+  work_authorization: WorkAuthorization[];
+  notice_period_days?: number | null;
+  available_from?: string | null;
+}
+
+export interface StrictConstraints {
+  unknown_answer_policy: UnknownAnswerPolicy;
+  never_claim_skills: string[];
+  require_human_review_for: string[];
+  forbidden_actions: string[];
+  fixed_answers: Record<string, string>;
+  rules: string[];
+}
+
+export interface CandidateProfile {
+  schema_version: number;
+  target_seniority: string[];
+  personal: PersonalInfo;
+  links: ProfessionalLinks;
+  tech_stack: TechStack;
+  experience: ExperienceItem[];
+  education: EducationItem[];
+  projects: ProjectItem[];
+  languages: LanguageSkill[];
+  salary: SalaryExpectation;
+  location: LocationPreferences;
+  summary?: string | null;
+  strict_constraints: StrictConstraints;
+}
+
+// ---------------------------------------------------------------------------
+// Settings (.env)
+// ---------------------------------------------------------------------------
+
+export type JevTriageMode = "pre_filter" | "only";
+export type ResumeMatcherPromptId = "nudge" | "keywords" | "full" | "heavy";
+export type OpenRouterReasoningMode = "enabled_false" | "effort_none";
+
+export interface PublicSettings {
+  has_openrouter_key: boolean;
+  openrouter_api_key_masked: string;
+  OPENROUTER_BASE_URL: string;
+  TRIAGE_MODEL: string;
+  BROWSER_AGENT_MODEL: string;
+  BROWSER_AGENT_MODE: string;
+  TRIAGE_CONCURRENCY: number;
+  TRIAGE_MIN_SCORE: number;
+  TRIAGE_MAX_REQUIRED_YEARS: number;
+  MAX_DAILY_APPLICATIONS: number;
+  JEV_ENABLED: boolean;
+  JEV_MODEL: string;
+  JEV_TRIAGE_MODE: JevTriageMode;
+  JEV_PREFILTER_MIN_SCORE: number;
+  JEV_CONCURRENCY: number;
+  JEV_BROWSER_GUARD_ENABLED: boolean;
+  CHROMIUM_USER_DATA_DIR: string;
+  CHROMIUM_EXECUTABLE_PATH: string;
+  BROWSER_CDP_URL: string;
+  HEADLESS: boolean;
+  SCRAPER_MIN_DELAY_SECONDS: number;
+  SCRAPER_MAX_DELAY_SECONDS: number;
+  SCRAPER_NAV_TIMEOUT_MS: number;
+  RESUMEMATCHER_URL: string;
+  RESUMEMATCHER_FRONTEND_URL: string;
+  RESUMEMATCHER_PROMPT_ID: ResumeMatcherPromptId;
+  RESUMEMATCHER_AUTOSTART_FRONTEND: boolean;
+  OPENROUTER_PROXY_AUTOSTART: boolean;
+  OPENROUTER_PROXY_URL: string;
+  OPENROUTER_PROXY_REASONING_MODE: OpenRouterReasoningMode;
+  GMAIL_QUERY: string;
+  SESSION_LOGS_ENABLED: boolean;
+}
+
+export type EditableSettingsPatch = Partial<
+  Omit<PublicSettings, "has_openrouter_key" | "openrouter_api_key_masked"> & {
+    OPENROUTER_API_KEY: string | null;
+  }
+>;
+
+// ---------------------------------------------------------------------------
+// Accounts, Services Health & Browser Launch
+// ---------------------------------------------------------------------------
+
+export interface AccountsStatus {
+  openrouter: {
+    configured: boolean;
+    base_url: string;
+    triage_model: string;
+    browser_model: string;
+    jev_enabled: boolean;
+  };
+  gmail: {
+    credentials_present: boolean;
+    token_present: boolean;
+    credentials_path: string;
+    token_path: string;
+    query: string;
+  };
+  profile: {
+    exists: boolean;
+    valid: boolean;
+    error: string | null;
+    path: string;
+  };
+  browser: {
+    user_data_dir: string;
+    user_data_exists: boolean;
+    executable_path: string | null;
+    executable_exists: boolean;
+    cdp_url: string | null;
+    headless: boolean;
+  };
+}
+
+export interface ServiceProbe {
+  url: string;
+  healthy: boolean;
+  status_code?: number;
+  error?: string;
+}
+
+export interface ServicesHealth {
+  openrouter_proxy: ServiceProbe;
+  resumematcher_backend: ServiceProbe;
+  resumematcher_frontend: ServiceProbe;
+}
+
+export interface BrowserLaunchRequest {
+  url?: string;
+  width?: number | null;
+  height?: number | null;
+  x?: number | null;
+  y?: number | null;
+  cdp_port?: number | null;
+}
+
+export interface BrowserLaunchResponse {
+  launched: boolean;
+  pid: number;
+  url: string;
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket Events (/ws/events)
+// ---------------------------------------------------------------------------
+
+export interface LogEventPayload {
+  ts: string;
+  level: string;
+  logger: string;
+  message: string;
+  extras: Record<string, unknown>;
+  exc_info?: string;
+}
+
+export interface HitlPendingPayload {
+  job_id: string;
+  title: string | null;
+  company: string | null;
+  hitl_reason: string | null;
+  hitl_url: string;
+}
+
+export interface DbUpdatedPayload {
+  job_id?: string;
+  status?: JobStatus | string;
+  summary: PipelineSummary;
+}
+
+export interface TaskFinishedPayload extends TaskRunState {
+  summary: PipelineSummary;
+}
+
+export type ServerEvent =
+  | { type: "log"; ts: string; payload: LogEventPayload }
+  | { type: "task_started"; ts: string; payload: TaskRunState }
+  | { type: "task_finished"; ts: string; payload: TaskFinishedPayload }
+  | { type: "task_failed"; ts: string; payload: TaskRunState }
+  | { type: "task_cancelled"; ts: string; payload: TaskRunState }
+  | { type: "hitl_pending"; ts: string; payload: HitlPendingPayload }
+  | { type: "db_updated"; ts: string; payload: DbUpdatedPayload };
+
+export interface HelloPayload {
+  summary: PipelineSummary;
+  pipeline: PipelineStatusResponse;
+  recent_events: ServerEvent[];
+}
+
+export type WsIncomingMessage =
+  | { type: "hello"; payload: HelloPayload }
+  | { type: "pong" }
+  | ServerEvent;
+
+// ---------------------------------------------------------------------------
+// Tauri IPC Models
+// ---------------------------------------------------------------------------
+
+export interface WindowBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface BackendSidecarStatus {
+  running: boolean;
+  managed: boolean;
+  url: string;
+  pid: number | null;
+}
