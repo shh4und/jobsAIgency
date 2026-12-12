@@ -1,0 +1,576 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  AccountsStatus,
+  CandidateProfile,
+  JobDetail,
+  JobRecord,
+  PipelineStatusResponse,
+  PublicSettings,
+  ServicesHealth,
+  SessionDetailResponse,
+  SessionSummary,
+  SummaryResponse,
+  WsIncomingMessage,
+} from "../lib/types";
+import type { WsConnectionState } from "../lib/ws";
+
+const mockSummary: SummaryResponse = {
+  counts: {
+    NEW: 4,
+    EXPIRED: 1,
+    JD_FETCHED: 3,
+    TRIAGED_IN: 2,
+    TRIAGED_OUT: 5,
+    CV_READY: 2,
+    HITL_PENDING: 1,
+    APPLIED: 6,
+    ERROR: 0,
+  },
+  total_jobs: 24,
+  applied_today: 3,
+  avg_match_score: 84.5,
+  avg_ats_score: 91.2,
+  max_daily_applications: 10,
+};
+
+const mockPipeline: PipelineStatusResponse = {
+  running: false,
+  active: null,
+  recent: [
+    {
+      task_id: "task-1",
+      step: "triage",
+      status: "completed",
+      started_at: "2026-12-12T01:00:00Z",
+      finished_at: "2026-12-12T01:02:00Z",
+      session_id: "sess-20261212-010000",
+      params: { max_jobs: 10 },
+      report: { triaged_in: 2, triaged_out: 1 },
+      error: null,
+    },
+  ],
+};
+
+const mockHitlJob: JobRecord = {
+  id: "job-hitl-1",
+  canonical_url: "https://www.linkedin.com/jobs/view/123456/",
+  source_platform: "linkedin",
+  title: "Senior Python Engineer",
+  company: "Acme Corp",
+  status: "HITL_PENDING",
+  match_score: 88,
+  ats_score: 92,
+  ats_details: { keyword_match: 95 },
+  missing_requirements: ["Kubernetes"],
+  triage_reasoning: "Strong Python & FastAPI match.",
+  pdf_path: "data/cvs/curriculo_job-hitl-1.pdf",
+  has_pdf: true,
+  hitl_reason: "Pergunta aberta sobre pretensão salarial.",
+  hitl_url: "https://www.linkedin.com/jobs/view/123456/",
+  applied_at: null,
+  last_error: null,
+  created_at: "2026-12-12T00:10:00Z",
+  updated_at: "2026-12-12T00:30:00Z",
+  raw_jd_length: 120,
+};
+
+const mockHitlJobDetail: JobDetail = {
+  ...mockHitlJob,
+  raw_jd: "We are looking for a Senior Python Engineer experienced with FastAPI and PostgreSQL.",
+};
+
+const mockSessionSummary: SessionSummary = {
+  session_id: "sess-20261212-010000",
+  has_jsonl: true,
+  line_count: 2,
+  size_bytes: 2048,
+  artifacts_count: 1,
+  modified_at: 1765501200,
+};
+
+const mockSessionDetail: SessionDetailResponse = {
+  session_id: "sess-20261212-010000",
+  total_lines: 2,
+  offset: 0,
+  limit: 200,
+  entries: [
+    {
+      ts: "2026-12-12T01:00:01Z",
+      level: "INFO",
+      logger: "triage",
+      message: "Triagem iniciada com 2 vagas",
+    },
+    {
+      ts: "2026-12-12T01:00:05Z",
+      level: "WARNING",
+      logger: "browser",
+      message: "CAPTCHA detectado na página",
+    },
+  ],
+  artifacts: ["step_01_form.json"],
+};
+
+const mockAccountsStatus: AccountsStatus = {
+  openrouter: {
+    configured: true,
+    base_url: "https://openrouter.ai/api/v1",
+    triage_model: "deepseek/deepseek-chat",
+    browser_model: "openai/gpt-4o-mini",
+    jev_enabled: true,
+  },
+  gmail: {
+    credentials_present: true,
+    token_present: true,
+    credentials_path: "credentials.json",
+    token_path: "token.json",
+    query: "is:unread job",
+  },
+  profile: {
+    exists: true,
+    valid: true,
+    error: null,
+    path: "data/perfil.json",
+  },
+  browser: {
+    user_data_dir: "data/chromium-profile",
+    user_data_exists: true,
+    executable_path: "/usr/bin/chromium",
+    executable_exists: true,
+    cdp_url: null,
+    headless: false,
+  },
+};
+
+const mockServicesHealth: ServicesHealth = {
+  openrouter_proxy: {
+    url: "http://127.0.0.1:8787/health",
+    healthy: true,
+    status_code: 200,
+  },
+  resumematcher_backend: {
+    url: "http://127.0.0.1:8000/api/v1/health",
+    healthy: false,
+    error: "Connection refused",
+  },
+  resumematcher_frontend: {
+    url: "http://127.0.0.1:3000",
+    healthy: false,
+    error: "Connection refused",
+  },
+};
+
+const mockPublicSettings: PublicSettings = {
+  has_openrouter_key: true,
+  openrouter_api_key_masked: "sk-or-***9999",
+  OPENROUTER_BASE_URL: "https://openrouter.ai/api/v1",
+  TRIAGE_MODEL: "deepseek/deepseek-chat",
+  BROWSER_AGENT_MODEL: "openai/gpt-4o-mini",
+  BROWSER_AGENT_MODE: "browser_use",
+  TRIAGE_CONCURRENCY: 4,
+  TRIAGE_MIN_SCORE: 70,
+  TRIAGE_MAX_REQUIRED_YEARS: 5,
+  MAX_DAILY_APPLICATIONS: 10,
+  JEV_ENABLED: true,
+  JEV_MODEL: "google/gemini-2.5-flash",
+  JEV_TRIAGE_MODE: "pre_filter",
+  JEV_PREFILTER_MIN_SCORE: 60,
+  JEV_CONCURRENCY: 3,
+  JEV_BROWSER_GUARD_ENABLED: true,
+  CHROMIUM_USER_DATA_DIR: "data/chromium-profile",
+  CHROMIUM_EXECUTABLE_PATH: "/usr/bin/chromium",
+  BROWSER_CDP_URL: "",
+  HEADLESS: false,
+  SCRAPER_MIN_DELAY_SECONDS: 2,
+  SCRAPER_MAX_DELAY_SECONDS: 5,
+  SCRAPER_NAV_TIMEOUT_MS: 30000,
+  RESUMEMATCHER_URL: "http://127.0.0.1:8000",
+  RESUMEMATCHER_FRONTEND_URL: "http://127.0.0.1:3000",
+  RESUMEMATCHER_PROMPT_ID: "full",
+  RESUMEMATCHER_AUTOSTART_FRONTEND: false,
+  OPENROUTER_PROXY_AUTOSTART: true,
+  OPENROUTER_PROXY_URL: "http://127.0.0.1:8787",
+  OPENROUTER_PROXY_REASONING_MODE: "enabled_false",
+  GMAIL_QUERY: "is:unread job",
+  SESSION_LOGS_ENABLED: true,
+};
+
+const mockProfile: CandidateProfile = {
+  schema_version: 2,
+  target_seniority: ["Senior", "Mid-Level"],
+  personal: {
+    full_name: "Ana Silva",
+    preferred_name: "Ana",
+    email: "ana@example.com",
+    phone: "+5511999999999",
+    date_of_birth: null,
+    nationality: "Brasileira",
+    pronouns: null,
+    city: "São Paulo",
+    state: "SP",
+    country: "Brasil",
+    zip_code: "01000-000",
+  },
+  links: {
+    github: "https://github.com/anasilva",
+    linkedin: "https://linkedin.com/in/anasilva",
+    portfolio: null,
+    other: {},
+  },
+  tech_stack: {
+    primary_role: "Backend Engineer",
+    seniority: "senior",
+    total_years_of_experience: 6,
+    skills: [
+      {
+        name: "Python",
+        years_of_experience: 6,
+        level: "expert",
+        last_used_year: 2026,
+        professional: true,
+      },
+    ],
+    certifications: [],
+  },
+  experience: [],
+  education: [],
+  projects: [],
+  languages: [{ language: "Português", proficiency: "native" }],
+  salary: {
+    currency: "BRL",
+    period: "monthly",
+    contract_types: ["CLT"],
+    minimum: 12000,
+    target: 15000,
+    negotiable: true,
+  },
+  location: {
+    current_location: "São Paulo, SP",
+    work_models: ["remote"],
+    willing_to_relocate: false,
+    relocation_targets: [],
+    accepted_timezones: ["America/Sao_Paulo"],
+    work_authorization: [
+      { country: "Brasil", authorized: true, requires_sponsorship: false },
+    ],
+    notice_period_days: 30,
+    available_from: null,
+  },
+  summary: "Backend Python engineer.",
+  strict_constraints: {
+    unknown_answer_policy: "leave_blank_and_flag_hitl",
+    never_claim_skills: ["COBOL"],
+    require_human_review_for: ["salary"],
+    forbidden_actions: [],
+    fixed_answers: {},
+    rules: [],
+  },
+};
+
+const apiMock = vi.hoisted(() => ({
+  baseUrl: "http://127.0.0.1:8788",
+  getHealth: vi.fn(),
+  getSummary: vi.fn(),
+  listJobs: vi.fn(),
+  getJobDetail: vi.fn(),
+  updateJobStatus: vi.fn(),
+  getJobPdfUrl: vi.fn(
+    (jobId: string) =>
+      `http://127.0.0.1:8788/api/jobs/${encodeURIComponent(jobId)}/pdf`,
+  ),
+  fetchJobPdfBlob: vi.fn(),
+  getPipelineStatus: vi.fn(),
+  runPipelineStep: vi.fn(),
+  cancelPipeline: vi.fn(),
+  listSessions: vi.fn(),
+  getSessionDetail: vi.fn(),
+  getSessionArtifact: vi.fn(),
+  getProfile: vi.fn(),
+  saveProfile: vi.fn(),
+  getSettings: vi.fn(),
+  patchSettings: vi.fn(),
+  getAccountsStatus: vi.fn(),
+  getServicesStatus: vi.fn(),
+  launchBrowser: vi.fn(),
+}));
+
+const wsControl = vi.hoisted(() => {
+  const messageListeners = new Set<(msg: WsIncomingMessage) => void>();
+  const stateListeners = new Set<(state: WsConnectionState) => void>();
+  return {
+    messageListeners,
+    stateListeners,
+    emitMessage(msg: WsIncomingMessage) {
+      for (const fn of messageListeners) fn(msg);
+    },
+    emitState(state: WsConnectionState) {
+      for (const fn of stateListeners) fn(state);
+    },
+    reset() {
+      messageListeners.clear();
+      stateListeners.clear();
+    },
+  };
+});
+
+vi.mock("../lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/api")>();
+  return {
+    ...actual,
+    api: apiMock,
+    getJobPdfUrl: apiMock.getJobPdfUrl,
+  };
+});
+
+vi.mock("../lib/ws", () => ({
+  WS_EVENTS_URL: "ws://127.0.0.1:8788/ws/events",
+  createEventStream: () => ({
+    getState: () => "connected" as WsConnectionState,
+    connect: vi.fn(() => {
+      wsControl.emitState("connected");
+    }),
+    disconnect: vi.fn(() => {
+      wsControl.emitState("disconnected");
+    }),
+    sendPing: vi.fn(() => true),
+    onMessage: (listener: (msg: WsIncomingMessage) => void) => {
+      wsControl.messageListeners.add(listener);
+      return () => wsControl.messageListeners.delete(listener);
+    },
+    onEvent: vi.fn(() => () => {}),
+    onStateChange: (listener: (state: WsConnectionState) => void) => {
+      wsControl.stateListeners.add(listener);
+      return () => wsControl.stateListeners.delete(listener);
+    },
+  }),
+}));
+
+vi.mock("../lib/tauri", () => ({
+  isTauri: () => false,
+  positionWindowLeftHalf: vi.fn(async () => null),
+  getRightHalfBounds: vi.fn(async () => null),
+  getBackendStatus: vi.fn(async () => null),
+  restartBackend: vi.fn(async () => undefined),
+  notifyDesktop: vi.fn(async () => undefined),
+  openExternalUrl: vi.fn(async () => undefined),
+}));
+
+import App from "../App";
+import { DashboardPage } from "../pages/DashboardPage";
+import { HitlReviewPage } from "../pages/HitlReviewPage";
+import { SessionsPage } from "../pages/SessionsPage";
+import { SettingsPage } from "../pages/SettingsPage";
+
+describe("Desktop UI rendering smoke tests", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    wsControl.reset();
+
+    apiMock.getSummary.mockResolvedValue(mockSummary);
+    apiMock.getPipelineStatus.mockResolvedValue(mockPipeline);
+    apiMock.listJobs.mockResolvedValue({
+      items: [mockHitlJob],
+      total: 1,
+      limit: 100,
+      offset: 0,
+    });
+    apiMock.getJobDetail.mockResolvedValue(mockHitlJobDetail);
+    apiMock.updateJobStatus.mockResolvedValue({
+      updated: true,
+      job: { ...mockHitlJobDetail, status: "APPLIED" },
+    });
+    apiMock.runPipelineStep.mockResolvedValue({
+      task_id: "task-2",
+      step: "pipeline",
+      status: "running",
+      started_at: "2026-12-12T02:00:00Z",
+      finished_at: null,
+      session_id: "sess-20261212-020000",
+      params: {},
+      report: null,
+      error: null,
+    });
+    apiMock.cancelPipeline.mockResolvedValue({ cancelled: true });
+    apiMock.listSessions.mockResolvedValue({ items: [mockSessionSummary] });
+    apiMock.getSessionDetail.mockResolvedValue(mockSessionDetail);
+    apiMock.getSessionArtifact.mockResolvedValue({
+      url: "https://example.com/form",
+      fields: 4,
+    });
+    apiMock.getAccountsStatus.mockResolvedValue(mockAccountsStatus);
+    apiMock.getServicesStatus.mockResolvedValue(mockServicesHealth);
+    apiMock.getSettings.mockResolvedValue(mockPublicSettings);
+    apiMock.patchSettings.mockResolvedValue({
+      ...mockPublicSettings,
+      TRIAGE_MIN_SCORE: 75,
+    });
+    apiMock.getProfile.mockResolvedValue(mockProfile);
+    apiMock.saveProfile.mockResolvedValue(mockProfile);
+    apiMock.launchBrowser.mockResolvedValue({
+      launched: true,
+      pid: 4242,
+      url: "https://www.linkedin.com/jobs/",
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders DashboardPage KPIs, funnel, and triggers pipeline step", async () => {
+    const onRunStep = vi.fn(async () => undefined);
+    const onNavigateToJobs = vi.fn();
+    const onNavigateToHitl = vi.fn();
+
+    render(
+      <DashboardPage
+        summary={mockSummary}
+        pipeline={mockPipeline}
+        loading={false}
+        onNavigateToJobs={onNavigateToJobs}
+        onNavigateToHitl={onNavigateToHitl}
+        onNavigateToSession={vi.fn()}
+        onRunStep={onRunStep}
+        onCancelPipeline={vi.fn(async () => undefined)}
+        onRefresh={vi.fn(async () => undefined)}
+      />,
+    );
+
+    expect(screen.getByText("Total de Vagas")).toBeTruthy();
+    expect(screen.getByText("24")).toBeTruthy();
+    expect(screen.getByText("84.5")).toBeTruthy();
+    expect(screen.getByText("91.2")).toBeTruthy();
+    expect(screen.getByText("Funil do Pipeline")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("Pendentes HITL"));
+    expect(onNavigateToHitl).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByText("Pipeline Completo"));
+    await waitFor(() => {
+      expect(onRunStep).toHaveBeenCalledWith(
+        expect.objectContaining({ step: "pipeline" }),
+      );
+    });
+  });
+
+  it("renders HitlReviewPage queue, JD/triage panel, PDF iframe, and status actions", async () => {
+    const onSummaryChanged = vi.fn();
+    const onRunApplyRetryHitl = vi.fn(async () => undefined);
+
+    render(
+      <HitlReviewPage
+        refreshSignal={0}
+        pipelineRunning={false}
+        onLaunchBrowser={vi.fn(async () => undefined)}
+        onRunApplyRetryHitl={onRunApplyRetryHitl}
+        onSummaryChanged={onSummaryChanged}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Strong Python & FastAPI match.")).toBeTruthy();
+    });
+
+    expect(
+      screen.getAllByText(/Pergunta aberta sobre pretensão salarial/i).length,
+    ).toBeGreaterThan(0);
+    expect(screen.getByText("Kubernetes")).toBeTruthy();
+
+    const iframe = screen.getByTitle(
+      "Currículo PDF - Senior Python Engineer",
+    ) as HTMLIFrameElement;
+    expect(iframe.src).toBe(
+      "http://127.0.0.1:8788/api/jobs/job-hitl-1/pdf",
+    );
+
+    fireEvent.click(screen.getByText("Marcar APPLIED"));
+    await waitFor(() => {
+      expect(apiMock.updateJobStatus).toHaveBeenCalledWith("job-hitl-1", {
+        status: "APPLIED",
+        notes: undefined,
+      });
+      expect(onSummaryChanged).toHaveBeenCalled();
+    });
+
+    fireEvent.click(screen.getByText("Reenviar (Apply --retry-hitl)"));
+    await waitFor(() => {
+      expect(onRunApplyRetryHitl).toHaveBeenCalledWith("job-hitl-1");
+    });
+  });
+
+  it("renders SessionsPage logs and artifacts viewer", async () => {
+    render(<SessionsPage activeSessionId="sess-20261212-010000" />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Triagem iniciada com 2 vagas")).toBeTruthy();
+    });
+
+    expect(screen.getByText("CAPTCHA detectado na página")).toBeTruthy();
+
+    // Switch to Artifacts tab
+    fireEvent.click(screen.getByText("Artefatos"));
+    await waitFor(() => {
+      expect(apiMock.getSessionArtifact).toHaveBeenCalledWith(
+        "sess-20261212-010000",
+        "step_01_form.json",
+        expect.any(AbortSignal),
+      );
+      expect(screen.getByText(/"fields": 4/)).toBeTruthy();
+    });
+  });
+
+  it("renders SettingsPage tabs (Contas & Serviços, .env, Perfil)", async () => {
+    render(<SettingsPage onLaunchBrowser={vi.fn(async () => undefined)} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("OpenRouter & Modelos")).toBeTruthy();
+      expect(screen.getByText("http://127.0.0.1:8787/health")).toBeTruthy();
+    });
+
+    // Switch to .env settings tab
+    fireEvent.click(screen.getByText("Configurações (.env)"));
+    await waitFor(() => {
+      expect(screen.getByDisplayValue("deepseek/deepseek-chat")).toBeTruthy();
+    });
+
+    // Switch to Profile tab
+    fireEvent.click(screen.getByText("Perfil (perfil.json)"));
+    await waitFor(() => {
+      expect(screen.getByDisplayValue("Ana Silva")).toBeTruthy();
+    });
+  });
+
+  it("renders App shell, handles WS hitl_pending toast, and navigates views", async () => {
+    render(<App />);
+
+    await waitFor(() => {
+      expect(apiMock.getSummary).toHaveBeenCalled();
+      expect(screen.getByText("Funil do Pipeline")).toBeTruthy();
+    });
+
+    act(() => {
+      wsControl.emitMessage({
+        type: "hitl_pending",
+        ts: "2026-12-12T02:30:00Z",
+        payload: {
+          job_id: "job-hitl-1",
+          title: "Senior Python Engineer",
+          company: "Acme Corp",
+          hitl_reason: "Confirmar candidatura",
+          hitl_url: "https://example.com/job-1",
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Revisão HITL: Senior Python Engineer/)).toBeTruthy();
+    });
+
+    // Navigate to Settings via Sidebar
+    fireEvent.click(screen.getByText("Configurações"));
+    await waitFor(() => {
+      expect(apiMock.getAccountsStatus).toHaveBeenCalled();
+      expect(screen.getByText("OpenRouter & Modelos")).toBeTruthy();
+    });
+  });
+});
