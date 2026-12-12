@@ -760,15 +760,27 @@ def _wrap_browser_pt_br_locale(browser: Browser) -> Browser:
 
 
 def _create_chromium_browser(settings: Settings) -> Browser:
-    """Instancia ``browser_use.Browser`` para Chromium nativo persistente em ``pt-BR``.
+    """Instancia ``browser_use.Browser`` para Chromium nativo persistente ou CDP externo.
 
     Nota: no ``browser-use`` 1.x, ``BrowserProfile``, ``args``, ``env``, ``locale`` e
     ``ignore_default_args`` foram removidos de ``Browser(...)``; o modo
     ``'chromium'`` já inicia o binário nativamente via CDP sem ``--enable-automation``,
     e o locale ``pt-BR`` (``pt-BR,pt;q=0.9``) é aplicado em ``start()`` via
     ``Default/Preferences``, ``LANGUAGE=pt_BR:pt`` e CDP ``Emulation.*``.
+    Quando ``BROWSER_CDP_URL`` está definido, conecta ao navegador já em execução
+    (ex.: Electron com ``--remote-debugging-port``).
     """
     from browser_use import Browser
+
+    if settings.BROWSER_CDP_URL:
+        logger.info(
+            "conectando browser-use via CDP externo",
+            extra={"cdp_url": settings.BROWSER_CDP_URL},
+        )
+        return Browser(
+            cdp_url=settings.BROWSER_CDP_URL,
+            keep_alive=True,
+        )
 
     exec_path = settings.CHROMIUM_EXECUTABLE_PATH
     executable = str(exec_path) if exec_path and exec_path.exists() else None

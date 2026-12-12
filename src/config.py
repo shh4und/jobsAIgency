@@ -90,6 +90,7 @@ class Settings(BaseSettings):
     # HEADLESS=False por padrão pois o Cloudflare bloqueia fingerprints headless no Glassdoor.
     CHROMIUM_USER_DATA_DIR: Path
     CHROMIUM_EXECUTABLE_PATH: Path | None = None
+    BROWSER_CDP_URL: str | None = None
     HEADLESS: bool = False
     SCRAPER_MIN_DELAY_SECONDS: float = Field(default=3.0, ge=0.0, le=60.0)
     SCRAPER_MAX_DELAY_SECONDS: float = Field(default=8.0, ge=0.0, le=120.0)

@@ -669,33 +669,58 @@ class JDExtractor:
             },
         )
 
+        cdp_url = self._settings.BROWSER_CDP_URL
         async with async_playwright() as pw:
-            try:
-                context = await pw.chromium.launch_persistent_context(
-                    user_data_dir=str(self._settings.CHROMIUM_USER_DATA_DIR),
-                    executable_path=executable,
-                    headless=use_headless,
-                    viewport={"width": 1366, "height": 900},
-                    locale="pt-BR",
-                    timezone_id="America/Sao_Paulo",
-                    ignore_default_args=["--enable-automation"],
-                    args=["--disable-blink-features=AutomationControlled"],
+            if cdp_url:
+                logger.info(
+                    "conectando extração de JDs via CDP externo",
+                    extra={"pending": len(pending), "cdp_url": cdp_url},
                 )
-            except PlaywrightError as exc:
-                logger.critical(
-                    "falha ao abrir perfil persistente do Chromium "
-                    "(verifique se outra janela já usa CHROMIUM_USER_DATA_DIR)",
-                    extra={
-                        "user_data_dir": str(self._settings.CHROMIUM_USER_DATA_DIR),
-                        "error": str(exc),
-                    },
+                browser = await pw.chromium.connect_over_cdp(cdp_url)
+                context = (
+                    browser.contexts[0]
+                    if browser.contexts
+                    else await browser.new_context(
+                        viewport={"width": 1366, "height": 900},
+                        locale="pt-BR",
+                        timezone_id="America/Sao_Paulo",
+                    )
                 )
-                raise
+                try:
+                    await self._process_batch(
+                        context, pending, repository, report, cdp_mode=True
+                    )
+                finally:
+                    await browser.close()
+            else:
+                try:
+                    context = await pw.chromium.launch_persistent_context(
+                        user_data_dir=str(self._settings.CHROMIUM_USER_DATA_DIR),
+                        executable_path=executable,
+                        headless=use_headless,
+                        viewport={"width": 1366, "height": 900},
+                        locale="pt-BR",
+                        timezone_id="America/Sao_Paulo",
+                        ignore_default_args=["--enable-automation"],
+                        args=["--disable-blink-features=AutomationControlled"],
+                    )
+                except PlaywrightError as exc:
+                    logger.critical(
+                        "falha ao abrir perfil persistente do Chromium "
+                        "(verifique se outra janela já usa CHROMIUM_USER_DATA_DIR)",
+                        extra={
+                            "user_data_dir": str(self._settings.CHROMIUM_USER_DATA_DIR),
+                            "error": str(exc),
+                        },
+                    )
+                    raise
 
-            try:
-                await self._process_batch(context, pending, repository, report)
-            finally:
-                await context.close()
+                try:
+                    await self._process_batch(
+                        context, pending, repository, report, cdp_mode=False
+                    )
+                finally:
+                    await context.close()
 
         report.duration_s = round(time.perf_counter() - started, 3)
         return report
@@ -706,8 +731,16 @@ class JDExtractor:
         jobs: list[JobPosting],
         repository: JobRepository,
         report: ExtractionReport,
+        *,
+        cdp_mode: bool = False,
     ) -> None:
-        page = context.pages[0] if context.pages else await context.new_page()
+        if cdp_mode:
+            candidate_pages = [
+                p for p in context.pages if not p.url.startswith(("file://", "data:"))
+            ]
+            page = candidate_pages[0] if candidate_pages else await context.new_page()
+        else:
+            page = context.pages[0] if context.pages else await context.new_page()
 
         for index, job in enumerate(jobs):
             if index > 0:
@@ -747,7 +780,7 @@ class JDExtractor:
                         "error": str(exc),
                     },
                 )
-                page = await self._reset_page(context, page)
+                page = await self._reset_page(context, page, cdp_mode=cdp_mode)
                 continue
 
             if extracted.expired:
@@ -984,7 +1017,15 @@ class JDExtractor:
         return ExtractedJobPage(raw_jd=raw_jd, title=title, company=company)
 
     @staticmethod
-    async def _reset_page(context: BrowserContext, page: Page) -> Page:
+    async def _reset_page(
+        context: BrowserContext, page: Page, *, cdp_mode: bool = False
+    ) -> Page:
+        if cdp_mode:
+            try:
+                await page.goto("about:blank", wait_until="domcontentloaded", timeout=5_000)
+            except PlaywrightError:
+                pass
+            return page
         # Abre a nova aba antes de fechar a atual para impedir que o Chromium
         # encerre a janela/contexto ao fechar a última aba restante.
         new_page = await context.new_page()
