@@ -1,0 +1,383 @@
+"""Aplicação ASGI Starlette (REST + WebSocket) para a UI Tauri do job-agent."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from contextlib import asynccontextmanager
+from typing import Any, Callable
+
+import uvicorn
+from pydantic import ValidationError
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.cors import CORSMiddleware
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.routing import Route, WebSocketRoute
+from starlette.websockets import WebSocket, WebSocketDisconnect
+
+from src.config import Settings, get_settings
+from src.db import JobRepository
+from src.server.events import EventHub
+from src.server.runner import PipelineConflictError, PipelineRunner
+from src.server.services import (
+    check_services_health,
+    get_accounts_status,
+    launch_browser_session,
+    list_jobs_filtered,
+    list_sessions,
+    patch_env_settings,
+    read_candidate_profile,
+    read_public_settings,
+    read_session_artifact,
+    read_session_detail,
+    resolve_job_pdf_path,
+    save_candidate_profile,
+    serialize_job,
+    update_job_status,
+)
+
+logger = logging.getLogger("job_agent.server")
+
+
+def _json_error(message: str, *, status_code: int = 400, details: Any = None) -> JSONResponse:
+    body: dict[str, Any] = {"error": message}
+    if details is not None:
+        body["details"] = details
+    return JSONResponse(body, status_code=status_code)
+
+
+async def _read_json_body(request: Request) -> dict[str, Any]:
+    raw = await request.body()
+    if not raw.strip():
+        return {}
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        raise ValueError("Payload JSON deve ser um objeto.")
+    return parsed
+
+
+def create_app(
+    *,
+    settings_provider: Callable[[], Settings] = get_settings,
+    hub: EventHub | None = None,
+    runner: PipelineRunner | None = None,
+) -> Starlette:
+    """Cria a aplicação Starlette configurada para uso local pelo Tauri."""
+    event_hub = hub or EventHub()
+    task_runner = runner or PipelineRunner(event_hub, settings_provider=settings_provider)
+
+    @asynccontextmanager
+    async def lifespan(_app: Starlette):
+        event_hub.bind_loop(asyncio.get_running_loop())
+        try:
+            yield
+        finally:
+            await task_runner.shutdown()
+
+    async def health(_request: Request) -> JSONResponse:
+        return JSONResponse({"status": "ok", "service": "job-agent-server"})
+
+    async def summary(_request: Request) -> JSONResponse:
+        settings = settings_provider()
+        with JobRepository(settings.DB_PATH) as repo:
+            data = repo.get_pipeline_summary()
+        data["max_daily_applications"] = settings.MAX_DAILY_APPLICATIONS
+        return JSONResponse(data)
+
+    async def list_jobs(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        qp = request.query_params
+        try:
+            limit = int(qp.get("limit", "50"))
+            offset = int(qp.get("offset", "0"))
+            with JobRepository(settings.DB_PATH) as repo:
+                result = list_jobs_filtered(
+                    repo,
+                    status=qp.get("status"),
+                    platform=qp.get("platform"),
+                    query=qp.get("q"),
+                    limit=limit,
+                    offset=offset,
+                )
+            return JSONResponse(result)
+        except ValueError as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def get_job_detail(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        job_id = request.path_params["job_id"]
+        with JobRepository(settings.DB_PATH) as repo:
+            job = repo.get_job(job_id)
+        if job is None:
+            return _json_error(f"Vaga não encontrada: {job_id}", status_code=404)
+        return JSONResponse(serialize_job(job, include_raw_jd=True))
+
+    async def post_job_status(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        job_id = request.path_params["job_id"]
+        try:
+            body = await _read_json_body(request)
+            status = str(body.get("status", "")).strip()
+            if not status:
+                return _json_error("Campo 'status' é obrigatório.", status_code=400)
+            notes = str(body.get("notes", ""))
+            with JobRepository(settings.DB_PATH) as repo:
+                result = update_job_status(repo, job_id, status, notes=notes)
+                db_summary = repo.get_pipeline_summary()
+        except KeyError:
+            return _json_error(f"Vaga não encontrada: {job_id}", status_code=404)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+        event_hub.publish(
+            "db_updated",
+            {"job_id": job_id, "status": status.upper(), "summary": db_summary},
+        )
+        return JSONResponse(result)
+
+    async def get_job_pdf(request: Request) -> Response:
+        settings = settings_provider()
+        job_id = request.path_params["job_id"]
+        with JobRepository(settings.DB_PATH) as repo:
+            job = repo.get_job(job_id)
+        if job is None:
+            return _json_error(f"Vaga não encontrada: {job_id}", status_code=404)
+        pdf_path = resolve_job_pdf_path(settings, job)
+        if pdf_path is None:
+            return _json_error("PDF não encontrado ou fora do diretório permitido.", status_code=404)
+        return FileResponse(
+            pdf_path,
+            media_type="application/pdf",
+            filename=pdf_path.name,
+        )
+
+    async def pipeline_status(_request: Request) -> JSONResponse:
+        return JSONResponse(task_runner.get_status())
+
+    async def pipeline_run(request: Request) -> JSONResponse:
+        try:
+            body = await _read_json_body(request)
+            step = str(body.get("step", "")).strip()
+            if not step:
+                return _json_error("Campo 'step' é obrigatório.", status_code=400)
+            params = {k: v for k, v in body.items() if k != "step"}
+            state = await task_runner.start_step(step, params)
+            return JSONResponse(state.to_dict(), status_code=202)
+        except PipelineConflictError as exc:
+            return _json_error(str(exc), status_code=409)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def pipeline_cancel(_request: Request) -> JSONResponse:
+        result = await task_runner.cancel()
+        return JSONResponse(result)
+
+    async def sessions_list(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        try:
+            limit = int(request.query_params.get("limit", "30"))
+        except ValueError:
+            return _json_error("Parâmetro 'limit' inválido.", status_code=400)
+        return JSONResponse({"items": list_sessions(settings, limit=limit)})
+
+    async def session_detail(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        session_id = request.path_params["session_id"]
+        try:
+            limit = int(request.query_params.get("limit", "400"))
+            offset = int(request.query_params.get("offset", "0"))
+            data = read_session_detail(settings, session_id, limit=limit, offset=offset)
+            return JSONResponse(data)
+        except FileNotFoundError:
+            return _json_error(f"Sessão não encontrada: {session_id}", status_code=404)
+        except ValueError as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def session_artifact(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        session_id = request.path_params["session_id"]
+        artifact_name = request.path_params["artifact_name"]
+        try:
+            payload = read_session_artifact(settings, session_id, artifact_name)
+            return JSONResponse(payload)
+        except FileNotFoundError:
+            return _json_error(f"Artefato não encontrado: {artifact_name}", status_code=404)
+        except ValueError as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def get_profile(_request: Request) -> JSONResponse:
+        settings = settings_provider()
+        try:
+            return JSONResponse(read_candidate_profile(settings))
+        except FileNotFoundError:
+            return _json_error("Arquivo de perfil (perfil.json) não encontrado.", status_code=404)
+        except ValidationError as exc:
+            return _json_error(
+                "Perfil inválido.", status_code=422, details=exc.errors(include_url=False)
+            )
+
+    async def put_profile(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        try:
+            body = await _read_json_body(request)
+            saved = save_candidate_profile(settings, body)
+            return JSONResponse(saved)
+        except ValidationError as exc:
+            return _json_error(
+                "Erro de validação do CandidateProfile.",
+                status_code=422,
+                details=exc.errors(include_url=False),
+            )
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def get_settings_endpoint(_request: Request) -> JSONResponse:
+        settings = settings_provider()
+        return JSONResponse(read_public_settings(settings))
+
+    async def patch_settings_endpoint(request: Request) -> JSONResponse:
+        try:
+            body = await _read_json_body(request)
+            env_path = getattr(request.app.state, "env_path", None)
+            updated = patch_env_settings(body, env_path=env_path)
+            return JSONResponse(updated)
+        except ValidationError as exc:
+            return _json_error(
+                "Configuração inválida.", status_code=422, details=exc.errors(include_url=False)
+            )
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def accounts_status(_request: Request) -> JSONResponse:
+        settings = settings_provider()
+        return JSONResponse(get_accounts_status(settings))
+
+    async def services_status(_request: Request) -> JSONResponse:
+        settings = settings_provider()
+        return JSONResponse(await check_services_health(settings))
+
+    async def browser_launch(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        try:
+            body = await _read_json_body(request)
+            result = launch_browser_session(
+                settings,
+                url=str(body.get("url") or "https://www.linkedin.com/jobs/"),
+                width=body.get("width"),
+                height=body.get("height"),
+                x=body.get("x"),
+                y=body.get("y"),
+                cdp_port=body.get("cdp_port"),
+            )
+            return JSONResponse(result)
+        except FileNotFoundError as exc:
+            return _json_error(str(exc), status_code=400)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def ws_events(websocket: WebSocket) -> None:
+        await websocket.accept()
+        queue = event_hub.subscribe()
+        try:
+            history_raw = websocket.query_params.get("history", "50")
+            try:
+                history_limit = max(0, min(int(history_raw), 250))
+            except ValueError:
+                history_limit = 50
+
+            settings = settings_provider()
+            with JobRepository(settings.DB_PATH) as repo:
+                db_summary = repo.get_pipeline_summary()
+
+            await websocket.send_json(
+                {
+                    "type": "hello",
+                    "payload": {
+                        "summary": db_summary,
+                        "pipeline": task_runner.get_status(),
+                        "recent_events": event_hub.recent_events(history_limit),
+                    },
+                }
+            )
+
+            async def _drain_incoming() -> None:
+                while True:
+                    msg = await websocket.receive_text()
+                    if msg.strip().lower() == "ping":
+                        await websocket.send_json({"type": "pong"})
+
+            receiver = asyncio.create_task(_drain_incoming())
+            try:
+                while True:
+                    get_event = asyncio.create_task(queue.get())
+                    done, _ = await asyncio.wait(
+                        {get_event, receiver},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if receiver in done:
+                        get_event.cancel()
+                        break
+                    event = get_event.result()
+                    await websocket.send_json(event)
+            finally:
+                receiver.cancel()
+                try:
+                    await receiver
+                except (asyncio.CancelledError, WebSocketDisconnect, Exception):
+                    pass
+        except WebSocketDisconnect:
+            pass
+        finally:
+            event_hub.unsubscribe(queue)
+
+    routes = [
+        Route("/api/health", health, methods=["GET"]),
+        Route("/api/summary", summary, methods=["GET"]),
+        Route("/api/jobs", list_jobs, methods=["GET"]),
+        Route("/api/jobs/{job_id:str}", get_job_detail, methods=["GET"]),
+        Route("/api/jobs/{job_id:str}/status", post_job_status, methods=["POST"]),
+        Route("/api/jobs/{job_id:str}/pdf", get_job_pdf, methods=["GET"]),
+        Route("/api/pipeline/status", pipeline_status, methods=["GET"]),
+        Route("/api/pipeline/run", pipeline_run, methods=["POST"]),
+        Route("/api/pipeline/cancel", pipeline_cancel, methods=["POST"]),
+        Route("/api/sessions", sessions_list, methods=["GET"]),
+        Route("/api/sessions/{session_id:str}", session_detail, methods=["GET"]),
+        Route(
+            "/api/sessions/{session_id:str}/artifacts/{artifact_name:str}",
+            session_artifact,
+            methods=["GET"],
+        ),
+        Route("/api/config/profile", get_profile, methods=["GET"]),
+        Route("/api/config/profile", put_profile, methods=["PUT"]),
+        Route("/api/config/settings", get_settings_endpoint, methods=["GET"]),
+        Route("/api/config/settings", patch_settings_endpoint, methods=["PATCH"]),
+        Route("/api/accounts/status", accounts_status, methods=["GET"]),
+        Route("/api/services/status", services_status, methods=["GET"]),
+        Route("/api/browser/launch", browser_launch, methods=["POST"]),
+        WebSocketRoute("/ws/events", ws_events),
+    ]
+
+    middleware = [
+        Middleware(
+            CORSMiddleware,
+            allow_origin_regex=r"^(https?://(localhost|127\.0\.0\.1)(:\d+)?|tauri://localhost|https://tauri\.localhost)$",
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+    ]
+
+    _app = Starlette(routes=routes, middleware=middleware, lifespan=lifespan)
+    _app.state.hub = event_hub
+    _app.state.runner = task_runner
+    _app.state.settings_provider = settings_provider
+    _app.state.env_path = None
+    return _app
+
+
+def run_server(*, host: str = "127.0.0.1", port: int = 8788, log_level: str = "info") -> None:
+    """Inicia o servidor ASGI local via Uvicorn."""
+    app = create_app()
+    uvicorn.run(app, host=host, port=port, log_level=log_level.lower())
