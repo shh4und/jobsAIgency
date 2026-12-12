@@ -14,3 +14,9 @@ credentials.json
 token.json
 data/
 .python-version
+
+# Desktop (Tauri + Vite frontend)
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+
