@@ -1,0 +1,560 @@
+"""Serviços de dados, configuração, sessões, saúde e navegador para a API local."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from src.config import (
+    PROJECT_ROOT,
+    CandidateProfile,
+    JobPosting,
+    JobStatus,
+    Settings,
+    SourcePlatform,
+    get_settings,
+    load_candidate_profile,
+)
+from src.db import _COLUMNS, JobRepository, _row_to_job
+
+_SAFE_SESSION_ID_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
+_ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+
+_EDITABLE_ENV_KEYS = frozenset(
+    {
+        "OPENROUTER_API_KEY",
+        "OPENROUTER_BASE_URL",
+        "TRIAGE_MODEL",
+        "BROWSER_AGENT_MODEL",
+        "BROWSER_AGENT_MODE",
+        "TRIAGE_CONCURRENCY",
+        "TRIAGE_MIN_SCORE",
+        "TRIAGE_MAX_REQUIRED_YEARS",
+        "MAX_DAILY_APPLICATIONS",
+        "JEV_ENABLED",
+        "JEV_MODEL",
+        "JEV_TRIAGE_MODE",
+        "JEV_PREFILTER_MIN_SCORE",
+        "JEV_CONCURRENCY",
+        "JEV_BROWSER_GUARD_ENABLED",
+        "CHROMIUM_USER_DATA_DIR",
+        "CHROMIUM_EXECUTABLE_PATH",
+        "BROWSER_CDP_URL",
+        "HEADLESS",
+        "SCRAPER_MIN_DELAY_SECONDS",
+        "SCRAPER_MAX_DELAY_SECONDS",
+        "SCRAPER_NAV_TIMEOUT_MS",
+        "RESUMEMATCHER_URL",
+        "RESUMEMATCHER_FRONTEND_URL",
+        "RESUMEMATCHER_PROMPT_ID",
+        "RESUMEMATCHER_AUTOSTART_FRONTEND",
+        "OPENROUTER_PROXY_AUTOSTART",
+        "OPENROUTER_PROXY_URL",
+        "OPENROUTER_PROXY_REASONING_MODE",
+        "GMAIL_QUERY",
+        "SESSION_LOGS_ENABLED",
+    }
+)
+
+
+def serialize_job(job: JobPosting, *, include_raw_jd: bool = False) -> dict[str, Any]:
+    """Serializa :class:`JobPosting` em dicionário JSON amigável à UI."""
+    pdf_exists = bool(job.pdf_path and job.pdf_path.is_file())
+    data: dict[str, Any] = {
+        "id": job.id,
+        "canonical_url": job.canonical_url,
+        "source_platform": job.source_platform.value,
+        "title": job.title,
+        "company": job.company,
+        "status": job.status.value,
+        "match_score": job.match_score,
+        "ats_score": job.ats_score,
+        "ats_details": job.ats_details,
+        "missing_requirements": list(job.missing_requirements),
+        "triage_reasoning": job.triage_reasoning,
+        "pdf_path": str(job.pdf_path) if job.pdf_path else None,
+        "has_pdf": pdf_exists,
+        "hitl_reason": job.hitl_reason,
+        "hitl_url": job.hitl_url,
+        "applied_at": job.applied_at.isoformat() if job.applied_at else None,
+        "last_error": job.last_error,
+        "created_at": job.created_at.isoformat(),
+        "updated_at": job.updated_at.isoformat() if job.updated_at else job.created_at.isoformat(),
+        "raw_jd_length": len(job.raw_jd or ""),
+    }
+    if include_raw_jd:
+        data["raw_jd"] = job.raw_jd
+    return data
+
+
+def list_jobs_filtered(
+    repo: JobRepository,
+    *,
+    status: str | None = None,
+    platform: str | None = None,
+    query: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Lista vagas com filtros de status, plataforma, busca textual e paginação."""
+    clauses: list[str] = []
+    params: list[Any] = []
+
+    if status and status.strip().upper() != "ALL":
+        parsed_status = JobStatus(status.strip().upper())
+        clauses.append("status = ?")
+        params.append(parsed_status.value)
+
+    if platform and platform.strip().lower() != "all":
+        parsed_platform = SourcePlatform(platform.strip().lower())
+        clauses.append("source_platform = ?")
+        params.append(parsed_platform.value)
+
+    if query and query.strip():
+        needle = f"%{query.strip()}%"
+        clauses.append("(title LIKE ? OR company LIKE ? OR canonical_url LIKE ?)")
+        params.extend([needle, needle, needle])
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    total_row = repo.conn.execute(
+        f"SELECT COUNT(*) AS n FROM jobs {where_sql}",
+        params,
+    ).fetchone()
+    total = int(total_row["n"]) if total_row else 0
+
+    rows = repo.conn.execute(
+        f"SELECT {_COLUMNS} FROM jobs {where_sql} "
+        "ORDER BY updated_at DESC, created_at DESC LIMIT ? OFFSET ?",
+        [*params, max(1, min(limit, 500)), max(0, offset)],
+    ).fetchall()
+    items = [serialize_job(_row_to_job(row)) for row in rows]
+    return {
+        "items": items,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+def update_job_status(
+    repo: JobRepository,
+    job_id: str,
+    status: str,
+    notes: str = "",
+) -> dict[str, Any]:
+    """Atualiza status manual de uma vaga (HITL / revisão)."""
+    target_status = JobStatus(status.strip().upper())
+    existing = repo.get_job(job_id)
+    if existing is None:
+        raise KeyError(job_id)
+
+    cleaned_notes = notes.strip()
+    if target_status == JobStatus.APPLIED:
+        repo.mark_applied(job_id)
+    elif target_status == JobStatus.HITL_PENDING:
+        repo.mark_hitl_pending(
+            job_id,
+            cleaned_notes or existing.hitl_reason or "Revisão humana pendente",
+            existing.hitl_url or existing.canonical_url,
+        )
+    else:
+        err = cleaned_notes if target_status == JobStatus.ERROR and cleaned_notes else None
+        repo.update_status(job_id, target_status, error=err)
+
+    updated = repo.get_job(job_id)
+    return {
+        "updated": True,
+        "job": serialize_job(updated, include_raw_jd=True) if updated else None,
+    }
+
+
+def resolve_job_pdf_path(settings: Settings, job: JobPosting) -> Path | None:
+    """Resolve e valida o caminho do PDF da vaga dentro dos diretórios permitidos."""
+    if not job.pdf_path:
+        return None
+    candidate = job.pdf_path.expanduser().resolve()
+    allowed_roots = (
+        settings.RESUMES_DIR.expanduser().resolve(),
+        settings.DATA_DIR.expanduser().resolve(),
+    )
+    if not any(candidate.is_relative_to(root) for root in allowed_roots):
+        return None
+    return candidate if candidate.is_file() else None
+
+
+def _mask_secret(secret: str) -> str:
+    stripped = secret.strip()
+    if not stripped:
+        return ""
+    if len(stripped) <= 10:
+        return "***"
+    return f"{stripped[:6]}...{stripped[-4:]}"
+
+
+def read_public_settings(settings: Settings) -> dict[str, Any]:
+    """Retorna configurações atuais mascarando segredos."""
+    raw_key = settings.OPENROUTER_API_KEY.get_secret_value()
+    return {
+        "has_openrouter_key": bool(raw_key.strip()),
+        "openrouter_api_key_masked": _mask_secret(raw_key),
+        "OPENROUTER_BASE_URL": settings.OPENROUTER_BASE_URL,
+        "TRIAGE_MODEL": settings.TRIAGE_MODEL,
+        "BROWSER_AGENT_MODEL": settings.BROWSER_AGENT_MODEL,
+        "BROWSER_AGENT_MODE": settings.BROWSER_AGENT_MODE,
+        "TRIAGE_CONCURRENCY": settings.TRIAGE_CONCURRENCY,
+        "TRIAGE_MIN_SCORE": settings.TRIAGE_MIN_SCORE,
+        "TRIAGE_MAX_REQUIRED_YEARS": settings.TRIAGE_MAX_REQUIRED_YEARS,
+        "MAX_DAILY_APPLICATIONS": settings.MAX_DAILY_APPLICATIONS,
+        "JEV_ENABLED": settings.JEV_ENABLED,
+        "JEV_MODEL": settings.JEV_MODEL,
+        "JEV_TRIAGE_MODE": settings.JEV_TRIAGE_MODE,
+        "JEV_PREFILTER_MIN_SCORE": settings.JEV_PREFILTER_MIN_SCORE,
+        "JEV_CONCURRENCY": settings.JEV_CONCURRENCY,
+        "JEV_BROWSER_GUARD_ENABLED": settings.JEV_BROWSER_GUARD_ENABLED,
+        "CHROMIUM_USER_DATA_DIR": str(settings.CHROMIUM_USER_DATA_DIR),
+        "CHROMIUM_EXECUTABLE_PATH": (
+            str(settings.CHROMIUM_EXECUTABLE_PATH) if settings.CHROMIUM_EXECUTABLE_PATH else ""
+        ),
+        "BROWSER_CDP_URL": settings.BROWSER_CDP_URL or "",
+        "HEADLESS": settings.HEADLESS,
+        "SCRAPER_MIN_DELAY_SECONDS": settings.SCRAPER_MIN_DELAY_SECONDS,
+        "SCRAPER_MAX_DELAY_SECONDS": settings.SCRAPER_MAX_DELAY_SECONDS,
+        "SCRAPER_NAV_TIMEOUT_MS": settings.SCRAPER_NAV_TIMEOUT_MS,
+        "RESUMEMATCHER_URL": settings.RESUMEMATCHER_URL,
+        "RESUMEMATCHER_FRONTEND_URL": settings.RESUMEMATCHER_FRONTEND_URL,
+        "RESUMEMATCHER_PROMPT_ID": settings.RESUMEMATCHER_PROMPT_ID,
+        "RESUMEMATCHER_AUTOSTART_FRONTEND": settings.RESUMEMATCHER_AUTOSTART_FRONTEND,
+        "OPENROUTER_PROXY_AUTOSTART": settings.OPENROUTER_PROXY_AUTOSTART,
+        "OPENROUTER_PROXY_URL": settings.OPENROUTER_PROXY_URL,
+        "OPENROUTER_PROXY_REASONING_MODE": settings.OPENROUTER_PROXY_REASONING_MODE,
+        "GMAIL_QUERY": settings.GMAIL_QUERY,
+        "SESSION_LOGS_ENABLED": settings.SESSION_LOGS_ENABLED,
+    }
+
+
+def _format_env_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    text = str(value).replace("\r", "").replace("\n", "")
+    if any(ch in text for ch in (" ", "#", "'", '"')) and not (
+        text.startswith('"') and text.endswith('"')
+    ):
+        escaped = text.replace('"', '\\"')
+        return f'"{escaped}"'
+    return text
+
+
+def patch_env_settings(
+    updates: dict[str, Any],
+    *,
+    env_path: Path | None = None,
+) -> dict[str, Any]:
+    """Atualiza chaves editáveis no ``.env``, valida via ``Settings`` e recarrega o cache."""
+    if not isinstance(updates, dict) or not updates:
+        raise ValueError("Nenhum campo fornecido para atualização.")
+
+    filtered: dict[str, str] = {}
+    for key, val in updates.items():
+        if key not in _EDITABLE_ENV_KEYS:
+            raise ValueError(f"Campo não editável ou desconhecido: {key}")
+        if key == "OPENROUTER_API_KEY" and (val is None or not str(val).strip()):
+            continue
+        if val is None:
+            filtered[key] = ""
+        else:
+            filtered[key] = _format_env_value(val)
+
+    target_env = env_path or (PROJECT_ROOT / ".env")
+    existing_lines = (
+        target_env.read_text(encoding="utf-8").splitlines() if target_env.exists() else []
+    )
+
+    seen: set[str] = set()
+    new_lines: list[str] = []
+    for line in existing_lines:
+        match = _ENV_LINE_RE.match(line)
+        if match and match.group(1) in filtered:
+            key = match.group(1)
+            new_lines.append(f"{key}={filtered[key]}")
+            seen.add(key)
+        else:
+            new_lines.append(line)
+
+    for key, formatted in filtered.items():
+        if key not in seen:
+            new_lines.append(f"{key}={formatted}")
+
+    backup = target_env.read_text(encoding="utf-8") if target_env.exists() else None
+    target_env.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_env.with_suffix(".env.tmp")
+    tmp_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    os.replace(tmp_path, target_env)
+
+    # Atualiza os.environ apenas para chaves já definidas no ambiente do processo,
+    # evitando poluir testes/execuções subsequentes enquanto Settings(_env_file=...)
+    # lê os novos valores diretamente do .env atualizado.
+    prev_env = {k: os.environ[k] for k in filtered if k in os.environ}
+    for key in prev_env:
+        raw_val = updates.get(key)
+        os.environ[key] = "" if raw_val is None else str(raw_val)
+
+    try:
+        validated = Settings(_env_file=target_env)  # type: ignore[call-arg]
+    except Exception:
+        if backup is not None:
+            target_env.write_text(backup, encoding="utf-8")
+        for key, old in prev_env.items():
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
+        raise
+
+    get_settings.cache_clear()
+    return read_public_settings(validated)
+
+
+def read_candidate_profile(settings: Settings) -> dict[str, Any]:
+    """Lê e valida ``data/perfil.json``."""
+    profile = load_candidate_profile(settings.PROFILE_PATH)
+    return profile.model_dump(mode="json")
+
+
+def save_candidate_profile(settings: Settings, payload: dict[str, Any]) -> dict[str, Any]:
+    """Valida :class:`CandidateProfile` v2 e grava ``data/perfil.json`` atomicamente."""
+    profile = CandidateProfile.model_validate(payload)
+    settings.PROFILE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = settings.PROFILE_PATH.with_suffix(".json.tmp")
+    tmp_path.write_text(
+        json.dumps(profile.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(tmp_path, settings.PROFILE_PATH)
+    return profile.model_dump(mode="json")
+
+
+def get_accounts_status(settings: Settings) -> dict[str, Any]:
+    """Retorna estado das credenciais, perfil e navegador persistente."""
+    exec_path = settings.CHROMIUM_EXECUTABLE_PATH
+    chromium_found = bool(exec_path and exec_path.exists())
+    profile_valid = False
+    profile_error: str | None = None
+    if settings.PROFILE_PATH.is_file():
+        try:
+            load_candidate_profile(settings.PROFILE_PATH)
+            profile_valid = True
+        except Exception as exc:
+            profile_error = str(exc)
+
+    return {
+        "openrouter": {
+            "configured": bool(settings.OPENROUTER_API_KEY.get_secret_value().strip()),
+            "base_url": settings.OPENROUTER_BASE_URL,
+            "triage_model": settings.TRIAGE_MODEL,
+            "browser_model": settings.BROWSER_AGENT_MODEL,
+            "jev_enabled": settings.JEV_ENABLED,
+        },
+        "gmail": {
+            "credentials_present": settings.GMAIL_CREDENTIALS_PATH.is_file(),
+            "token_present": settings.GMAIL_TOKEN_PATH.is_file(),
+            "credentials_path": str(settings.GMAIL_CREDENTIALS_PATH),
+            "token_path": str(settings.GMAIL_TOKEN_PATH),
+            "query": settings.GMAIL_QUERY,
+        },
+        "profile": {
+            "exists": settings.PROFILE_PATH.is_file(),
+            "valid": profile_valid,
+            "error": profile_error,
+            "path": str(settings.PROFILE_PATH),
+        },
+        "browser": {
+            "user_data_dir": str(settings.CHROMIUM_USER_DATA_DIR),
+            "user_data_exists": settings.CHROMIUM_USER_DATA_DIR.exists(),
+            "executable_path": str(exec_path) if exec_path else None,
+            "executable_exists": chromium_found,
+            "cdp_url": settings.BROWSER_CDP_URL,
+            "headless": settings.HEADLESS,
+        },
+    }
+
+
+async def _probe_http(url: str, *, timeout: float = 1.5) -> dict[str, Any]:
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.get(url)
+            return {
+                "url": url,
+                "healthy": resp.status_code < 400,
+                "status_code": resp.status_code,
+            }
+    except httpx.HTTPError as exc:
+        return {"url": url, "healthy": False, "error": str(exc)}
+
+
+async def check_services_health(settings: Settings) -> dict[str, Any]:
+    """Consulta saúde do proxy no-think e do Resume-Matcher (backend + frontend)."""
+    proxy_url = settings.OPENROUTER_PROXY_URL.rstrip("/") + "/health"
+    backend_url = settings.RESUMEMATCHER_URL.rstrip("/") + "/api/v1/health"
+    frontend_url = settings.RESUMEMATCHER_FRONTEND_URL.rstrip("/") + "/"
+
+    proxy = await _probe_http(proxy_url)
+    backend = await _probe_http(backend_url)
+    frontend = await _probe_http(frontend_url)
+    return {
+        "openrouter_proxy": proxy,
+        "resumematcher_backend": backend,
+        "resumematcher_frontend": frontend,
+    }
+
+
+def _validate_session_id(session_id: str) -> str:
+    cleaned = session_id.strip()
+    if not cleaned or not _SAFE_SESSION_ID_RE.match(cleaned) or ".." in cleaned:
+        raise ValueError(f"session_id inválido: {session_id!r}")
+    return cleaned
+
+
+def list_sessions(settings: Settings, *, limit: int = 30) -> list[dict[str, Any]]:
+    """Lista sessões gravadas em ``SESSION_LOGS_DIR``, da mais recente para a mais antiga."""
+    logs_dir = settings.SESSION_LOGS_DIR
+    if not logs_dir.is_dir():
+        return []
+
+    dirs = sorted(
+        (p for p in logs_dir.iterdir() if p.is_dir()),
+        key=lambda p: p.name,
+        reverse=True,
+    )
+    items: list[dict[str, Any]] = []
+    for folder in dirs[: max(1, min(limit, 200))]:
+        jsonl_path = folder / "session.jsonl"
+        pages_dir = folder / "pages"
+        artifacts_count = len(list(pages_dir.glob("*.json"))) if pages_dir.is_dir() else 0
+        line_count = 0
+        size_bytes = 0
+        if jsonl_path.is_file():
+            size_bytes = jsonl_path.stat().st_size
+            with jsonl_path.open(encoding="utf-8", errors="replace") as fh:
+                line_count = sum(1 for _ in fh)
+        items.append(
+            {
+                "session_id": folder.name,
+                "has_jsonl": jsonl_path.is_file(),
+                "line_count": line_count,
+                "size_bytes": size_bytes,
+                "artifacts_count": artifacts_count,
+                "modified_at": folder.stat().st_mtime,
+            }
+        )
+    return items
+
+
+def read_session_detail(
+    settings: Settings,
+    session_id: str,
+    *,
+    limit: int = 400,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Lê entradas do ``session.jsonl`` e lista artefatos de uma sessão."""
+    safe_id = _validate_session_id(session_id)
+    session_dir = (settings.SESSION_LOGS_DIR / safe_id).resolve()
+    root = settings.SESSION_LOGS_DIR.resolve()
+    if not session_dir.is_relative_to(root) or not session_dir.is_dir():
+        raise FileNotFoundError(safe_id)
+
+    jsonl_path = session_dir / "session.jsonl"
+    entries: list[dict[str, Any]] = []
+    total_lines = 0
+    if jsonl_path.is_file():
+        with jsonl_path.open(encoding="utf-8", errors="replace") as fh:
+            lines = fh.readlines()
+        total_lines = len(lines)
+        sliced = lines[max(0, offset) : max(0, offset) + max(1, min(limit, 1000))]
+        for raw in sliced:
+            raw_line = raw.strip()
+            if not raw_line:
+                continue
+            try:
+                parsed = json.loads(raw_line)
+                entries.append(parsed if isinstance(parsed, dict) else {"raw": parsed})
+            except json.JSONDecodeError:
+                entries.append({"raw": raw_line})
+
+    pages_dir = session_dir / "pages"
+    artifacts: list[str] = []
+    if pages_dir.is_dir():
+        artifacts = sorted(p.name for p in pages_dir.iterdir() if p.is_file())
+
+    return {
+        "session_id": safe_id,
+        "total_lines": total_lines,
+        "offset": offset,
+        "limit": limit,
+        "entries": entries,
+        "artifacts": artifacts,
+    }
+
+
+def read_session_artifact(
+    settings: Settings, session_id: str, artifact_name: str
+) -> Any:
+    """Lê um artefato JSON salvo em ``pages/`` dentro de uma sessão."""
+    safe_id = _validate_session_id(session_id)
+    safe_art = _validate_session_id(artifact_name)
+    pages_dir = (settings.SESSION_LOGS_DIR / safe_id / "pages").resolve()
+    target = (pages_dir / safe_art).resolve()
+    if not target.is_relative_to(pages_dir) or not target.is_file():
+        raise FileNotFoundError(safe_art)
+    return json.loads(target.read_text(encoding="utf-8"))
+
+
+def launch_browser_session(
+    settings: Settings,
+    *,
+    url: str = "https://www.linkedin.com/jobs/",
+    width: int | None = None,
+    height: int | None = None,
+    x: int | None = None,
+    y: int | None = None,
+    cdp_port: int | None = None,
+) -> dict[str, Any]:
+    """Abre o Chromium persistente dedicado (login manual ou janela lado a lado)."""
+    exec_path = settings.CHROMIUM_EXECUTABLE_PATH
+    if exec_path is None or not exec_path.exists():
+        raise FileNotFoundError(
+            "CHROMIUM_EXECUTABLE_PATH não configurado ou inexistente para abertura direta."
+        )
+    settings.CHROMIUM_USER_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        str(exec_path),
+        f"--user-data-dir={settings.CHROMIUM_USER_DATA_DIR}",
+        "--lang=pt-BR",
+        "--password-store=basic",
+        "--disable-blink-features=AutomationControlled",
+    ]
+    if width and height:
+        cmd.append(f"--window-size={int(width)},{int(height)}")
+    if x is not None and y is not None:
+        cmd.append(f"--window-position={int(x)},{int(y)}")
+    if cdp_port is not None:
+        cmd.append(f"--remote-debugging-port={int(cdp_port)}")
+    if url:
+        cmd.append(url)
+
+    env = os.environ.copy()
+    env.setdefault("LANGUAGE", "pt_BR:pt")
+    proc = subprocess.Popen(
+        cmd,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    return {"launched": True, "pid": proc.pid, "url": url}
