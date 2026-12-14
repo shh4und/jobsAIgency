@@ -345,17 +345,37 @@ vi.mock("../lib/ws", () => ({
   }),
 }));
 
+vi.mock("pdfjs-dist", () => ({
+  GlobalWorkerOptions: { workerSrc: "" },
+  getDocument: vi.fn(() => ({
+    promise: Promise.resolve({
+      numPages: 1,
+      getPage: vi.fn(async () => ({
+        getViewport: () => ({ width: 595, height: 842 }),
+        render: () => ({ promise: Promise.resolve() }),
+      })),
+    }),
+    destroy: vi.fn(async () => undefined),
+  })),
+}));
+
+const tauriMock = vi.hoisted(() => ({
+  revealInFileManager: vi.fn(async () => undefined),
+}));
+
 vi.mock("../lib/tauri", () => ({
   isTauri: () => false,
   getBackendStatus: vi.fn(async () => null),
   restartBackend: vi.fn(async () => undefined),
   notifyDesktop: vi.fn(async () => undefined),
   openExternalUrl: vi.fn(async () => undefined),
+  revealInFileManager: tauriMock.revealInFileManager,
 }));
 
 import App from "../App";
 import { DashboardPage } from "../pages/DashboardPage";
 import { HitlReviewPage } from "../pages/HitlReviewPage";
+import { JobsPage } from "../pages/JobsPage";
 import { SessionsPage } from "../pages/SessionsPage";
 import { SettingsPage } from "../pages/SettingsPage";
 
@@ -443,6 +463,16 @@ describe("Desktop UI rendering smoke tests", () => {
     fireEvent.click(screen.getByText("Pendentes HITL"));
     expect(onNavigateToHitl).toHaveBeenCalledTimes(1);
 
+    // Out-of-range numeric validation blocks step execution
+    const concurrencyInput = screen.getByLabelText(/concurrency/i);
+    fireEvent.change(concurrencyInput, { target: { value: "99" } });
+    expect(screen.getByText("Valor deve estar entre 1 e 32.")).toBeTruthy();
+
+    onRunStep.mockClear();
+    fireEvent.click(screen.getByText("Pipeline Completo"));
+    expect(onRunStep).not.toHaveBeenCalled();
+
+    fireEvent.change(concurrencyInput, { target: { value: "" } });
     fireEvent.click(screen.getByText("Pipeline Completo"));
     await waitFor(() => {
       expect(onRunStep).toHaveBeenCalledWith(
@@ -451,7 +481,7 @@ describe("Desktop UI rendering smoke tests", () => {
     });
   });
 
-  it("renders HitlReviewPage queue, JD/triage panel, PDF iframe, and status actions", async () => {
+  it("renders HitlReviewPage queue, JD/triage panel, PdfViewer, and status actions", async () => {
     const onSummaryChanged = vi.fn();
     const onRunApplyRetryHitl = vi.fn(async () => undefined);
 
@@ -474,12 +504,13 @@ describe("Desktop UI rendering smoke tests", () => {
     ).toBeGreaterThan(0);
     expect(screen.getByText("Kubernetes")).toBeTruthy();
 
-    const iframe = screen.getByTitle(
-      "Currículo PDF - Senior Python Engineer",
-    ) as HTMLIFrameElement;
-    expect(iframe.src).toBe(
+    const viewer = screen.getByTestId("pdf-viewer");
+    expect(viewer.getAttribute("data-pdf-url")).toBe(
       "http://127.0.0.1:8788/api/jobs/job-hitl-1/pdf",
     );
+    await waitFor(() => {
+      expect(screen.getByText("1 página")).toBeTruthy();
+    });
 
     fireEvent.click(screen.getByText("Marcar APPLIED"));
     await waitFor(() => {
@@ -577,6 +608,63 @@ describe("Desktop UI rendering smoke tests", () => {
     await waitFor(() => {
       expect(apiMock.getAccountsStatus).toHaveBeenCalled();
       expect(screen.getByText("OpenRouter & Modelos")).toBeTruthy();
+    });
+  });
+
+  it("renders JobsPage with copyable URL/ID, Chromium PDF routing, PdfViewer, and custom Select", async () => {
+    const onLaunchBrowser = vi.fn(async () => undefined);
+    const onSummaryChanged = vi.fn();
+    const writeText = vi.fn(async () => undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+
+    render(
+      <JobsPage
+        initialStatus="ALL"
+        refreshSignal={0}
+        onLaunchBrowser={onLaunchBrowser}
+        onSummaryChanged={onSummaryChanged}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Strong Python & FastAPI match.")).toBeTruthy();
+    });
+
+    // "Abrir URL" removed; only Chromium actions remain
+    expect(screen.queryByText("Abrir URL")).toBeNull();
+
+    fireEvent.click(screen.getByText("Abrir Link da Vaga"));
+    expect(onLaunchBrowser).toHaveBeenCalledWith(mockHitlJobDetail.hitl_url);
+
+    fireEvent.click(screen.getByText("PDF no Gerenciador de Arquivos"));
+    expect(tauriMock.revealInFileManager).toHaveBeenCalledWith(
+      mockHitlJobDetail.pdf_path,
+    );
+
+    // Clicking canonical URL copies it to clipboard
+    fireEvent.click(screen.getByText(mockHitlJobDetail.canonical_url));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(mockHitlJobDetail.canonical_url);
+      expect(screen.getByText("Copiado")).toBeTruthy();
+    });
+
+    // Preview PDF toggles PdfViewer
+    fireEvent.click(screen.getByText("Preview PDF"));
+    const viewer = screen.getByTestId("pdf-viewer");
+    expect(viewer.getAttribute("data-pdf-url")).toBe(
+      "http://127.0.0.1:8788/api/jobs/job-hitl-1/pdf",
+    );
+
+    // Custom dark Select opens listbox and selects new status
+    fireEvent.click(screen.getByLabelText("Selecionar novo status"));
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: /Aplicada \(APPLIED\)/ }));
+    fireEvent.click(screen.getByText("Aplicar Status"));
+    await waitFor(() => {
+      expect(apiMock.updateJobStatus).toHaveBeenCalledWith("job-hitl-1", {
+        status: "APPLIED",
+        notes: undefined,
+      });
     });
   });
 });

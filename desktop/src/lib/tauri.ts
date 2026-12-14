@@ -84,3 +84,15 @@ export async function openExternalUrl(url: string): Promise<void> {
     window.open(url, "_blank", "noopener,noreferrer");
   }
 }
+
+/**
+ * Reveals a local file in the OS default file manager via @tauri-apps/plugin-opener
+ * (Finder on macOS, Explorer on Windows, XDG FileManager1/xdg-open on Linux).
+ */
+export async function revealInFileManager(path: string): Promise<void> {
+  if (!path) return;
+  if (isTauri()) {
+    const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
+    await revealItemInDir(path);
+  }
+}
