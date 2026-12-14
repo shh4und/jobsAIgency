@@ -28,6 +28,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
+import { Select } from "../components/Select";
 import type {
   AccountsStatus,
   CandidateProfile,
@@ -1864,7 +1865,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         <label className="block text-xs font-medium text-[#cbd5e1]">
                           JEV_TRIAGE_MODE
                         </label>
-                        <select
+                        <Select
                           value={envDraft.JEV_TRIAGE_MODE}
                           onChange={(e) =>
                             setEnvField(
@@ -1878,7 +1879,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                             pre_filter (pré-filtro rápido + LLM)
                           </option>
                           <option value="only">only (apenas Jev)</option>
-                        </select>
+                        </Select>
                       </div>
 
                       <div>
@@ -2059,7 +2060,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         <label className="block text-xs font-medium text-[#cbd5e1]">
                           RESUMEMATCHER_PROMPT_ID
                         </label>
-                        <select
+                        <Select
                           value={envDraft.RESUMEMATCHER_PROMPT_ID}
                           onChange={(e) =>
                             setEnvField(
@@ -2075,14 +2076,14 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           </option>
                           <option value="full">full (adaptação completa)</option>
                           <option value="heavy">heavy (reescrita profunda)</option>
-                        </select>
+                        </Select>
                       </div>
 
                       <div>
                         <label className="block text-xs font-medium text-[#cbd5e1]">
                           OPENROUTER_PROXY_REASONING_MODE
                         </label>
-                        <select
+                        <Select
                           value={envDraft.OPENROUTER_PROXY_REASONING_MODE}
                           onChange={(e) =>
                             setEnvField(
@@ -2094,7 +2095,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         >
                           <option value="enabled_false">enabled_false</option>
                           <option value="effort_none">effort_none</option>
-                        </select>
+                        </Select>
                       </div>
 
                       <ToggleSwitch
@@ -2737,7 +2738,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           <label className="block text-xs font-medium text-[#cbd5e1]">
                             Senioridade atual (seniority)
                           </label>
-                          <select
+                          <Select
                             value={profile.tech_stack.seniority}
                             onChange={(e) =>
                               updateProfile((p) => ({
@@ -2755,7 +2756,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                                 {opt.label}
                               </option>
                             ))}
-                          </select>
+                          </Select>
                         </div>
 
                         <div>
@@ -2832,7 +2833,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                             <label className="block text-xs font-medium text-[#cbd5e1]">
                               Período
                             </label>
-                            <select
+                            <Select
                               value={profile.salary.period}
                               onChange={(e) =>
                                 updateProfile((p) => ({
@@ -2851,7 +2852,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                               <option value="monthly">Mensal (monthly)</option>
                               <option value="yearly">Anual (yearly)</option>
                               <option value="hourly">Por hora (hourly)</option>
-                            </select>
+                            </Select>
                           </div>
 
                           <div>
@@ -3075,7 +3076,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                             Política para perguntas desconhecidas
                             (unknown_answer_policy)
                           </label>
-                          <select
+                          <Select
                             value={
                               profile.strict_constraints.unknown_answer_policy
                             }
@@ -3098,7 +3099,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                             <option value="abort_application">
                               abort_application (abortar candidatura)
                             </option>
-                          </select>
+                          </Select>
                         </div>
 
                         <TagListInput

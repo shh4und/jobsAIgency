@@ -4,7 +4,6 @@ import {
   Check,
   CheckCircle2,
   Copy,
-  ExternalLink,
   FileText,
   Globe,
   Loader2,
@@ -16,7 +15,7 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { PlatformBadge, StatusBadge } from "../components/StatusBadge";
 import { ApiError, api, getJobPdfUrl } from "../lib/api";
-import { openExternalUrl } from "../lib/tauri";
+import { PdfViewer } from "../components/PdfViewer";
 import type { JobDetail, JobRecord } from "../lib/types";
 
 export interface HitlReviewPageProps {
@@ -261,7 +260,7 @@ export function HitlReviewPage({
               type="checkbox"
               checked={includeCvReady}
               onChange={(e) => setIncludeCvReady(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-border accent-blue-500"
+              className="h-4 w-4"
             />
           </label>
         </div>
@@ -299,11 +298,10 @@ export function HitlReviewPage({
                     key={job.id}
                     type="button"
                     onClick={() => setSelectedJobId(job.id)}
-                    className={`w-full rounded-lg border p-2.5 text-left transition-colors ${
-                      selected
+                    className={`w-full rounded-lg border p-2.5 text-left transition-colors ${selected
                         ? "border-amber-500/50 bg-elevated shadow-xs"
                         : "border-border/80 bg-surface/80 hover:border-border-strong hover:bg-elevated/60"
-                    }`}
+                      }`}
                   >
                     <div className="flex items-start justify-between gap-1.5">
                       <span className="line-clamp-2 text-xs font-medium leading-snug text-ink">
@@ -500,11 +498,10 @@ export function HitlReviewPage({
                 />
                 {feedback && (
                   <span
-                    className={`text-xs font-medium ${
-                      feedback.kind === "ok"
+                    className={`text-xs font-medium ${feedback.kind === "ok"
                         ? "text-emerald-300"
                         : "text-rose-300"
-                    }`}
+                      }`}
                   >
                     {feedback.text}
                   </span>
@@ -543,14 +540,12 @@ export function HitlReviewPage({
                     <button
                       type="button"
                       onClick={() =>
-                        void openExternalUrl(
-                          detail.hitl_url || detail.canonical_url,
-                        )
+                        void onLaunchBrowser(detail.hitl_url || detail.canonical_url)
                       }
                       className="inline-flex items-center gap-1 rounded border border-border bg-elevated px-2 py-0.5 text-[10.5px] text-ink-secondary hover:bg-hover hover:text-ink"
                     >
-                      <ExternalLink className="h-3 w-3" />
-                      <span>URL</span>
+                      <Globe className="h-3 w-3" />
+                      <span>Chromium</span>
                     </button>
                   </div>
                 </div>
@@ -615,24 +610,19 @@ export function HitlReviewPage({
                     <button
                       type="button"
                       onClick={() =>
-                        void openExternalUrl(getJobPdfUrl(detail.id))
+                        void onLaunchBrowser(getJobPdfUrl(detail.id))
                       }
                       className="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-elevated px-2 py-0.5 text-[10.5px] text-ink-secondary hover:bg-hover hover:text-ink"
                     >
-                      <ExternalLink className="h-3 w-3" />
-                      <span>Abrir PDF</span>
+                      <Globe className="h-3 w-3" />
+                      <span>PDF no Chromium</span>
                     </button>
                   )}
                 </div>
 
                 {detail.has_pdf ? (
                   <div className="relative flex min-h-0 flex-1 flex-col bg-base">
-                    <iframe
-                      key={detail.id}
-                      src={getJobPdfUrl(detail.id)}
-                      title={`Currículo PDF - ${detail.title ?? detail.id}`}
-                      className="h-full w-full flex-1 bg-white"
-                    />
+                    <PdfViewer key={detail.id} url={getJobPdfUrl(detail.id)} className="min-h-0 flex-1" fill />
                     <div className="flex shrink-0 items-center justify-between border-t border-border bg-surface px-3 py-1.5 text-[10.5px] text-ink-muted">
                       <span className="truncate font-mono">
                         {detail.pdf_path ?? `curriculo_${detail.id}.pdf`}
@@ -640,11 +630,11 @@ export function HitlReviewPage({
                       <button
                         type="button"
                         onClick={() =>
-                          void openExternalUrl(getJobPdfUrl(detail.id))
+                          void onLaunchBrowser(getJobPdfUrl(detail.id))
                         }
                         className="shrink-0 text-accent-blue hover:underline"
                       >
-                        Fallback externo
+                        Abrir no Navegador
                       </button>
                     </div>
                   </div>

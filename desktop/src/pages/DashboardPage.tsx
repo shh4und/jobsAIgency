@@ -37,7 +37,6 @@ interface StepConfig {
   label: string;
   description: string;
   icon: ComponentType<{ className?: string }>;
-  primary?: boolean;
 }
 
 const STEP_CONFIGS: StepConfig[] = [
@@ -70,7 +69,6 @@ const STEP_CONFIGS: StepConfig[] = [
     label: "Pipeline Completo",
     description: "Executa ingest → fetch-jd → triage → build-cv",
     icon: Workflow,
-    primary: true,
   },
   {
     step: "apply",
@@ -79,6 +77,31 @@ const STEP_CONFIGS: StepConfig[] = [
     icon: Send,
   },
 ];
+
+interface NumericLimit {
+  key: "max_emails" | "max_jobs" | "concurrency";
+  min: number;
+  max: number;
+  hint: string;
+}
+
+const NUMERIC_LIMITS: Record<NumericLimit["key"], NumericLimit> = {
+  max_emails: { key: "max_emails", min: 1, max: 500, hint: "E-mails lidos no ingest" },
+  max_jobs: { key: "max_jobs", min: 1, max: 500, hint: "Vagas por etapa" },
+  concurrency: { key: "concurrency", min: 1, max: 32, hint: "Chamadas LLM paralelas na triagem" },
+};
+
+/** Returns an error message when the raw value is outside the allowed range (empty = default, valid). */
+function validateNumeric(raw: string, limit: NumericLimit): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!/^\d+$/.test(trimmed)) return "Use apenas números inteiros.";
+  const n = Number.parseInt(trimmed, 10);
+  if (n < limit.min || n > limit.max) {
+    return `Valor deve estar entre ${limit.min} e ${limit.max}.`;
+  }
+  return null;
+}
 
 function parseOptionalInt(value: string): number | null {
   const trimmed = value.trim();
@@ -172,6 +195,17 @@ export function DashboardPage({
   const [refreshing, setRefreshing] = useState(false);
 
   const isRunning = Boolean(pipeline?.running);
+  const numericFields: Array<{
+    limit: NumericLimit;
+    value: string;
+    setValue: (v: string) => void;
+    error: string | null;
+  }> = [
+      { limit: NUMERIC_LIMITS.max_emails, value: maxEmails, setValue: setMaxEmails, error: validateNumeric(maxEmails, NUMERIC_LIMITS.max_emails) },
+      { limit: NUMERIC_LIMITS.max_jobs, value: maxJobs, setValue: setMaxJobs, error: validateNumeric(maxJobs, NUMERIC_LIMITS.max_jobs) },
+      { limit: NUMERIC_LIMITS.concurrency, value: concurrency, setValue: setConcurrency, error: validateNumeric(concurrency, NUMERIC_LIMITS.concurrency) },
+    ];
+  const hasNumericErrors = numericFields.some((f) => f.error !== null);
   const counts = summary?.counts;
   const totalJobs = summary?.total_jobs ?? 0;
   const appliedToday = summary?.applied_today ?? 0;
@@ -194,6 +228,10 @@ export function DashboardPage({
 
   async function handleTrigger(step: PipelineStep) {
     setTriggerError(null);
+    if (hasNumericErrors) {
+      setTriggerError("Corrija os parâmetros numéricos fora dos limites antes de executar.");
+      return;
+    }
     setTriggeringStep(step);
     try {
       const request: PipelineRunRequest = {
@@ -286,9 +324,8 @@ export function DashboardPage({
             <div className="mt-2.5">
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-base">
                 <div
-                  className={`h-full rounded-full transition-all duration-300 ${
-                    dailyPct >= 90 ? "bg-accent-amber" : "bg-accent-emerald"
-                  }`}
+                  className={`h-full rounded-full transition-all duration-300 ${dailyPct >= 90 ? "bg-accent-amber" : "bg-accent-emerald"
+                    }`}
                   style={{ width: `${dailyPct}%` }}
                 />
               </div>
@@ -302,27 +339,24 @@ export function DashboardPage({
           <button
             type="button"
             onClick={onNavigateToHitl}
-            className={`panel-surface group flex flex-col justify-between rounded-xl p-4 text-left transition-colors ${
-              hitlPending > 0
-                ? "border-amber-500/35 hover:border-amber-500/60"
-                : "hover:border-border-strong"
-            }`}
+            className={`panel-surface group flex flex-col justify-between rounded-xl p-4 text-left transition-colors ${hitlPending > 0
+              ? "border-amber-500/35 hover:border-amber-500/60"
+              : "hover:border-border-strong"
+              }`}
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-ink-secondary">
                 Pendentes HITL
               </span>
               <ShieldAlert
-                className={`h-4 w-4 ${
-                  hitlPending > 0 ? "text-accent-amber" : "text-ink-muted"
-                }`}
+                className={`h-4 w-4 ${hitlPending > 0 ? "text-accent-amber" : "text-ink-muted"
+                  }`}
               />
             </div>
             <div className="mt-2.5 flex items-baseline justify-between gap-2">
               <span
-                className={`tabular-nums-mono text-2xl font-semibold tracking-tight ${
-                  hitlPending > 0 ? "text-amber-300" : "text-ink"
-                }`}
+                className={`tabular-nums-mono text-2xl font-semibold tracking-tight ${hitlPending > 0 ? "text-amber-300" : "text-ink"
+                  }`}
               >
                 {loading && !summary ? "…" : hitlPending}
               </span>
@@ -462,50 +496,40 @@ export function DashboardPage({
 
             {/* Numeric inputs */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <label className="block">
-                <span className="mb-1 block font-mono text-[11px] text-ink-secondary">
-                  max_emails
-                </span>
-                <input
-                  type="number"
-                  min={1}
-                  value={maxEmails}
-                  onChange={(e) => setMaxEmails(e.target.value)}
-                  placeholder="Padrão"
-                  disabled={isRunning}
-                  className="tabular-nums-mono w-full rounded-lg border border-border bg-base px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-muted focus:border-accent-blue focus:outline-none disabled:opacity-50"
-                />
-              </label>
-
-              <label className="block">
-                <span className="mb-1 block font-mono text-[11px] text-ink-secondary">
-                  max_jobs
-                </span>
-                <input
-                  type="number"
-                  min={1}
-                  value={maxJobs}
-                  onChange={(e) => setMaxJobs(e.target.value)}
-                  placeholder="Padrão"
-                  disabled={isRunning}
-                  className="tabular-nums-mono w-full rounded-lg border border-border bg-base px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-muted focus:border-accent-blue focus:outline-none disabled:opacity-50"
-                />
-              </label>
-
-              <label className="block">
-                <span className="mb-1 block font-mono text-[11px] text-ink-secondary">
-                  concurrency
-                </span>
-                <input
-                  type="number"
-                  min={1}
-                  value={concurrency}
-                  onChange={(e) => setConcurrency(e.target.value)}
-                  placeholder="Padrão"
-                  disabled={isRunning}
-                  className="tabular-nums-mono w-full rounded-lg border border-border bg-base px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-muted focus:border-accent-blue focus:outline-none disabled:opacity-50"
-                />
-              </label>
+              {numericFields.map(({ limit, value, setValue, error }) => (
+                <label key={limit.key} className="block">
+                  <span className="mb-1 flex items-baseline justify-between gap-2">
+                    <span className="font-mono text-[11px] text-ink-secondary">
+                      {limit.key}
+                    </span>
+                    <span className="tabular-nums-mono text-[10px] text-ink-muted">
+                      {limit.min}–{limit.max}
+                    </span>
+                  </span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={limit.min}
+                    max={limit.max}
+                    step={1}
+                    value={value}
+                    onChange={(e) => setValue(e.target.value)}
+                    placeholder={`Padrão (.env)`}
+                    disabled={isRunning}
+                    aria-invalid={error !== null}
+                    className={`tabular-nums-mono w-full rounded-lg border bg-base px-3 py-2 text-sm text-ink placeholder:text-ink-muted focus:outline-none disabled:opacity-50 ${error
+                      ? "border-rose-500/60 focus:border-rose-400"
+                      : "border-border focus:border-accent-blue"
+                      }`}
+                  />
+                  <span
+                    className={`mt-1 block text-[10.5px] ${error ? "text-rose-300" : "text-ink-muted"
+                      }`}
+                  >
+                    {error ?? `${limit.hint}.`}
+                  </span>
+                </label>
+              ))}
             </div>
 
             {/* Boolean toggles */}
@@ -520,18 +544,17 @@ export function DashboardPage({
               ).map(([key, checked, setter]) => (
                 <label
                   key={key}
-                  className={`inline-flex cursor-pointer select-none items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
-                    checked
-                      ? "border-blue-500/40 bg-blue-500/15 text-blue-200"
-                      : "border-border bg-base/80 text-ink-secondary hover:border-border-strong"
-                  } ${isRunning ? "pointer-events-none opacity-50" : ""}`}
+                  className={`inline-flex cursor-pointer select-none items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${checked
+                    ? "border-blue-500/40 bg-blue-500/15 text-blue-200"
+                    : "border-border bg-base/80 text-ink-secondary hover:border-border-strong"
+                    } ${isRunning ? "pointer-events-none opacity-50" : ""}`}
                 >
                   <input
                     type="checkbox"
                     checked={checked}
                     onChange={(e) => setter(e.target.checked)}
                     disabled={isRunning}
-                    className="h-3.5 w-3.5 rounded border-border bg-base accent-blue-500"
+                    className="h-4 w-4"
                   />
                   <span className="font-mono text-[11px]">{key}</span>
                 </label>
@@ -558,11 +581,10 @@ export function DashboardPage({
                     type="button"
                     disabled={disabled}
                     onClick={() => void handleTrigger(cfg.step)}
-                    className={`flex flex-col items-start rounded-lg border p-3 text-left transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
-                      cfg.primary
-                        ? "border-blue-500/45 bg-blue-500/15 text-ink hover:bg-blue-500/25"
-                        : "border-border bg-base/80 text-ink hover:border-border-strong hover:bg-elevated/80"
-                    }`}
+                    className={`flex flex-col items-start rounded-lg border p-3 text-left transition-all disabled:cursor-not-allowed disabled:opacity-50 ${busyThis
+                      ? "border-blue-500/45 bg-blue-500/15 text-ink"
+                      : "border-border bg-base/80 text-ink hover:border-border-strong hover:bg-elevated/80"
+                      }`}
                   >
                     <div className="flex w-full items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
@@ -570,9 +592,8 @@ export function DashboardPage({
                           <Loader2 className="h-4 w-4 animate-spin text-accent-blue" />
                         ) : (
                           <Icon
-                            className={`h-4 w-4 ${
-                              cfg.primary ? "text-blue-300" : "text-accent-cyan"
-                            }`}
+                            className={`h-4 w-4 ${"text-accent-cyan"
+                              }`}
                           />
                         )}
                         <span className="text-xs font-semibold">

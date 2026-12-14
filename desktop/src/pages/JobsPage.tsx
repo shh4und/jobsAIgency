@@ -5,7 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
-  ExternalLink,
+  FileArchive,
   FileText,
   Filter,
   Globe,
@@ -23,7 +23,10 @@ import {
   StatusBadge,
 } from "../components/StatusBadge";
 import { ApiError, api, getJobPdfUrl } from "../lib/api";
-import { openExternalUrl } from "../lib/tauri";
+import { revealInFileManager } from "../lib/tauri";
+import { CopyableText } from "../components/CopyableText";
+import { PdfViewer } from "../components/PdfViewer";
+import { Select } from "../components/Select";
 import {
   JOB_STATUSES,
   SOURCE_PLATFORMS,
@@ -271,14 +274,14 @@ export function JobsPage({
           {/* Platform select */}
           <div className="flex items-center gap-1.5">
             <Filter className="h-3.5 w-3.5 text-ink-muted" />
-            <select
+            <Select
               value={platformFilter}
               onChange={(e) => {
                 setPlatformFilter(e.target.value as SourcePlatform | "all");
                 setOffset(0);
               }}
               aria-label="Filtrar por plataforma"
-              className="rounded-lg border border-border bg-base px-2.5 py-1.5 text-xs text-ink focus:border-accent-blue focus:outline-none"
+              className="min-w-[165px] rounded-lg border border-border bg-base px-2.5 py-1.5 text-xs text-ink focus:border-accent-blue focus:outline-none"
             >
               <option value="all">Todas plataformas</option>
               {SOURCE_PLATFORMS.map((p) => (
@@ -286,7 +289,7 @@ export function JobsPage({
                   {PLATFORM_LABELS[p]}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
 
           <button
@@ -314,11 +317,10 @@ export function JobsPage({
               setStatusFilter("ALL");
               setOffset(0);
             }}
-            className={`shrink-0 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
-              statusFilter === "ALL"
-                ? "border-blue-500/45 bg-blue-500/15 text-blue-200"
-                : "border-border bg-base/70 text-ink-secondary hover:bg-elevated hover:text-ink"
-            }`}
+            className={`shrink-0 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${statusFilter === "ALL"
+              ? "border-blue-500/45 bg-blue-500/15 text-blue-200"
+              : "border-border bg-base/70 text-ink-secondary hover:bg-elevated hover:text-ink"
+              }`}
           >
             Todas
           </button>
@@ -333,11 +335,10 @@ export function JobsPage({
                   setStatusFilter(st);
                   setOffset(0);
                 }}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
-                  active
-                    ? meta.badgeClass
-                    : "border-border bg-base/70 text-ink-secondary hover:bg-elevated hover:text-ink"
-                }`}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${active
+                  ? meta.badgeClass
+                  : "border-border bg-base/70 text-ink-secondary hover:bg-elevated hover:text-ink"
+                  }`}
               >
                 <span className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`} />
                 <span>{meta.shortLabel}</span>
@@ -381,11 +382,10 @@ export function JobsPage({
                       key={job.id}
                       type="button"
                       onClick={() => setSelectedJobId(job.id)}
-                      className={`w-full rounded-lg border p-3 text-left transition-colors ${
-                        selected
-                          ? "border-blue-500/50 bg-elevated shadow-xs"
-                          : "border-border/80 bg-surface/80 hover:border-border-strong hover:bg-elevated/60"
-                      }`}
+                      className={`w-full rounded-lg border p-3 text-left transition-colors ${selected
+                        ? "border-blue-500/50 bg-elevated shadow-xs"
+                        : "border-border/80 bg-surface/80 hover:border-border-strong hover:bg-elevated/60"
+                        }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <h3 className="line-clamp-2 text-[13px] font-medium leading-snug text-ink">
@@ -480,79 +480,58 @@ export function JobsPage({
             </div>
           ) : detail ? (
             <div className="mx-auto max-w-4xl space-y-4">
-              {/* Header & External actions */}
+              {/* Header & actions */}
               <div className="panel-surface rounded-xl p-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-[260px] flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <StatusBadge status={detail.status} size="md" />
-                      <PlatformBadge platform={detail.source_platform} />
-                      <span className="tabular-nums-mono rounded border border-border bg-base px-1.5 py-0.5 text-[10px] text-ink-muted">
-                        ID: {detail.id}
-                      </span>
-                    </div>
-                    <h2 className="mt-2 text-base font-semibold text-ink">
-                      {detail.title || "Vaga sem título"}
-                    </h2>
-                    <p className="mt-0.5 text-sm text-ink-secondary">
-                      {detail.company || "Empresa não informada"}
-                    </p>
-                  </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusBadge status={detail.status} size="md" />
+                  <PlatformBadge platform={detail.source_platform} />
+                </div>
+                <h2 className="mt-2 break-words text-base font-semibold text-ink">
+                  {detail.title || "Vaga sem título"}
+                </h2>
+                <p className="mt-0.5 text-sm text-ink-secondary">
+                  {detail.company || "Empresa não informada"}
+                </p>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      title="Abre a vaga no Chromium persistente"
-                      onClick={() =>
-                        void onLaunchBrowser(
-                          detail.hitl_url || detail.canonical_url,
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/12 px-2.5 py-1.5 text-xs font-medium text-cyan-200 transition-colors hover:bg-cyan-500/20"
-                    >
-                      <Globe className="h-3.5 w-3.5" />
-                      <span>Abrir Chromium</span>
-                    </button>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    title="Abre a vaga no Chromium persistente"
+                    onClick={() =>
+                      void onLaunchBrowser(detail.hitl_url || detail.canonical_url)
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/12 px-2.5 py-1.5 text-xs font-medium text-cyan-200 transition-colors hover:bg-cyan-500/20"
+                  >
+                    <Globe className="h-3.5 w-3.5" />
+                    <span>Abrir Link da Vaga</span>
+                  </button>
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void openExternalUrl(
-                          detail.hitl_url || detail.canonical_url,
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-border-strong bg-elevated px-2.5 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-hover"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      <span>Abrir URL</span>
-                    </button>
-
-                    {detail.has_pdf && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => setShowInlinePdf((v) => !v)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/35 bg-violet-500/15 px-2.5 py-1.5 text-xs font-medium text-violet-200 transition-colors hover:bg-violet-500/25"
-                        >
-                          <FileText className="h-3.5 w-3.5" />
-                          <span>
-                            {showInlinePdf ? "Ocultar PDF" : "Preview PDF"}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void openExternalUrl(getJobPdfUrl(detail.id))
+                  {detail.has_pdf && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setShowInlinePdf((v) => !v)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/35 bg-violet-500/15 px-2.5 py-1.5 text-xs font-medium text-violet-200 transition-colors hover:bg-violet-500/25"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        <span>{showInlinePdf ? "Ocultar PDF" : "Preview PDF"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!detail.pdf_path}
+                        onClick={() => {
+                          if (detail.pdf_path) {
+                            void revealInFileManager(detail.pdf_path);
                           }
-                          title="Abrir PDF em janela externa"
-                          className="inline-flex items-center gap-1 rounded-lg border border-border bg-base px-2 py-1.5 text-xs text-ink-secondary transition-colors hover:bg-hover hover:text-ink"
-                        >
-                          <ExternalLink className="h-3 w-3" />
-                          <span>PDF</span>
-                        </button>
-                      </>
-                    )}
-                  </div>
+                        }}
+                        title="Abrir pasta do PDF no gerenciador de arquivos do sistema"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-base px-2.5 py-1.5 text-xs text-ink-secondary transition-colors hover:bg-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <FileArchive className="h-3.5 w-3.5" />
+                        <span>PDF no Gerenciador de Arquivos</span>
+                      </button>
+                    </>
+                  )}
                 </div>
 
                 {/* Metadata row */}
@@ -591,8 +570,9 @@ export function JobsPage({
                   </div>
                 </div>
 
-                <div className="mt-2 truncate font-mono text-[10.5px] text-ink-muted">
-                  {detail.canonical_url}
+                <div className="mt-3 flex flex-col gap-1.5">
+                  <CopyableText label="URL" value={detail.canonical_url} />
+                  <CopyableText label="ID" value={detail.id} />
                 </div>
               </div>
 
@@ -647,20 +627,21 @@ export function JobsPage({
                 </div>
 
                 <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <select
+                  <Select
                     value={statusDraft}
                     onChange={(e) =>
                       setStatusDraft(e.target.value as JobStatus)
                     }
                     disabled={updatingStatus}
-                    className="rounded-lg border border-border bg-base px-2.5 py-1.5 text-xs text-ink focus:border-accent-blue focus:outline-none"
+                    aria-label="Selecionar novo status"
+                    className="min-w-[235px] rounded-lg border border-border bg-base px-2.5 py-1.5 text-xs text-ink focus:border-accent-blue focus:outline-none"
                   >
                     {JOB_STATUSES.map((st) => (
                       <option key={st} value={st}>
                         {JOB_STATUS_META[st].label} ({st})
                       </option>
                     ))}
-                  </select>
+                  </Select>
 
                   <input
                     type="text"
@@ -686,11 +667,10 @@ export function JobsPage({
 
                 {actionFeedback && (
                   <p
-                    className={`mt-2 text-xs ${
-                      actionFeedback.kind === "ok"
-                        ? "text-emerald-300"
-                        : "text-rose-300"
-                    }`}
+                    className={`mt-2 text-xs ${actionFeedback.kind === "ok"
+                      ? "text-emerald-300"
+                      : "text-rose-300"
+                      }`}
                   >
                     {actionFeedback.text}
                   </p>
@@ -706,56 +686,51 @@ export function JobsPage({
                     </span>
                     <button
                       type="button"
-                      onClick={() =>
-                        void openExternalUrl(getJobPdfUrl(detail.id))
-                      }
-                      className="text-xs text-accent-blue hover:underline"
+                      onClick={() => void onLaunchBrowser(getJobPdfUrl(detail.id))}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/12 px-2.5 py-1 text-xs font-medium text-cyan-200 transition-colors hover:bg-cyan-500/20"
                     >
-                      Abrir externamente
+                      <Globe className="h-3.5 w-3.5" />
+                      <span>Abrir no Chromium</span>
                     </button>
                   </div>
-                  <iframe
-                    src={getJobPdfUrl(detail.id)}
-                    title={`Currículo PDF - ${detail.title ?? detail.id}`}
-                    className="h-[520px] w-full bg-white"
-                  />
+                  <PdfViewer url={getJobPdfUrl(detail.id)} className="h-[600px]" />
                 </div>
               )}
 
               {/* Triage reasoning & Missing requirements */}
               {(detail.triage_reasoning ||
                 detail.missing_requirements.length > 0) && (
-                <div className="panel-surface space-y-3 rounded-xl p-4">
-                  {detail.triage_reasoning && (
-                    <div>
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-secondary">
-                        Análise da Triagem
-                      </h3>
-                      <p className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-ink">
-                        {detail.triage_reasoning}
-                      </p>
-                    </div>
-                  )}
-
-                  {detail.missing_requirements.length > 0 && (
-                    <div>
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-secondary">
-                        Requisitos Ausentes ({detail.missing_requirements.length})
-                      </h3>
-                      <div className="mt-1.5 flex flex-wrap gap-1.5">
-                        {detail.missing_requirements.map((req, idx) => (
-                          <span
-                            key={`${req}-${idx}`}
-                            className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-200"
-                          >
-                            {req}
-                          </span>
-                        ))}
+                  <div className="panel-surface space-y-3 rounded-xl p-4">
+                    {detail.triage_reasoning && (
+                      <div>
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-secondary">
+                          Análise da Triagem
+                        </h3>
+                        <p className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-ink">
+                          {detail.triage_reasoning}
+                        </p>
                       </div>
-                    </div>
-                  )}
-                </div>
-              )}
+                    )}
+
+                    {detail.missing_requirements.length > 0 && (
+                      <div>
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-secondary">
+                          Requisitos Ausentes ({detail.missing_requirements.length})
+                        </h3>
+                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          {detail.missing_requirements.map((req, idx) => (
+                            <span
+                              key={`${req}-${idx}`}
+                              className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-200"
+                            >
+                              {req}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
               {/* ATS Details */}
               {detail.ats_details &&
