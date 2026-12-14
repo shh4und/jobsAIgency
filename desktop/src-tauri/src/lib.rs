@@ -1,5 +1,4 @@
 pub mod sidecar;
-pub mod window_layout;
 
 use tauri::{Manager, RunEvent};
 
@@ -17,8 +16,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             sidecar::backend_status,
             sidecar::restart_backend,
-            window_layout::position_window_left_half,
-            window_layout::get_right_half_bounds,
         ])
         .build(tauri::generate_context!())
         .expect("error while building job-agent Tauri application");

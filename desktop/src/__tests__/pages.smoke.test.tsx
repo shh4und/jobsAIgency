@@ -347,8 +347,6 @@ vi.mock("../lib/ws", () => ({
 
 vi.mock("../lib/tauri", () => ({
   isTauri: () => false,
-  positionWindowLeftHalf: vi.fn(async () => null),
-  getRightHalfBounds: vi.fn(async () => null),
   getBackendStatus: vi.fn(async () => null),
   restartBackend: vi.fn(async () => undefined),
   notifyDesktop: vi.fn(async () => undefined),
@@ -564,6 +562,14 @@ describe("Desktop UI rendering smoke tests", () => {
 
     await waitFor(() => {
       expect(screen.getByText(/Revisão HITL: Senior Python Engineer/)).toBeTruthy();
+    });
+
+    // Launch Chromium in normal window mode (no screen bounds)
+    fireEvent.click(screen.getByText("Abrir Chromium"));
+    await waitFor(() => {
+      expect(apiMock.launchBrowser).toHaveBeenCalledWith({
+        url: "https://www.linkedin.com/jobs/",
+      });
     });
 
     // Navigate to Settings via Sidebar

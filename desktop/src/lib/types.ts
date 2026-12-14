@@ -463,10 +463,6 @@ export interface ServicesHealth {
 
 export interface BrowserLaunchRequest {
   url?: string;
-  width?: number | null;
-  height?: number | null;
-  x?: number | null;
-  y?: number | null;
   cdp_port?: number | null;
 }
 
@@ -530,13 +526,6 @@ export type WsIncomingMessage =
 // ---------------------------------------------------------------------------
 // Tauri IPC Models
 // ---------------------------------------------------------------------------
-
-export interface WindowBounds {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
 
 export interface BackendSidecarStatus {
   running: boolean;

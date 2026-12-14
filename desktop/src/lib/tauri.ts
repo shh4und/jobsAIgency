@@ -1,6 +1,6 @@
-import type { BackendSidecarStatus, WindowBounds } from "./types";
+import type { BackendSidecarStatus } from "./types";
 
-export type { BackendSidecarStatus, WindowBounds };
+export type { BackendSidecarStatus };
 
 /**
  * Returns true when running inside the Tauri v2 WebView shell.
@@ -19,23 +19,6 @@ async function invokeTauri<T>(
   }
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<T>(command, args);
-}
-
-/**
- * Moves/resizes the Tauri window to the left 50% of the active monitor
- * and returns the right 50% screen bounds for launching Chromium side-by-side.
- * Returns null when running in a standard browser.
- */
-export async function positionWindowLeftHalf(): Promise<WindowBounds | null> {
-  return invokeTauri<WindowBounds>("position_window_left_half");
-}
-
-/**
- * Returns the right 50% screen bounds of the active monitor without moving the app window.
- * Returns null when running in a standard browser.
- */
-export async function getRightHalfBounds(): Promise<WindowBounds | null> {
-  return invokeTauri<WindowBounds>("get_right_half_bounds");
 }
 
 /**
