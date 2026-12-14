@@ -1,5 +1,5 @@
 import {
-  Columns2,
+  Globe,
   Loader2,
   Play,
   Square,
@@ -41,7 +41,7 @@ export interface TopBarProps {
   cancellingPipeline: boolean;
   onRunPipeline: () => void;
   onCancelPipeline: () => void;
-  onLaunchSplitChromium: () => void;
+  onLaunchChromium: () => void;
   onOpenSession?: (sessionId: string) => void;
 }
 
@@ -54,7 +54,7 @@ export function TopBar({
   cancellingPipeline,
   onRunPipeline,
   onCancelPipeline,
-  onLaunchSplitChromium,
+  onLaunchChromium,
   onOpenSession,
 }: TopBarProps) {
   const viewInfo = VIEW_META[activeView];
@@ -73,7 +73,7 @@ export function TopBar({
         </p>
       </div>
 
-      {/* Right: Pipeline controls & Chromium 50/50 */}
+      {/* Right: Pipeline controls & Chromium */}
       <div className="flex shrink-0 items-center gap-2">
         {isRunning && activeTask ? (
           <div className="flex items-center gap-2 rounded-lg border border-blue-500/30 bg-blue-500/10 px-2.5 py-1.5">
@@ -126,16 +126,16 @@ export function TopBar({
         <button
           type="button"
           disabled={launchingBrowser}
-          onClick={onLaunchSplitChromium}
-          title="Posiciona o app na metade esquerda e abre o Chromium persistente na metade direita"
+          onClick={onLaunchChromium}
+          title="Abre o Chromium persistente em uma janela normal"
           className="inline-flex items-center gap-1.5 rounded-lg border border-border-strong bg-elevated px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-60"
         >
           {launchingBrowser ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-cyan" />
           ) : (
-            <Columns2 className="h-3.5 w-3.5 text-accent-cyan" />
+            <Globe className="h-3.5 w-3.5 text-accent-cyan" />
           )}
-          <span>Chromium 50/50</span>
+          <span>Abrir Chromium</span>
         </button>
       </div>
     </header>

@@ -4,11 +4,11 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  Columns2,
   Copy,
   ExternalLink,
   FileText,
   Filter,
+  Globe,
   Loader2,
   RefreshCw,
   Search,
@@ -502,6 +502,7 @@ export function JobsPage({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      title="Abre a vaga no Chromium persistente"
                       onClick={() =>
                         void onLaunchBrowser(
                           detail.hitl_url || detail.canonical_url,
@@ -509,8 +510,8 @@ export function JobsPage({
                       }
                       className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/12 px-2.5 py-1.5 text-xs font-medium text-cyan-200 transition-colors hover:bg-cyan-500/20"
                     >
-                      <Columns2 className="h-3.5 w-3.5" />
-                      <span>Chromium 50/50</span>
+                      <Globe className="h-3.5 w-3.5" />
+                      <span>Abrir Chromium</span>
                     </button>
 
                     <button

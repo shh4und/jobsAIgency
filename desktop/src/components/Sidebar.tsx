@@ -100,7 +100,7 @@ export function Sidebar({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <span className="truncate text-sm font-semibold tracking-tight text-ink">
-              job-agent
+              Jobs AI-gency
             </span>
             <span className="rounded border border-border bg-elevated px-1 py-0.5 font-mono text-[9px] text-ink-muted">
               {inTauri ? "APP" : "WEB"}
@@ -125,11 +125,10 @@ export function Sidebar({
               key={item.id}
               type="button"
               onClick={() => onSelectView(item.id)}
-              className={`group relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition-colors ${
-                isActive
-                  ? "bg-elevated text-ink shadow-xs"
-                  : "text-ink-secondary hover:bg-hover/70 hover:text-ink"
-              }`}
+              className={`group relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition-colors ${isActive
+                ? "bg-elevated text-ink shadow-xs"
+                : "text-ink-secondary hover:bg-hover/70 hover:text-ink"
+                }`}
             >
               {isActive && (
                 <span
@@ -138,11 +137,10 @@ export function Sidebar({
                 />
               )}
               <Icon
-                className={`h-4 w-4 shrink-0 transition-colors ${
-                  isActive
-                    ? "text-accent-blue"
-                    : "text-ink-muted group-hover:text-ink-secondary"
-                }`}
+                className={`h-4 w-4 shrink-0 transition-colors ${isActive
+                  ? "text-accent-blue"
+                  : "text-ink-muted group-hover:text-ink-secondary"
+                  }`}
               />
               <span className="flex-1 truncate">{item.label}</span>
 

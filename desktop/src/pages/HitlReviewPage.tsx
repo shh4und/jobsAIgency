@@ -3,10 +3,10 @@ import {
   Building2,
   Check,
   CheckCircle2,
-  Columns2,
   Copy,
   ExternalLink,
   FileText,
+  Globe,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -141,7 +141,7 @@ export function HitlReviewPage({
       await onLaunchBrowser(detail.hitl_url || detail.canonical_url);
       setFeedback({
         kind: "ok",
-        text: "Vaga aberta no Chromium lado a lado.",
+        text: "Vaga aberta no Chromium.",
       });
     } catch (err) {
       setFeedback({
@@ -409,9 +409,9 @@ export function HitlReviewPage({
                     {busyAction === "browser" ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
-                      <Columns2 className="h-3.5 w-3.5" />
+                      <Globe className="h-3.5 w-3.5" />
                     )}
-                    <span>Abrir no Chromium</span>
+                    <span>Abrir Chromium</span>
                   </button>
 
                   <button

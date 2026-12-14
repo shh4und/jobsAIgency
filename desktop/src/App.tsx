@@ -8,7 +8,6 @@ import {
   getBackendStatus,
   isTauri,
   notifyDesktop,
-  positionWindowLeftHalf,
   restartBackend,
 } from "./lib/tauri";
 import type {
@@ -368,22 +367,11 @@ export default function App() {
     async (url?: string) => {
       setLaunchingBrowser(true);
       try {
-        const bounds = await positionWindowLeftHalf().catch(() => null);
         const targetUrl = url?.trim() || DEFAULT_BROWSER_URL;
-        await api.launchBrowser({
-          url: targetUrl,
-          ...(bounds
-            ? {
-                x: bounds.x,
-                y: bounds.y,
-                width: bounds.width,
-                height: bounds.height,
-              }
-            : {}),
-        });
+        await api.launchBrowser({ url: targetUrl });
         showToast({
           kind: "info",
-          title: "Chromium 50/50 iniciado",
+          title: "Chromium iniciado",
           body: targetUrl,
         });
       } catch (err) {
@@ -545,7 +533,7 @@ export default function App() {
           cancellingPipeline={cancellingPipeline}
           onRunPipeline={() => void handleQuickRunPipeline()}
           onCancelPipeline={() => void handleCancelPipeline()}
-          onLaunchSplitChromium={() => void handleLaunchBrowser().catch(() => {})}
+          onLaunchChromium={() => void handleLaunchBrowser().catch(() => {})}
           onOpenSession={handleNavigateToSession}
         />
 
