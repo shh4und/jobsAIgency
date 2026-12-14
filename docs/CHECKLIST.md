@@ -1,7 +1,7 @@
 # Checklist de Verificação, Dívidas Técnicas e Backlog — `job-agent`
 
 > Lista prática para acompanhar o que já está validado, o que falta testar ao vivo e quais ajustes técnicos preparar antes de consolidar novas releases.
-> Consulte a visão completa em [ARCHITECTURE.md](ARCHITECTURE.md).
+> Consulte a visão completa em [ARCHITECTURE.md](ARCHITECTURE.md) e o rascunho de planos futuros em [docs/plans/2026-12-14-product-evolution-extension-and-i18n.md](plans/2026-12-14-product-evolution-extension-and-i18n.md).
 
 ---
 
@@ -12,12 +12,16 @@
 - [ ] `data/perfil.json` validado pelo `CandidateProfile` v2 (incluindo `personal.zip_code`, `personal.phone` em E.164 `+55...`, `target_seniority` e `strict_constraints`).
 - [ ] Chromium persistente (`CHROMIUM_USER_DATA_DIR`) logado nas sessões do LinkedIn, Glassdoor, Indeed e Gupy.
 - [ ] Repositório irmão `Resume-Matcher` presente em `../Resume-Matcher` (`apps/backend` + `apps/frontend`) e configurado com `api_base: "http://127.0.0.1:8787/api/v1"`.
-- [ ] Suíte automatizada verde (`79` testes): `.venv/bin/python -m unittest discover -s tests -v`.
+- [ ] Suíte Python verde (`84` testes em 7 arquivos): `.venv/bin/python -m unittest discover -s tests -v`.
+- [ ] Suíte Desktop verde (`13` testes Vitest + `4` testes Rust): `npm --prefix desktop run typecheck`, `npm --prefix desktop test`, `npm --prefix desktop run build` e `cargo test --offline --manifest-path desktop/src-tauri/Cargo.toml`.
 
 ---
 
-## 2. Testes Ao Vivo Pendentes (QA em Produção / Navegador Real)
+## 2. Testes Ao Vivo Pendentes (QA em Produção / App Desktop + Navegador Real)
 
+- [ ] **App Desktop Tauri (`npm --prefix desktop run tauri dev`):**
+  - Confirmar autostart do sidecar `main.py serve` em `127.0.0.1:8788`, status WebSocket conectado no `Sidebar`/`LiveLogDrawer` e desligamento limpo ao fechar a janela.
+  - Disparar etapa pelo `DashboardPage`, validar logs ao vivo, abrir Chromium pelo `TopBar` / `JobsPage` em janela normal, testar preview inline via `PdfViewer` (`pdfjs-dist`), botão de revelar PDF no gerenciador de arquivos (`revealItemInDir`) e notificação desktop quando uma vaga entrar em `HITL_PENDING`.
 - [ ] **InHire — Formulário completo após remoção do corte (`Jump`, `f9e82b2edb04`):**
   - Rodar `uv run main.py apply --retry-hitl --job-id f9e82b2edb04f634b654a6f086ec7ee8c854f1808c5fd2327c6b09b13b018514`.
   - Confirmar no transcript que o agente chamou `bu.state(max=30000)` / `js(...)` ao detectar `cut here`, preencheu `Nome`, `E-mail`, `Celular (+55)`, `LinkedIn`, `CEP`, `Currículo` e `Pretensão`, e verificou se o botão de envio deixou de estar `disabled` (ou reportou reCAPTCHA no HITL).
@@ -43,20 +47,31 @@
 
 - [ ] Criar `.env.example` (sem segredos) e `data/perfil.example.json` versionados para onboarding.
 - [ ] Corrigir `[project.scripts]` em [pyproject.toml](../pyproject.toml) (`job-agent = "main:main"` ou empacotar sob `src/job_agent`).
-- [ ] Declarar `starlette`, `uvicorn` e `pillow` explicitamente em `dependencies` no [pyproject.toml](../pyproject.toml).
+- [ ] Declarar `pillow` explicitamente em `dependencies` no [pyproject.toml](../pyproject.toml) (`starlette`, `uvicorn` e `websockets` já incluídos).
 - [ ] Revisar se `ANONYMIZED_TELEMETRY=false` deve ser injetado por padrão antes de importar `browser_use`.
-- [ ] Configurar `ruff` (lint + formatação) e `mypy`/`pyright` no projeto e adicionar workflow de CI (GitHub Actions) rodando testes offline a cada PR.
-- [ ] Avaliar adição de subcomando ou script para checar/parar processos em background (`:8787`, `:8000`, `:3000`).
-- [ ] Garantir que `git status` não tenha arquivos temporários ou dados sensíveis e validar os `79/79` testes antes do Pull Request.
+- [ ] Configurar `ruff` (lint + formatação) e `mypy`/`pyright` no projeto e adicionar workflow de CI (GitHub Actions) rodando testes Python offline, Vitest e `cargo test` a cada PR.
+- [ ] Avaliar subcomando ou controle na UI para inspecionar/parar processos auxiliares em background (`:8787`, `:8000`, `:3000`).
+- [ ] Garantir que `git status` não tenha arquivos temporários ou dados sensíveis e validar todos os testes (`84` Python + `13` Frontend + `4` Rust) antes do Pull Request.
 
 ---
 
-## 4. Backlog de Features Futuras
+## 4. Backlog de Features Futuras & Ideias Exploratórias (Não Definitivo)
 
-- [ ] **Telemetria consolidada no SQLite:** gravar custo USD, tokens e modelo por etapa (`triage`, `build-cv`, `apply`) e exibir resumo financeiro em `uv run main.py status`.
+### Melhorias Técnicas do Pipeline
+- [ ] **Telemetria consolidada no SQLite:** gravar custo USD, tokens e modelo por etapa (`triage`, `build-cv`, `apply`) e exibir resumo financeiro em `status` e no Dashboard.
 - [ ] **Concorrência controlada no `build-cv`:** adicionar `--concurrency` também na geração/exportação de CVs.
-- [ ] **CLI para reprocessamento:** `fetch-jd --refresh-platform` / `--retry-errors` e comando para marcar/inspecionar `HITL_PENDING` direto no terminal.
-- [ ] **Playbooks dedicados por ATS:** adaptadores leves para `*.inhire.app`, `smartapply.indeed.com`, `*.gupy.io`, Greenhouse e Lever.
-- [ ] **Notificações de HITL:** alerta desktop/webhook quando uma candidatura pausar esperando revisão humana ou resolução de CAPTCHA.
-- [ ] **Painel de Auditoria HITL (Web local ou MCP App):** visualização lado a lado da JD limpa, score ATS, PDF gerado e estado capturado da página.
+- [ ] **Reprocessamento seletivo:** `fetch-jd --refresh-platform` / `--retry-errors` em CLI e ação equivalente na UI.
+- [ ] **Playbooks modulares por ATS:** adaptadores dedicados e testáveis para `*.inhire.app`, `smartapply.indeed.com`, `*.gupy.io`, `boards.greenhouse.io` e `jobs.lever.co`.
 - [ ] **Novas fontes de ingestão:** conectores além do Gmail (RSS, webhooks, APIs públicas de ATS).
+
+### Evolução Exploratória (Extensão Chrome, i18n PT-BR/EN e Produto)
+> Detalhes em [docs/plans/2026-12-14-product-evolution-extension-and-i18n.md](plans/2026-12-14-product-evolution-extension-and-i18n.md) — itens em aberto sujeitos a revisão ou descarte.
+
+- [ ] **Endpoint local de ingestão por URL (`POST /api/ingest/urls`):** receber lista de links em `127.0.0.1:8788` e encaminhar direto ao `LinkResolver` + deduplicação `sha256(canonical_url)`.
+- [ ] **Extensão Chrome Manifest V3 gratuita (ingestão 1-clique sem OAuth):**
+  - Capturar **apenas atributos `href`** em memória no `mail.google.com/*` (restrito via `host_permissions` / `activeTab`) sem ler/armazenar corpo ou remetente e enviando somente para `127.0.0.1`.
+  - Manter `gmail_client.py` para execução headless/avançada sem aba aberta.
+- [ ] **Internacionalização (i18n) do App Desktop:** traduzir interface React (`pt-BR` / `en`) com troca de idioma configurável.
+- [ ] **Perfis e Currículos Base Bilíngues (`PT-BR` + `EN`):** suportar dois currículos base (português e inglês), detecção/override do idioma da vaga e roteamento automático no `build-cv` e `apply`.
+- [ ] **Posicionamento e Compliance:** manter comunicação e UX centradas em **assistente local HITL** (não disparo em massa autônomo) e BYOK (*Bring Your Own Key*).
+- [ ] **Empacotamento Tauri Zero-Setup & Distribuição (hipótese pós-tração):** avaliar runtime embarcado/instaladores com *auto-update* e eventual modelo Open-Core / *Job Hunt Pass* via *Merchant of Record* (Polar.sh / LemonSqueezy / Stripe) apenas se houver validação orgânica recorrente.
