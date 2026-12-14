@@ -266,10 +266,6 @@ def create_app(
             result = launch_browser_session(
                 settings,
                 url=str(body.get("url") or "https://www.linkedin.com/jobs/"),
-                width=body.get("width"),
-                height=body.get("height"),
-                x=body.get("x"),
-                y=body.get("y"),
                 cdp_port=body.get("cdp_port"),
             )
             return JSONResponse(result)

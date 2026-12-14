@@ -519,13 +519,9 @@ def launch_browser_session(
     settings: Settings,
     *,
     url: str = "https://www.linkedin.com/jobs/",
-    width: int | None = None,
-    height: int | None = None,
-    x: int | None = None,
-    y: int | None = None,
     cdp_port: int | None = None,
 ) -> dict[str, Any]:
-    """Abre o Chromium persistente dedicado (login manual ou janela lado a lado)."""
+    """Abre o Chromium persistente dedicado em janela normal (login manual ou navegação)."""
     exec_path = settings.CHROMIUM_EXECUTABLE_PATH
     if exec_path is None or not exec_path.exists():
         raise FileNotFoundError(
@@ -539,10 +535,6 @@ def launch_browser_session(
         "--password-store=basic",
         "--disable-blink-features=AutomationControlled",
     ]
-    if width and height:
-        cmd.append(f"--window-size={int(width)},{int(height)}")
-    if x is not None and y is not None:
-        cmd.append(f"--window-position={int(x)},{int(y)}")
     if cdp_port is not None:
         cmd.append(f"--remote-debugging-port={int(cdp_port)}")
     if url:
