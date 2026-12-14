@@ -188,7 +188,6 @@ export function DashboardPage({
   const [dryRun, setDryRun] = useState(false);
   const [retryHitl, setRetryHitl] = useState(false);
   const [retryErrors, setRetryErrors] = useState(false);
-  const [headless, setHeadless] = useState(false);
 
   const [triggeringStep, setTriggeringStep] = useState<PipelineStep | null>(null);
   const [triggerError, setTriggerError] = useState<string | null>(null);
@@ -242,7 +241,6 @@ export function DashboardPage({
         dry_run: dryRun,
         retry_hitl: retryHitl,
         retry_errors: retryErrors,
-        headless,
       };
       await onRunStep(request);
     } catch (err) {
@@ -539,7 +537,6 @@ export function DashboardPage({
                   ["dry_run", dryRun, setDryRun],
                   ["retry_hitl", retryHitl, setRetryHitl],
                   ["retry_errors", retryErrors, setRetryErrors],
-                  ["headless", headless, setHeadless],
                 ] as const
               ).map(([key, checked, setter]) => (
                 <label

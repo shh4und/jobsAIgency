@@ -258,7 +258,6 @@ interface EnvFormDraft {
   CHROMIUM_USER_DATA_DIR: string;
   CHROMIUM_EXECUTABLE_PATH: string;
   BROWSER_CDP_URL: string;
-  HEADLESS: boolean;
   SCRAPER_MIN_DELAY_SECONDS: string;
   SCRAPER_MAX_DELAY_SECONDS: string;
   SCRAPER_NAV_TIMEOUT_MS: string;
@@ -304,7 +303,6 @@ function publicSettingsToDraft(s: PublicSettings): EnvFormDraft {
     CHROMIUM_USER_DATA_DIR: s.CHROMIUM_USER_DATA_DIR,
     CHROMIUM_EXECUTABLE_PATH: s.CHROMIUM_EXECUTABLE_PATH,
     BROWSER_CDP_URL: s.BROWSER_CDP_URL,
-    HEADLESS: s.HEADLESS,
     SCRAPER_MIN_DELAY_SECONDS: String(s.SCRAPER_MIN_DELAY_SECONDS),
     SCRAPER_MAX_DELAY_SECONDS: String(s.SCRAPER_MAX_DELAY_SECONDS),
     SCRAPER_NAV_TIMEOUT_MS: String(s.SCRAPER_NAV_TIMEOUT_MS),
@@ -1932,16 +1930,6 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                     </div>
 
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                      <div className="md:col-span-2">
-                        <ToggleSwitch
-                          checked={envDraft.HEADLESS}
-                          onChange={(v) => setEnvField("HEADLESS", v)}
-                          label="HEADLESS"
-                          description="Recomendado manter desativado (false) para evitar bloqueios de Cloudflare/Glassdoor."
-                          dirty={envDirtySet.has("HEADLESS")}
-                        />
-                      </div>
-
                       <div>
                         <label className="block text-xs font-medium text-[#cbd5e1]">
                           CHROMIUM_USER_DATA_DIR
