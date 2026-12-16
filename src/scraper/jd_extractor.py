@@ -669,7 +669,9 @@ class JDExtractor:
             },
         )
 
-        cdp_url = self._settings.BROWSER_CDP_URL
+        from src.browser_cdp import resolve_active_cdp_url
+
+        cdp_url = resolve_active_cdp_url(self._settings)
         async with async_playwright() as pw:
             if cdp_url:
                 logger.info(

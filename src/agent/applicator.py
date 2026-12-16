@@ -544,11 +544,49 @@ class ApplicationReport:
         return asdict(self)
 
 
+def _format_profile_hints(profile: CandidateProfile, *, usd_brl_fallback_rate: float = 5.5) -> str:
+    """Gera resumo explícito de salário BRL/USD, GPA e perguntas dissertativas base."""
+    sal = profile.salary
+    rate = sal.usd_brl_rate or usd_brl_fallback_rate
+    lines: list[str] = ["DADOS DERIVADOS PARA FORMULÁRIOS (USE EXATAMENTE CONFORME A MOEDA/ESCALA DO CAMPO):"]
+
+    brl_min = sal.minimum
+    brl_tgt = sal.target
+    if brl_min is not None or brl_tgt is not None:
+        lines.append(f"- Salário BRL ({sal.period}): mínimo={brl_min}, alvo={brl_tgt}")
+
+    usd_min = sal.usd_minimum
+    usd_tgt = sal.usd_target
+    if usd_tgt is None and brl_tgt is not None and rate > 0:
+        usd_tgt = round(brl_tgt / rate, 2)
+        if usd_min is None and brl_min is not None:
+            usd_min = round(brl_min / rate, 2)
+        lines.append(
+            f"- Salário USD ({sal.usd_period}, convertido de BRL/{rate:.2f}): mínimo={usd_min}, alvo={usd_tgt}"
+        )
+    elif usd_min is not None or usd_tgt is not None:
+        lines.append(f"- Salário USD ({sal.usd_period}): mínimo={usd_min}, alvo={usd_tgt}")
+
+    for edu in profile.education:
+        if edu.gpa_local is not None or edu.gpa_us is not None:
+            lines.append(
+                f"- Média/GPA ({edu.institution}): local={edu.gpa_local}/{edu.gpa_local_scale or 10.0} | US={edu.gpa_us}/4.0"
+            )
+
+    if profile.open_questions:
+        lines.append(
+            "- Perguntas dissertativas comuns: você PODE adaptar de forma verídica as respostas base em `open_questions` "
+            "(combinadas com `experience` e `projects`), mantendo `auto_submit=False` para revisão humana antes do envio final."
+        )
+    return "\n".join(lines)
+
+
 def build_application_prompt(
     job: JobPosting,
     profile: CandidateProfile,
     *,
     auto_submit: bool = False,
+    usd_brl_fallback_rate: float = 5.5,
 ) -> str:
     """Monta a instrução completa da candidatura com ``perfil.json`` v2 e PDF absoluto."""
     if job.pdf_path is None:
@@ -557,6 +595,7 @@ def build_application_prompt(
     abs_pdf = str(job.pdf_path.expanduser().resolve())
     profile_payload = profile.model_dump(mode="json")
     profile_json = json.dumps(profile_payload, ensure_ascii=False, indent=2)
+    derived_hints = _format_profile_hints(profile, usd_brl_fallback_rate=usd_brl_fallback_rate)
 
     submit_rule = (
         "Como `auto_submit=True` está ativo, se você preencheu todo o formulário com "
@@ -586,12 +625,13 @@ def build_application_prompt(
         f"3. Acione OBRIGATORIAMENTE a action `request_human_review(reason, current_url)` e "
         f"pare imediatamente sempre que encontrar qualquer uma destas situações:\n"
         f"   (a) {submit_rule}\n"
-        f"   (b) CAPTCHA, desafio anti-bot ('verify you are human', Turnstile, reCAPTCHA) "
-        f"ou tela de login/autenticação expirada ou ausente.\n"
+        f"   (b) CAPTCHA, desafio anti-bot ('verify you are human', Turnstile, reCAPTCHA), "
+        f"Cloudflare ('Humans only', 'Security | Glassdoor', URL com `__cf_chl_rt_tk`) "
+        f"ou tela de login/autenticação expirada ou ausente — pare IMEDIATAMENTE sem repetir cliques.\n"
         f"   (c) Testes técnicos, desafios de código, testes lógicos ou questionários "
         f"comportamentais/psicométricos.\n"
-        f"   (d) Perguntas dissertativas abertas ou perguntas eliminatórias sem resposta "
-        f"direta no `perfil.json`.\n"
+        f"   (d) Perguntas dissertativas abertas ou eliminatórias que NÃO possuam base em "
+        f"`open_questions`, `fixed_answers`, `experience` ou `projects` no `perfil.json`.\n"
         f"4. **Já candidatada vs Expirada (NUNCA confundir):**\n"
         f"   (a) Se a página exibir aviso de que você já se candidatou — ex.: 'Você se candidatou', "
         f"'Você já se candidatou', 'Candidatou-se', 'Já se candidatou', 'Already applied' ou "
@@ -666,6 +706,7 @@ def build_application_prompt(
         f"(Nome, E-mail, Telefone +55, LinkedIn, CEP, Currículo, Pretensão e perguntas) estão preenchidos "
         f"e que o botão de envio NÃO está `disabled`; se ainda estiver `disabled` ou houver reCAPTCHA, "
         f"informe exatamente o motivo em `reason`. Aplique as regras de HITL acima antes de qualquer envio.\n\n"
+        f"{derived_hints}\n\n"
         f"PERFIL DO CANDIDATO (data/perfil.json v2):\n"
         f"```json\n{profile_json}\n```"
     )
@@ -771,14 +812,16 @@ def _create_chromium_browser(settings: Settings) -> Browser:
     (ex.: Electron com ``--remote-debugging-port``).
     """
     from browser_use import Browser
+    from src.browser_cdp import resolve_active_cdp_url
 
-    if settings.BROWSER_CDP_URL:
+    cdp_url = resolve_active_cdp_url(settings)
+    if cdp_url:
         logger.info(
             "conectando browser-use via CDP externo",
-            extra={"cdp_url": settings.BROWSER_CDP_URL},
+            extra={"cdp_url": cdp_url},
         )
         return Browser(
-            cdp_url=settings.BROWSER_CDP_URL,
+            cdp_url=cdp_url,
             keep_alive=True,
         )
 
@@ -859,6 +902,7 @@ class JobApplicator:
             job_with_abs_pdf,
             self._profile,
             auto_submit=self._auto_submit,
+            usd_brl_fallback_rate=getattr(self._settings, "USD_BRL_FALLBACK_RATE", 5.5),
         )
 
         if self._dry_run:
@@ -1295,7 +1339,7 @@ class JobApplicator:
                         daemon_name,
                         "Target.createTarget",
                         url="about:blank",
-                        background=True,
+                        background=False,
                     )
                     new_tid = created.get("targetId")
                     if new_tid:

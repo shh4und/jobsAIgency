@@ -19,6 +19,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, Literal, Protocol
@@ -140,6 +141,13 @@ class TriageResult(BaseModel):
     reasoning: str = Field(min_length=1)
     required_seniority: str | None = None
     min_years_required: float | None = Field(default=None, ge=0.0, le=50.0)
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def _default_title(cls, value: Any) -> str:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return "Vaga sem título"
+        return str(value)
 
     @field_validator("company", mode="before")
     @classmethod
@@ -267,6 +275,124 @@ def detect_jd_experience_or_seniority_violation(
     return None
 
 
+def _strip_accents(text: str) -> str:
+    return "".join(
+        ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch)
+    )
+
+
+_REMOTE_WORK_RE = re.compile(
+    r"\b(?:remoto|remote|home\s*office|trabalho\s+remoto|100%\s*remoto|anywhere)\b",
+    re.IGNORECASE,
+)
+_HYBRID_WORK_RE = re.compile(r"\b(?:hibrid[oa]|hybrid)\b", re.IGNORECASE)
+_ONSITE_WORK_RE = re.compile(
+    r"\b(?:presencial|on[\s-]*site|in[\s-]*office)\b",
+    re.IGNORECASE,
+)
+_KNOWN_BR_CITIES: tuple[str, ...] = (
+    "sao paulo",
+    "rio de janeiro",
+    "curitiba",
+    "pinhais",
+    "belo horizonte",
+    "porto alegre",
+    "florianopolis",
+    "campinas",
+    "brasilia",
+    "recife",
+    "salvador",
+    "fortaleza",
+    "goiania",
+    "manaus",
+    "belem",
+    "vitoria",
+    "barueri",
+    "osasco",
+    "alphaville",
+    "sao jose dos campos",
+    "joinville",
+    "blumenau",
+    "londrina",
+    "maringa",
+    "uberlandia",
+    "ribeirao preto",
+    "sorocaba",
+    "niteroi",
+    "guarulhos",
+    "santo andre",
+    "sao bernardo",
+    "natal",
+    "joao pessoa",
+    "maceio",
+    "teresina",
+    "sao luis",
+    "cuiaba",
+    "campo grande",
+)
+
+
+def _extract_allowed_city_tokens(cities: Sequence[str]) -> set[str]:
+    tokens: set[str] = set()
+    for entry in cities:
+        city_part = entry.split(",")[0].split("/")[0].strip()
+        norm = _strip_accents(city_part).casefold()
+        if norm:
+            tokens.add(norm)
+    return tokens
+
+
+def detect_location_work_model_violation(
+    title: str | None,
+    raw_jd: str | None,
+    profile: CandidateProfile,
+) -> str | None:
+    """Rejeita em Stage 0 vagas explicitamente presenciais/híbridas fora das cidades aceitas."""
+    if profile.location.willing_to_relocate:
+        return None
+
+    combined = _strip_accents(f"{title or ''}\n{(raw_jd or '')[:3500]}").casefold()
+    if not combined.strip():
+        return None
+
+    if _REMOTE_WORK_RE.search(combined):
+        return None
+
+    is_hybrid = bool(_HYBRID_WORK_RE.search(combined))
+    is_onsite = bool(_ONSITE_WORK_RE.search(combined))
+    if not (is_hybrid or is_onsite):
+        return None
+
+    work_models = set(profile.location.work_models)
+    if is_onsite and not is_hybrid and "onsite" not in work_models:
+        return "Vaga presencial incompatível com work_models do perfil."
+    if is_hybrid and not is_onsite and "hybrid" not in work_models:
+        return "Vaga híbrida incompatível com work_models do perfil."
+
+    allowed = set()
+    if is_hybrid:
+        allowed |= _extract_allowed_city_tokens(profile.location.hybrid_cities)
+    if is_onsite:
+        allowed |= _extract_allowed_city_tokens(profile.location.onsite_cities)
+
+    if not allowed:
+        return None
+
+    if any(re.search(rf"\b{re.escape(city)}\b", combined) for city in allowed):
+        return None
+
+    for other_city in _KNOWN_BR_CITIES:
+        if other_city in allowed:
+            continue
+        if re.search(rf"\b{re.escape(other_city)}\b", combined):
+            modality = "híbrida" if is_hybrid else "presencial"
+            return (
+                f"Vaga {modality} em {other_city.title()} fora das cidades aceitas "
+                f"({sorted(allowed)}) e willing_to_relocate=False."
+            )
+    return None
+
+
 def check_hard_disqualifiers(
     title: str | None,
     profile: CandidateProfile,
@@ -305,6 +431,10 @@ def check_hard_disqualifiers(
     )
     if jd_violation is not None:
         return jd_violation
+
+    loc_violation = detect_location_work_model_violation(title, raw_jd, profile)
+    if loc_violation is not None:
+        return loc_violation
 
     return None
 
@@ -425,6 +555,8 @@ def _compact_profile_for_jev(
         "location": {
             "current_location": profile.location.current_location,
             "work_models": list(profile.location.work_models),
+            "hybrid_cities": list(profile.location.hybrid_cities),
+            "onsite_cities": list(profile.location.onsite_cities),
             "willing_to_relocate": profile.location.willing_to_relocate,
         },
         "never_claim_skills": list(profile.strict_constraints.never_claim_skills),
@@ -459,10 +591,13 @@ def _build_jev_triage_query(
 ) -> str:
     target_str = ", ".join(profile.target_seniority)
     work_models = ", ".join(profile.location.work_models)
+    hybrid_cities = ", ".join(profile.location.hybrid_cities) or "nenhuma"
+    onsite_cities = ", ".join(profile.location.onsite_cities) or "nenhuma"
     return (
         f"Avalie se a vaga é compatível com candidato de nível [{target_str}] "
         f"(experiência máxima aceita <= {max_required_years} anos, área de engenharia/desenvolvimento "
         f"compatível com {profile.tech_stack.primary_role}, modelo de trabalho [{work_models}], "
+        f"híbrido apenas em [{hybrid_cities}], presencial apenas em [{onsite_cities}], "
         f"sem exigir tecnologias proibidas nem cargo Sênior/Staff/Principal/Tech Lead/Estágio/Suporte/não-TI)."
     )
 
@@ -812,6 +947,8 @@ class JobTriageClassifier:
                 if not content:
                     raise ValueError("modelo retornou conteúdo vazio")
                 parsed = _parse_llm_json(content)
+                if not parsed.get("title") and job.title:
+                    parsed["title"] = job.title
                 validated = TriageResult.model_validate(parsed)
                 raw_usage = getattr(completion, "usage", None)
                 usage_dump = (

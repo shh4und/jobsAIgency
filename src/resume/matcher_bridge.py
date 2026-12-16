@@ -224,11 +224,73 @@ class TailoredBuildResult:
     ats_details: dict[str, Any] | None = None
 
 
+_EXPIRED_PRECHECK_MARKERS: tuple[str, ...] = (
+    "não aceita candidaturas agora",
+    "não aceita mais candidaturas",
+    "no longer accepting applications",
+    "o anúncio de vaga foi removido",
+    "esta vaga foi encerrada",
+    "this job is no longer available",
+    "job has expired",
+)
+
+_ANTIBOT_OR_AUTHWALL_MARKERS: tuple[str, ...] = (
+    "cf-browser-verification",
+    "__cf_chl_rt_tk",
+    "just a moment",
+    "humans only",
+    "authwall",
+    "sign in to view",
+)
+
+
+async def _precheck_job_expired(job: JobPosting, *, timeout: float = 5.0) -> str | None:
+    """Sondagem leve e estritamente fail-open para evitar build-cv em vagas já encerradas."""
+    raw_low = (job.raw_jd or "").casefold()
+    for marker in _EXPIRED_PRECHECK_MARKERS:
+        if marker in raw_low:
+            return f"marcador de vaga encerrada em raw_jd ({marker!r})"
+
+    url = (job.canonical_url or "").strip()
+    if not url.startswith(("http://", "https://")):
+        return None
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(timeout),
+            follow_redirects=True,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                ),
+                "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8",
+            },
+        ) as client:
+            resp = await client.get(url)
+    except Exception:
+        return None
+
+    if resp.status_code in (404, 410):
+        return f"HTTP {resp.status_code} ao sondar URL da vaga"
+    if resp.status_code != 200:
+        return None
+
+    body_low = (resp.text or "")[:80_000].casefold()
+    if any(ab in body_low for ab in _ANTIBOT_OR_AUTHWALL_MARKERS):
+        return None
+    for marker in _EXPIRED_PRECHECK_MARKERS:
+        if marker in body_low:
+            return f"marcador de vaga encerrada na página ({marker!r})"
+    return None
+
+
 @dataclass(slots=True)
 class ResumeBuildReport:
     jobs_pending: int = 0
     cvs_built: int = 0
     jobs_failed: int = 0
+    jobs_skipped_expired: int = 0
     proxy_spawned: bool = False
     backend_spawned: bool = False
     frontend_spawned: bool = False
@@ -1738,6 +1800,26 @@ class ResumeMatcherBridge:
         master_resume_id = await self.resolve_master_resume_id()
 
         for job in jobs:
+            if getattr(self._settings, "BUILD_CV_PRECHECK_EXPIRED", True):
+                expired_reason = await _precheck_job_expired(job)
+                if expired_reason is not None:
+                    report.jobs_skipped_expired += 1
+                    repository.update_status(
+                        job.id,
+                        JobStatus.EXPIRED,
+                        error=f"precheck_build_cv: {expired_reason}"[:500],
+                    )
+                    logger.info(
+                        "build-cv pulado: vaga já expirada",
+                        extra={
+                            "job_id": job.id,
+                            "title": job.title,
+                            "company": job.company,
+                            "reason": expired_reason,
+                        },
+                    )
+                    continue
+
             try:
                 res = await self.build_tailored_resume(
                     job, master_resume_id=master_resume_id

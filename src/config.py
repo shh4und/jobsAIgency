@@ -91,7 +91,10 @@ class Settings(BaseSettings):
     CHROMIUM_USER_DATA_DIR: Path
     CHROMIUM_EXECUTABLE_PATH: Path | None = None
     BROWSER_CDP_URL: str | None = None
+    BROWSER_CDP_PORT: int = Field(default=9222, ge=1024, le=65535)
     HEADLESS: bool = False
+    USD_BRL_FALLBACK_RATE: float = Field(default=5.5, gt=0.0)
+    BUILD_CV_PRECHECK_EXPIRED: bool = True
     SCRAPER_MIN_DELAY_SECONDS: float = Field(default=3.0, ge=0.0, le=60.0)
     SCRAPER_MAX_DELAY_SECONDS: float = Field(default=8.0, ge=0.0, le=120.0)
     SCRAPER_NAV_TIMEOUT_MS: int = Field(default=45_000, ge=5_000, le=180_000)
@@ -374,6 +377,9 @@ class EducationItem(_StrictModel):
     end_date: str | None = None
     status: str | None = None
     focus_areas: list[str] = Field(default_factory=list)
+    gpa_local: float | None = Field(default=None, ge=0.0)
+    gpa_local_scale: float | None = Field(default=10.0, gt=0.0)
+    gpa_us: float | None = Field(default=None, ge=0.0, le=4.0)
 
 
 class ProjectItem(_StrictModel):
@@ -400,11 +406,21 @@ class SalaryExpectation(_StrictModel):
     minimum: float | None = Field(default=None, ge=0)
     target: float | None = Field(default=None, ge=0)
     negotiable: bool = True
+    usd_minimum: float | None = Field(default=None, ge=0)
+    usd_target: float | None = Field(default=None, ge=0)
+    usd_period: Literal["monthly", "yearly", "hourly"] = "monthly"
+    usd_brl_rate: float | None = Field(default=None, gt=0.0)
 
     @model_validator(mode="after")
     def _check_range(self) -> SalaryExpectation:
         if self.minimum is not None and self.target is not None and self.target < self.minimum:
             raise ValueError("salary.target deve ser >= salary.minimum")
+        if (
+            self.usd_minimum is not None
+            and self.usd_target is not None
+            and self.usd_target < self.usd_minimum
+        ):
+            raise ValueError("salary.usd_target deve ser >= salary.usd_minimum")
         return self
 
 
@@ -419,6 +435,8 @@ class LocationPreferences(_StrictModel):
     work_models: list[Literal["remote", "hybrid", "onsite"]] = Field(
         default_factory=lambda: ["remote"]
     )
+    hybrid_cities: list[str] = Field(default_factory=list)
+    onsite_cities: list[str] = Field(default_factory=list)
     willing_to_relocate: bool = False
     relocation_targets: list[str] = Field(default_factory=list)
     accepted_timezones: list[str] = Field(default_factory=list)
@@ -460,6 +478,7 @@ class CandidateProfile(_StrictModel):
     salary: SalaryExpectation
     location: LocationPreferences
     summary: str | None = None
+    open_questions: dict[str, str] = Field(default_factory=dict)
     strict_constraints: StrictConstraints = Field(default_factory=StrictConstraints)
 
     def years_for(self, technology: str) -> float | None:

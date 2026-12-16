@@ -521,7 +521,22 @@ def launch_browser_session(
     url: str = "https://www.linkedin.com/jobs/",
     cdp_port: int | None = None,
 ) -> dict[str, Any]:
-    """Abre o Chromium persistente dedicado em janela normal (login manual ou navegação)."""
+    """Abre (ou reutiliza via CDP) o Chromium persistente dedicado em janela normal."""
+    from src.browser_cdp import open_cdp_tab, probe_cdp_url
+
+    effective_port = int(cdp_port if cdp_port is not None else getattr(settings, "BROWSER_CDP_PORT", 9222))
+    active_cdp = probe_cdp_url(effective_port)
+    if active_cdp is not None:
+        if url:
+            open_cdp_tab(active_cdp, url)
+        return {
+            "launched": False,
+            "reused": True,
+            "pid": None,
+            "url": url,
+            "cdp_url": active_cdp,
+        }
+
     exec_path = settings.CHROMIUM_EXECUTABLE_PATH
     if exec_path is None or not exec_path.exists():
         raise FileNotFoundError(
@@ -534,9 +549,8 @@ def launch_browser_session(
         "--lang=pt-BR",
         "--password-store=basic",
         "--disable-blink-features=AutomationControlled",
+        f"--remote-debugging-port={effective_port}",
     ]
-    if cdp_port is not None:
-        cmd.append(f"--remote-debugging-port={int(cdp_port)}")
     if url:
         cmd.append(url)
 
@@ -549,4 +563,10 @@ def launch_browser_session(
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
-    return {"launched": True, "pid": proc.pid, "url": url}
+    return {
+        "launched": True,
+        "reused": False,
+        "pid": proc.pid,
+        "url": url,
+        "cdp_url": f"http://127.0.0.1:{effective_port}",
+    }

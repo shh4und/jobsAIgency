@@ -53,6 +53,14 @@ _SECRET_KEY_PARTS = (
 _IMAGE_KEY_NAMES = frozenset({"screenshot", "image_b64", "image_bytes", "image_data"})
 _DATA_IMAGE_RE = re.compile(r"^data:image/[a-zA-Z0-9.+-]+;base64,", re.IGNORECASE)
 _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]{10,}", re.IGNORECASE)
+_BASIC_AUTH_RE = re.compile(r"(Basic\s+)[A-Za-z0-9+/=]{12,}", re.IGNORECASE)
+_GOOGLE_ACCESS_TOKEN_RE = re.compile(r"\bya29\.[A-Za-z0-9._\-]{10,}")
+_GOOGLE_REFRESH_TOKEN_RE = re.compile(r"\b1//[A-Za-z0-9._\-]{10,}")
+_OPENROUTER_KEY_RE = re.compile(r"\bsk-or-v1-[A-Za-z0-9]{10,}")
+_KV_SECRET_RE = re.compile(
+    r"([\"']?(?:access_token|refresh_token|client_secret|code_verifier)[\"']?\s*[:=]\s*[\"']?)([^\"'&\s,}]+)",
+    re.IGNORECASE,
+)
 _SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 
 
@@ -97,6 +105,11 @@ def sanitize_log_payload(value: Any, *, max_str: int = 8_000) -> Any:
         if _DATA_IMAGE_RE.match(value):
             return f"[image omitted: {len(value)} chars]"
         redacted = _BEARER_RE.sub(r"\1[redacted]", value)
+        redacted = _BASIC_AUTH_RE.sub(r"\1[redacted]", redacted)
+        redacted = _GOOGLE_ACCESS_TOKEN_RE.sub("[redacted_access_token]", redacted)
+        redacted = _GOOGLE_REFRESH_TOKEN_RE.sub("[redacted_refresh_token]", redacted)
+        redacted = _OPENROUTER_KEY_RE.sub("[redacted_api_key]", redacted)
+        redacted = _KV_SECRET_RE.sub(r"\1[redacted]", redacted)
         if len(redacted) > max_str:
             omitted = len(redacted) - max_str
             return f"{redacted[:max_str]}... [truncated {omitted} chars]"
@@ -287,6 +300,10 @@ def configure_logging(
         "hpack",
         "charset_normalizer",
         "PIL",
+        "requests_oauthlib",
+        "oauthlib",
+        "google_auth_oauthlib",
+        "google.auth",
     ):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
