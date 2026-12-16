@@ -296,6 +296,9 @@ export interface EducationItem {
   end_date?: string | null;
   status?: string | null;
   focus_areas: string[];
+  gpa_local?: number | null;
+  gpa_local_scale?: number | null;
+  gpa_us?: number | null;
 }
 
 export interface ProjectItem {
@@ -320,6 +323,10 @@ export interface SalaryExpectation {
   minimum?: number | null;
   target?: number | null;
   negotiable: boolean;
+  usd_minimum?: number | null;
+  usd_target?: number | null;
+  usd_period?: SalaryPeriod;
+  usd_brl_rate?: number | null;
 }
 
 export interface WorkAuthorization {
@@ -331,6 +338,8 @@ export interface WorkAuthorization {
 export interface LocationPreferences {
   current_location: string;
   work_models: WorkModel[];
+  hybrid_cities?: string[];
+  onsite_cities?: string[];
   willing_to_relocate: boolean;
   relocation_targets: string[];
   accepted_timezones: string[];
@@ -361,6 +370,7 @@ export interface CandidateProfile {
   salary: SalaryExpectation;
   location: LocationPreferences;
   summary?: string | null;
+  open_questions?: Record<string, string>;
   strict_constraints: StrictConstraints;
 }
 

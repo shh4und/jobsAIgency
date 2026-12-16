@@ -29,6 +29,10 @@ import {
 } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
 import { Select } from "../components/Select";
+import {
+  IsoDateInput,
+  ProfileFormSections,
+} from "../components/ProfileFormSections";
 import type {
   AccountsStatus,
   CandidateProfile,
@@ -163,10 +167,16 @@ const DEFAULT_PROFILE_TEMPLATE: CandidateProfile = {
     minimum: null,
     target: null,
     negotiable: true,
+    usd_minimum: null,
+    usd_target: null,
+    usd_period: "monthly",
+    usd_brl_rate: 5.5,
   },
   location: {
     current_location: "",
     work_models: ["remote"],
+    hybrid_cities: [],
+    onsite_cities: [],
     willing_to_relocate: false,
     relocation_targets: [],
     accepted_timezones: ["America/Sao_Paulo"],
@@ -177,6 +187,7 @@ const DEFAULT_PROFILE_TEMPLATE: CandidateProfile = {
     available_from: null,
   },
   summary: null,
+  open_questions: {},
   strict_constraints: {
     unknown_answer_policy: "leave_blank_and_flag_hitl",
     never_claim_skills: [],
@@ -2319,7 +2330,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       }`}
                     >
                       <Sliders className="h-3.5 w-3.5" />
-                      <span>Formulário Rápido</span>
+                      <span>Formulário Completo</span>
                     </button>
                     <button
                       type="button"
@@ -2493,19 +2504,18 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           <label className="block text-xs font-medium text-[#cbd5e1]">
                             Data de nascimento (YYYY-MM-DD)
                           </label>
-                          <input
-                            type="date"
+                          <IsoDateInput
+                            ariaLabel="Data de nascimento (YYYY-MM-DD)"
                             value={profile.personal.date_of_birth ?? ""}
-                            onChange={(e) =>
+                            onChange={(val) =>
                               updateProfile((p) => ({
                                 ...p,
                                 personal: {
                                   ...p.personal,
-                                  date_of_birth: nullableStr(e.target.value),
+                                  date_of_birth: val,
                                 },
                               }))
                             }
-                            className={`mt-1 font-mono ${inputBaseClass()}`}
                           />
                         </div>
 
@@ -2889,6 +2899,107 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                             />
                           </div>
 
+                          <div className="col-span-2 border-t border-[#232b3b]/80 pt-3">
+                            <span className="block text-[11px] font-semibold uppercase tracking-wider text-[#98a4bc]">
+                              Valores em Dólar (USD) &amp; Câmbio
+                            </span>
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-medium text-[#cbd5e1]">
+                              USD Mínimo (usd_minimum)
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              step="50"
+                              value={profile.salary.usd_minimum ?? ""}
+                              onChange={(e) =>
+                                updateProfile((p) => ({
+                                  ...p,
+                                  salary: {
+                                    ...p.salary,
+                                    usd_minimum: nullableNum(e.target.value),
+                                  },
+                                }))
+                              }
+                              placeholder="450"
+                              className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-medium text-[#cbd5e1]">
+                              USD Alvo (usd_target)
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              step="50"
+                              value={profile.salary.usd_target ?? ""}
+                              onChange={(e) =>
+                                updateProfile((p) => ({
+                                  ...p,
+                                  salary: {
+                                    ...p.salary,
+                                    usd_target: nullableNum(e.target.value),
+                                  },
+                                }))
+                              }
+                              placeholder="550"
+                              className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-medium text-[#cbd5e1]">
+                              Período USD (usd_period)
+                            </label>
+                            <Select
+                              value={profile.salary.usd_period ?? "monthly"}
+                              onChange={(e) =>
+                                updateProfile((p) => ({
+                                  ...p,
+                                  salary: {
+                                    ...p.salary,
+                                    usd_period: e.target.value as
+                                      | "monthly"
+                                      | "yearly"
+                                      | "hourly",
+                                  },
+                                }))
+                              }
+                              className={`mt-1 ${inputBaseClass()}`}
+                            >
+                              <option value="monthly">Mensal (monthly)</option>
+                              <option value="yearly">Anual (yearly)</option>
+                              <option value="hourly">Por hora (hourly)</option>
+                            </Select>
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-medium text-[#cbd5e1]">
+                              Taxa USD/BRL (fallback)
+                            </label>
+                            <input
+                              type="number"
+                              min={0.1}
+                              step="0.1"
+                              value={profile.salary.usd_brl_rate ?? ""}
+                              onChange={(e) =>
+                                updateProfile((p) => ({
+                                  ...p,
+                                  salary: {
+                                    ...p.salary,
+                                    usd_brl_rate: nullableNum(e.target.value),
+                                  },
+                                }))
+                              }
+                              placeholder="5.5"
+                              className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
+                            />
+                          </div>
+
                           <div className="col-span-2">
                             <span className="block text-xs font-medium text-[#cbd5e1]">
                               Tipos de contrato
@@ -3013,23 +3124,206 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                             </div>
                             <div>
                               <label className="block text-xs font-medium text-[#cbd5e1]">
-                                Disponível a partir de
+                                Disponível a partir de (YYYY-MM-DD)
                               </label>
-                              <input
-                                type="date"
+                              <IsoDateInput
+                                ariaLabel="Disponível a partir de (YYYY-MM-DD)"
                                 value={profile.location.available_from ?? ""}
-                                onChange={(e) =>
+                                onChange={(val) =>
                                   updateProfile((p) => ({
                                     ...p,
                                     location: {
                                       ...p.location,
-                                      available_from: nullableStr(e.target.value),
+                                      available_from: val,
                                     },
                                   }))
                                 }
-                                className={`mt-1 font-mono ${inputBaseClass()}`}
                               />
                             </div>
+                          </div>
+
+                          <TagListInput
+                            label="Cidades aceitas — Híbrido (hybrid_cities)"
+                            helper="Apenas vagas híbridas nestas cidades passam na triagem."
+                            values={profile.location.hybrid_cities ?? []}
+                            placeholder="Ex.: Aracaju, SE"
+                            onChange={(next) =>
+                              updateProfile((p) => ({
+                                ...p,
+                                location: { ...p.location, hybrid_cities: next },
+                              }))
+                            }
+                          />
+
+                          <TagListInput
+                            label="Cidades aceitas — Presencial (onsite_cities)"
+                            helper="Apenas vagas presenciais nestas cidades passam na triagem."
+                            values={profile.location.onsite_cities ?? []}
+                            placeholder="Ex.: Aracaju, SE"
+                            onChange={(next) =>
+                              updateProfile((p) => ({
+                                ...p,
+                                location: { ...p.location, onsite_cities: next },
+                              }))
+                            }
+                          />
+
+                          <TagListInput
+                            label="Destinos de mudança (relocation_targets)"
+                            values={profile.location.relocation_targets ?? []}
+                            placeholder="Ex.: São Paulo, SP"
+                            onChange={(next) =>
+                              updateProfile((p) => ({
+                                ...p,
+                                location: { ...p.location, relocation_targets: next },
+                              }))
+                            }
+                          />
+
+                          <TagListInput
+                            label="Fusos horários aceitos (accepted_timezones)"
+                            values={profile.location.accepted_timezones ?? []}
+                            placeholder="Ex.: America/Sao_Paulo"
+                            onChange={(next) =>
+                              updateProfile((p) => ({
+                                ...p,
+                                location: { ...p.location, accepted_timezones: next },
+                              }))
+                            }
+                          />
+
+                          <div className="space-y-2 border-t border-[#232b3b]/80 pt-3">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-medium text-[#cbd5e1]">
+                                Autorização de Trabalho (work_authorization)
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateProfile((p) => ({
+                                    ...p,
+                                    location: {
+                                      ...p.location,
+                                      work_authorization: [
+                                        ...(p.location.work_authorization ?? []),
+                                        {
+                                          country: "Brasil",
+                                          authorized: true,
+                                          requires_sponsorship: false,
+                                        },
+                                      ],
+                                    },
+                                  }))
+                                }
+                                className="inline-flex items-center gap-1 rounded border border-[#232b3b] bg-[#1b2130] px-2 py-0.5 text-[11px] text-[#e6edf7] hover:bg-[#222a3d]"
+                              >
+                                <Plus className="h-3 w-3" />
+                                <span>País</span>
+                              </button>
+                            </div>
+                            {(profile.location.work_authorization ?? []).map(
+                              (wa, idx) => (
+                                <div
+                                  key={idx}
+                                  className="flex flex-wrap items-center gap-2 rounded-md border border-[#232b3b] bg-[#0f131b] p-2 text-xs"
+                                >
+                                  <input
+                                    type="text"
+                                    value={wa.country}
+                                    onChange={(e) =>
+                                      updateProfile((p) => ({
+                                        ...p,
+                                        location: {
+                                          ...p.location,
+                                          work_authorization:
+                                            p.location.work_authorization.map(
+                                              (item, i) =>
+                                                i === idx
+                                                  ? {
+                                                      ...item,
+                                                      country: e.target.value,
+                                                    }
+                                                  : item,
+                                            ),
+                                        },
+                                      }))
+                                    }
+                                    className={`w-28 ${inputBaseClass()}`}
+                                  />
+                                  <label className="inline-flex items-center gap-1 text-[11px] text-[#cbd5e1]">
+                                    <input
+                                      type="checkbox"
+                                      checked={wa.authorized}
+                                      onChange={(e) =>
+                                        updateProfile((p) => ({
+                                          ...p,
+                                          location: {
+                                            ...p.location,
+                                            work_authorization:
+                                              p.location.work_authorization.map(
+                                                (item, i) =>
+                                                  i === idx
+                                                    ? {
+                                                        ...item,
+                                                        authorized:
+                                                          e.target.checked,
+                                                      }
+                                                    : item,
+                                              ),
+                                          },
+                                        }))
+                                      }
+                                    />
+                                    <span>Autorizado</span>
+                                  </label>
+                                  <label className="inline-flex items-center gap-1 text-[11px] text-[#cbd5e1]">
+                                    <input
+                                      type="checkbox"
+                                      checked={wa.requires_sponsorship}
+                                      onChange={(e) =>
+                                        updateProfile((p) => ({
+                                          ...p,
+                                          location: {
+                                            ...p.location,
+                                            work_authorization:
+                                              p.location.work_authorization.map(
+                                                (item, i) =>
+                                                  i === idx
+                                                    ? {
+                                                        ...item,
+                                                        requires_sponsorship:
+                                                          e.target.checked,
+                                                      }
+                                                    : item,
+                                              ),
+                                          },
+                                        }))
+                                      }
+                                    />
+                                    <span>Precisa visto</span>
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateProfile((p) => ({
+                                        ...p,
+                                        location: {
+                                          ...p.location,
+                                          work_authorization:
+                                            p.location.work_authorization.filter(
+                                              (_, i) => i !== idx,
+                                            ),
+                                        },
+                                      }))
+                                    }
+                                    className="ml-auto text-[#fda4af] hover:text-white"
+                                    aria-label={`Remover autorização ${wa.country}`}
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              ),
+                            )}
                           </div>
 
                           <ToggleSwitch
@@ -3109,7 +3403,13 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </div>
                     </section>
 
-                    {/* Summary Banner linking to JSON Mode for complex arrays */}
+                    {/* Seções completas editáveis em formulário */}
+                    <ProfileFormSections
+                      profile={profile}
+                      updateProfile={updateProfile}
+                    />
+
+                    {/* Summary Banner linking to JSON Mode for raw editing */}
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#232b3b] bg-[#131720]/70 px-4 py-3 text-xs text-[#98a4bc]">
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                         <span className="inline-flex items-center gap-1.5 font-medium text-[#e6edf7]">
