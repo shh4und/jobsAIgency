@@ -103,6 +103,23 @@ class TestSessionLoggingUtils(unittest.TestCase):
         self.assertEqual(cleaned["content"][0]["text"], "Bearer [redacted]")
         self.assertIn("image omitted", cleaned["content"][1]["image_url"]["url"])
 
+    def test_sanitize_payload_redacts_oauth2_tokens_and_suppresses_oauth_loggers(self) -> None:
+        raw = (
+            "Authorization: Basic MzIzMjAwMzY0NTc3OnNlY3JldA== "
+            "access_token=ya29.a0AUAcZibHNqstNVajXwvZ72nLe "
+            "refresh_token=1//0hu9NryyVE7kwCgYIARAAGBESSQF "
+            "code_verifier=pUc8Mq0VoXCUc8T0IPo4TxcWuTodFBJvi"
+        )
+        cleaned = sanitize_log_payload(raw)
+        self.assertNotIn("MzIzMjAwMzY0NTc3", cleaned)
+        self.assertNotIn("ya29.a0AUAcZib", cleaned)
+        self.assertNotIn("1//0hu9Nryy", cleaned)
+        self.assertNotIn("pUc8Mq0VoXCUc8", cleaned)
+
+        configure_logging("DEBUG", "text")
+        for noisy in ("requests_oauthlib", "oauthlib", "google_auth_oauthlib", "google.auth"):
+            self.assertEqual(logging.getLogger(noisy).level, logging.WARNING)
+
     def test_start_session_logging_writes_debug_jsonl_and_pages_artifact(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             logs_dir = Path(td) / "sessions"

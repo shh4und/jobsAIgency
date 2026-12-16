@@ -200,6 +200,65 @@ class TestConfigAndTitlePatterns(unittest.TestCase):
         prompt = build_system_prompt(profile.target_seniority, max_required_years=4)
         self.assertIn('target_seniority: ["Junior", "Pleno", "Mid-Level"]', prompt)
 
+    def test_triage_result_title_fallback_and_location_disqualifier(self) -> None:
+        from src.config import load_candidate_profile
+        from src.triage.classifier import TriageResult, detect_location_work_model_violation
+
+        res = TriageResult.model_validate(
+            {
+                "title": None,
+                "company": None,
+                "match_score": 80,
+                "decision": "APPROVE",
+                "reasoning": "ok",
+            }
+        )
+        self.assertEqual(res.title, "Vaga sem título")
+        self.assertEqual(res.company, "Não informada")
+
+        profile = load_candidate_profile()
+        # Híbrida/presencial fora de Aracaju/Itabaiana -> rejeita
+        self.assertIsNotNone(
+            detect_location_work_model_violation(
+                "Desenvolvedor Python",
+                "Modelo híbrido em São Paulo, SP.",
+                profile,
+            )
+        )
+        # Híbrida em Aracaju -> aceita
+        self.assertIsNone(
+            detect_location_work_model_violation(
+                "Desenvolvedor Python",
+                "Modelo híbrido em Aracaju, SE.",
+                profile,
+            )
+        )
+        # Remota com sede em SP -> aceita
+        self.assertIsNone(
+            detect_location_work_model_violation(
+                "Desenvolvedor Python (Remoto)",
+                "Empresa de São Paulo busca dev 100% remoto.",
+                profile,
+            )
+        )
+
+    def test_build_cv_precheck_expired_is_fail_open(self) -> None:
+        from src.resume.matcher_bridge import _precheck_job_expired
+
+        expired_job = JobPosting(
+            canonical_url="https://www.linkedin.com/jobs/view/123",
+            title="Dev",
+            raw_jd="Esta vaga não aceita candidaturas agora.",
+        )
+        self.assertIsNotNone(asyncio.run(_precheck_job_expired(expired_job)))
+
+        unreachable_job = JobPosting(
+            canonical_url="http://127.0.0.1:1/nonexistent",
+            title="Dev",
+            raw_jd="Vaga aberta para Python.",
+        )
+        self.assertIsNone(asyncio.run(_precheck_job_expired(unreachable_job, timeout=0.2)))
+
 
 class TestLinkResolverFilters(unittest.IsolatedAsyncioTestCase):
     async def test_preventive_discard_zero_http_requests(self) -> None:
