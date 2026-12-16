@@ -4,7 +4,11 @@ import type {
   BrowserLaunchRequest,
   BrowserLaunchResponse,
   CandidateProfile,
+  CreateFormQuestionRequest,
   EditableSettingsPatch,
+  FormQuestionListQuery,
+  FormQuestionListResponse,
+  FormQuestionRecord,
   HealthResponse,
   JobDetail,
   JobListQuery,
@@ -18,6 +22,7 @@ import type {
   SessionListResponse,
   SummaryResponse,
   TaskRunState,
+  UpdateFormQuestionRequest,
   UpdateJobStatusRequest,
   UpdateJobStatusResponse,
 } from "./types";
@@ -332,6 +337,66 @@ export function launchBrowser(
   });
 }
 
+// ---------------------------------------------------------------------------
+// Open Questions Memory (form_questions)
+// ---------------------------------------------------------------------------
+
+export function listQuestions(
+  query: FormQuestionListQuery = {},
+  signal?: AbortSignal,
+): Promise<FormQuestionListResponse> {
+  return apiRequest<FormQuestionListResponse>(
+    "/api/questions",
+    { signal },
+    {
+      status: query.status && query.status !== "ALL" ? query.status : undefined,
+      q: query.q,
+      category: query.category,
+      limit: query.limit,
+      offset: query.offset,
+    },
+  );
+}
+
+export function createQuestion(
+  payload: CreateFormQuestionRequest,
+  signal?: AbortSignal,
+): Promise<FormQuestionRecord> {
+  return apiRequest<FormQuestionRecord>("/api/questions", {
+    method: "POST",
+    body: payload,
+    signal,
+  });
+}
+
+export function updateQuestion(
+  questionId: string,
+  payload: UpdateFormQuestionRequest,
+  signal?: AbortSignal,
+): Promise<FormQuestionRecord> {
+  return apiRequest<FormQuestionRecord>(
+    `/api/questions/${encodeURIComponent(questionId)}`,
+    {
+      method: "PATCH",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export function deleteQuestion(
+  questionId: string,
+  signal?: AbortSignal,
+): Promise<{ deleted: boolean; id: string }> {
+  return apiRequest<{ deleted: boolean; id: string }>(
+    `/api/questions/${encodeURIComponent(questionId)}`,
+    {
+      method: "DELETE",
+      signal,
+    },
+  );
+}
+
 export const api = {
   baseUrl: API_BASE_URL,
   getHealth,
@@ -354,4 +419,8 @@ export const api = {
   getAccountsStatus,
   getServicesStatus,
   launchBrowser,
+  listQuestions,
+  createQuestion,
+  updateQuestion,
+  deleteQuestion,
 } as const;

@@ -28,6 +28,7 @@ import {
 import { DashboardPage } from "./pages/DashboardPage";
 import { HitlReviewPage } from "./pages/HitlReviewPage";
 import { JobsPage } from "./pages/JobsPage";
+import { QuestionsPage } from "./pages/QuestionsPage";
 import { SessionsPage } from "./pages/SessionsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 
@@ -53,6 +54,8 @@ function mergeSummary(
     applied_today: incoming.applied_today,
     avg_match_score: incoming.avg_match_score,
     avg_ats_score: incoming.avg_ats_score,
+    pending_questions:
+      incoming.pending_questions ?? prev?.pending_questions ?? 0,
     max_daily_applications:
       incoming.max_daily_applications ?? prev?.max_daily_applications ?? 0,
   };
@@ -504,6 +507,7 @@ export default function App() {
   }, []);
 
   const hitlCount = summary?.counts.HITL_PENDING ?? 0;
+  const pendingQuestionsCount = summary?.pending_questions ?? 0;
   const totalJobs = summary?.total_jobs ?? 0;
   const effectiveSessionId =
     selectedSessionId ?? pipeline?.active?.session_id ?? null;
@@ -514,6 +518,7 @@ export default function App() {
         activeView={activeView}
         onSelectView={setActiveView}
         hitlCount={hitlCount}
+        pendingQuestionsCount={pendingQuestionsCount}
         totalJobs={totalJobs}
         wsState={wsState}
         sidecarStatus={sidecarStatus}
@@ -568,6 +573,13 @@ export default function App() {
               pipelineRunning={Boolean(pipeline?.running)}
               onLaunchBrowser={(url) => handleLaunchBrowser(url)}
               onRunApplyRetryHitl={handleRunApplyRetryHitl}
+              onSummaryChanged={handleSummaryChanged}
+            />
+          )}
+
+          {activeView === "questions" && (
+            <QuestionsPage
+              refreshSignal={refreshSignal}
               onSummaryChanged={handleSummaryChanged}
             />
           )}

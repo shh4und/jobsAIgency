@@ -22,6 +22,10 @@ const VIEW_META: Record<NavView, { title: string; subtitle: string }> = {
     title: "Revisão HITL",
     subtitle: "Fila de intervenção humana com JD e PDF lado a lado",
   },
+  questions: {
+    title: "Perguntas / Q&A",
+    subtitle: "Memória de perguntas abertas recorrentes para o agente reutilizar",
+  },
   sessions: {
     title: "Sessões & Logs",
     subtitle: "Histórico de execuções, logs JSONL e artefatos de páginas",

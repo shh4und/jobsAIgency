@@ -70,6 +70,7 @@ export interface PipelineSummary {
   applied_today: number;
   avg_match_score: number | null;
   avg_ats_score: number | null;
+  pending_questions?: number;
   max_daily_applications?: number;
 }
 
@@ -480,6 +481,67 @@ export interface BrowserLaunchResponse {
   launched: boolean;
   pid: number;
   url: string;
+}
+
+// ---------------------------------------------------------------------------
+// Open Questions Memory (form_questions)
+// ---------------------------------------------------------------------------
+
+export const FORM_QUESTION_STATUSES = [
+  "PENDING",
+  "ANSWERED",
+  "IGNORED",
+] as const;
+
+export type FormQuestionStatus = (typeof FORM_QUESTION_STATUSES)[number];
+
+export interface FormQuestionRecord {
+  id: string;
+  normalized_question: string;
+  question_text: string;
+  answer: string | null;
+  category: string | null;
+  language: string | null;
+  status: FormQuestionStatus;
+  times_seen: number;
+  last_job_id: string | null;
+  last_company: string | null;
+  first_seen_at: string;
+  last_seen_at: string;
+  answered_at: string | null;
+  updated_at: string;
+}
+
+export interface FormQuestionListQuery {
+  status?: FormQuestionStatus | "ALL";
+  q?: string;
+  category?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface FormQuestionListResponse {
+  items: FormQuestionRecord[];
+  total: number;
+  limit: number;
+  offset: number;
+  counts: Record<FormQuestionStatus, number>;
+}
+
+export interface CreateFormQuestionRequest {
+  question_text: string;
+  answer?: string | null;
+  category?: string | null;
+  language?: string | null;
+  status?: FormQuestionStatus;
+}
+
+export interface UpdateFormQuestionRequest {
+  question_text?: string;
+  answer?: string | null;
+  category?: string | null;
+  language?: string | null;
+  status?: FormQuestionStatus;
 }
 
 // ---------------------------------------------------------------------------

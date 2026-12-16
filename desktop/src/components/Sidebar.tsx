@@ -1,6 +1,7 @@
 import {
   Briefcase,
   LayoutDashboard,
+  MessageSquareText,
   RefreshCw,
   ScrollText,
   Settings,
@@ -11,7 +12,13 @@ import type { ComponentType } from "react";
 import type { BackendSidecarStatus } from "../lib/types";
 import type { WsConnectionState } from "../lib/ws";
 
-export type NavView = "dashboard" | "jobs" | "hitl" | "sessions" | "settings";
+export type NavView =
+  | "dashboard"
+  | "jobs"
+  | "hitl"
+  | "questions"
+  | "sessions"
+  | "settings";
 
 interface NavItem {
   id: NavView;
@@ -23,6 +30,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { id: "jobs", label: "Vagas", icon: Briefcase },
   { id: "hitl", label: "Revisão HITL", icon: ShieldAlert },
+  { id: "questions", label: "Perguntas / Q&A", icon: MessageSquareText },
   { id: "sessions", label: "Sessões & Logs", icon: ScrollText },
   { id: "settings", label: "Configurações", icon: Settings },
 ];
@@ -31,6 +39,7 @@ export interface SidebarProps {
   activeView: NavView;
   onSelectView: (view: NavView) => void;
   hitlCount: number;
+  pendingQuestionsCount?: number;
   totalJobs: number;
   wsState: WsConnectionState;
   sidecarStatus: BackendSidecarStatus | null;
@@ -70,6 +79,7 @@ export function Sidebar({
   activeView,
   onSelectView,
   hitlCount,
+  pendingQuestionsCount = 0,
   totalJobs,
   wsState,
   sidecarStatus,
@@ -147,6 +157,12 @@ export function Sidebar({
               {item.id === "hitl" && hitlCount > 0 && (
                 <span className="tabular-nums-mono inline-flex min-w-5 items-center justify-center rounded-full border border-amber-500/40 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-300">
                   {hitlCount}
+                </span>
+              )}
+
+              {item.id === "questions" && pendingQuestionsCount > 0 && (
+                <span className="tabular-nums-mono inline-flex min-w-5 items-center justify-center rounded-full border border-cyan-500/40 bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-cyan-300">
+                  {pendingQuestionsCount}
                 </span>
               )}
 
