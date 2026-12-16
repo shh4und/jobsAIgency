@@ -260,6 +260,93 @@ def create_app(
         settings = settings_provider()
         return JSONResponse(await check_services_health(settings))
 
+    async def list_questions(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        qp = request.query_params
+        try:
+            limit = int(qp.get("limit", "100"))
+            offset = int(qp.get("offset", "0"))
+            with JobRepository(settings.DB_PATH) as repo:
+                result = repo.list_form_questions(
+                    status=qp.get("status"),
+                    query=qp.get("q"),
+                    category=qp.get("category"),
+                    limit=limit,
+                    offset=offset,
+                )
+            return JSONResponse(result)
+        except ValueError as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def create_question(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        try:
+            body = await _read_json_body(request)
+            question_text = str(body.get("question_text", "")).strip()
+            if not question_text:
+                return _json_error("Campo 'question_text' é obrigatório.", status_code=400)
+            with JobRepository(settings.DB_PATH) as repo:
+                created = repo.create_form_question(
+                    question_text,
+                    answer=body.get("answer"),
+                    category=body.get("category"),
+                    language=body.get("language"),
+                    status=body.get("status"),
+                )
+                db_summary = repo.get_pipeline_summary()
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+        event_hub.publish(
+            "db_updated",
+            {"question_id": created["id"], "summary": db_summary},
+        )
+        return JSONResponse(created, status_code=201)
+
+    async def patch_question(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        question_id = request.path_params["question_id"]
+        try:
+            body = await _read_json_body(request)
+            with JobRepository(settings.DB_PATH) as repo:
+                updated = repo.update_form_question(
+                    question_id,
+                    question_text=body["question_text"] if "question_text" in body else None,
+                    answer=body.get("answer"),
+                    category=body.get("category"),
+                    language=body.get("language"),
+                    status=body.get("status"),
+                    update_answer="answer" in body,
+                    update_category="category" in body,
+                    update_language="language" in body,
+                )
+                if updated is None:
+                    return _json_error(f"Pergunta não encontrada: {question_id}", status_code=404)
+                db_summary = repo.get_pipeline_summary()
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+        event_hub.publish(
+            "db_updated",
+            {"question_id": question_id, "summary": db_summary},
+        )
+        return JSONResponse(updated)
+
+    async def delete_question(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        question_id = request.path_params["question_id"]
+        with JobRepository(settings.DB_PATH) as repo:
+            deleted = repo.delete_form_question(question_id)
+            if not deleted:
+                return _json_error(f"Pergunta não encontrada: {question_id}", status_code=404)
+            db_summary = repo.get_pipeline_summary()
+
+        event_hub.publish(
+            "db_updated",
+            {"question_id": question_id, "deleted": True, "summary": db_summary},
+        )
+        return JSONResponse({"deleted": True, "id": question_id})
+
     async def browser_launch(request: Request) -> JSONResponse:
         settings = settings_provider()
         try:
@@ -353,6 +440,10 @@ def create_app(
         Route("/api/config/settings", patch_settings_endpoint, methods=["PATCH"]),
         Route("/api/accounts/status", accounts_status, methods=["GET"]),
         Route("/api/services/status", services_status, methods=["GET"]),
+        Route("/api/questions", list_questions, methods=["GET"]),
+        Route("/api/questions", create_question, methods=["POST"]),
+        Route("/api/questions/{question_id:str}", patch_question, methods=["PATCH"]),
+        Route("/api/questions/{question_id:str}", delete_question, methods=["DELETE"]),
         Route("/api/browser/launch", browser_launch, methods=["POST"]),
         WebSocketRoute("/ws/events", ws_events),
     ]

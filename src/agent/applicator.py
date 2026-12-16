@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import inspect
 import json
 import logging
 import os
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -581,12 +583,34 @@ def _format_profile_hints(profile: CandidateProfile, *, usd_brl_fallback_rate: f
     return "\n".join(lines)
 
 
+def _format_saved_answers_block(saved_answers: list[dict[str, Any]] | None) -> str:
+    """Formata respostas aprovadas do SQLite (``form_questions``) para injeção no prompt."""
+    if not saved_answers:
+        return ""
+    lines = [
+        "MEMÓRIA DE RESPOSTAS APROVADAS PELO CANDIDATO (form_questions - SQLite):",
+        "(Você PODE reutilizar ou adaptar veridicamente estas respostas em perguntas iguais ou "
+        "similares, ajustando idioma/tom sem inventar fatos novos.)",
+    ]
+    for item in saved_answers[:20]:
+        q = str(item.get("question_text") or "").strip()
+        a = str(item.get("answer") or "").strip()
+        if not q or not a:
+            continue
+        cat = str(item.get("category") or "").strip()
+        prefix = f"[{cat}] " if cat else ""
+        trimmed_a = a if len(a) <= 600 else f"{a[:597]}..."
+        lines.append(f"- {prefix}Pergunta: {q}\n  Resposta aprovada: {trimmed_a}")
+    return "\n".join(lines) if len(lines) > 2 else ""
+
+
 def build_application_prompt(
     job: JobPosting,
     profile: CandidateProfile,
     *,
     auto_submit: bool = False,
     usd_brl_fallback_rate: float = 5.5,
+    saved_answers: list[dict[str, Any]] | None = None,
 ) -> str:
     """Monta a instrução completa da candidatura com ``perfil.json`` v2 e PDF absoluto."""
     if job.pdf_path is None:
@@ -596,6 +620,8 @@ def build_application_prompt(
     profile_payload = profile.model_dump(mode="json")
     profile_json = json.dumps(profile_payload, ensure_ascii=False, indent=2)
     derived_hints = _format_profile_hints(profile, usd_brl_fallback_rate=usd_brl_fallback_rate)
+    saved_answers_block = _format_saved_answers_block(saved_answers)
+    saved_answers_section = f"{saved_answers_block}\n\n" if saved_answers_block else ""
 
     submit_rule = (
         "Como `auto_submit=True` está ativo, se você preencheu todo o formulário com "
@@ -631,7 +657,12 @@ def build_application_prompt(
         f"   (c) Testes técnicos, desafios de código, testes lógicos ou questionários "
         f"comportamentais/psicométricos.\n"
         f"   (d) Perguntas dissertativas abertas ou eliminatórias que NÃO possuam base em "
-        f"`open_questions`, `fixed_answers`, `experience` ou `projects` no `perfil.json`.\n"
+        f"`open_questions`, `fixed_answers`, `experience`, `projects` (do `perfil.json`) nem na "
+        f"MEMÓRIA DE RESPOSTAS APROVADAS abaixo: antes de parar, você pode consultar "
+        f"`search_saved_answers(query)` ou registrar a pergunta com `record_open_question(question, category, language)` "
+        f"(que devolve imediatamente a resposta se o candidato já a respondeu antes). Se ainda não houver "
+        f"resposta aprovada (ou houver várias perguntas abertas inéditas no mesmo formulário), passe todas elas "
+        f"no parâmetro `unanswered_questions=[...]` ao chamar `request_human_review(reason, current_url, unanswered_questions=[...])`.\n"
         f"4. **Já candidatada vs Expirada (NUNCA confundir):**\n"
         f"   (a) Se a página exibir aviso de que você já se candidatou — ex.: 'Você se candidatou', "
         f"'Você já se candidatou', 'Candidatou-se', 'Já se candidatou', 'Already applied' ou "
@@ -658,7 +689,8 @@ def build_application_prompt(
         f"pare e chame imediatamente `request_human_review(reason, current_url)`.\n"
         f"   - Sempre verifique e preencha o CEP usando exatamente `personal.zip_code` do `perfil.json` "
         f"(formatando com hífen apenas se a máscara exigir; nunca invente ou altere dígitos).\n"
-        f"7. `request_human_review`, `mark_already_applied` e `mark_job_expired` são tools do agente: "
+        f"7. `record_open_question`, `search_saved_answers`, `request_human_review`, "
+        f"`mark_already_applied` e `mark_job_expired` são tools do agente: "
         f"invoque-as via tool call, NUNCA como função Python dentro do REPL.\n\n"
         f"PASSO A PASSO (REPL Python / browser-use mode=\"ultrafast\"):\n"
         f"- Os helpers (`bu`, `new_tab`, `goto_url`, `list_tabs`, `switch_tab`, `current_tab`, "
@@ -707,6 +739,7 @@ def build_application_prompt(
         f"e que o botão de envio NÃO está `disabled`; se ainda estiver `disabled` ou houver reCAPTCHA, "
         f"informe exatamente o motivo em `reason`. Aplique as regras de HITL acima antes de qualquer envio.\n\n"
         f"{derived_hints}\n\n"
+        f"{saved_answers_section}"
         f"PERFIL DO CANDIDATO (data/perfil.json v2):\n"
         f"```json\n{profile_json}\n```"
     )
@@ -898,11 +931,13 @@ class JobApplicator:
         """Executa (ou simula em ``dry_run``) a candidatura de uma vaga ``CV_READY``."""
         validated_pdf = _validate_pdf_file(job.pdf_path)
         job_with_abs_pdf = job.model_copy(update={"pdf_path": validated_pdf})
+        saved_answers = repository.list_answered_questions(limit=20)
         prompt = build_application_prompt(
             job_with_abs_pdf,
             self._profile,
             auto_submit=self._auto_submit,
             usd_brl_fallback_rate=getattr(self._settings, "USD_BRL_FALLBACK_RATE", 5.5),
+            saved_answers=saved_answers,
         )
 
         if self._dry_run:
@@ -952,6 +987,21 @@ class JobApplicator:
         agent_task: asyncio.Task[Any] | None = None
         result: Any = None
         main_loop = asyncio.get_running_loop()
+        main_thread_id = threading.get_ident()
+
+        def _run_db_sync(fn: Callable[[], Any]) -> Any:
+            if threading.get_ident() == main_thread_id:
+                return fn()
+            fut: concurrent.futures.Future[Any] = concurrent.futures.Future()
+
+            def _exec() -> None:
+                try:
+                    fut.set_result(fn())
+                except BaseException as exc:
+                    fut.set_exception(exc)
+
+            main_loop.call_soon_threadsafe(_exec)
+            return fut.result(timeout=10.0)
 
         try:
             guard_status, guard_navigated = await self._run_browser_guardrail(
@@ -1030,10 +1080,106 @@ class JobApplicator:
                 )
 
             @tools.action(
-                "Aciona revisão humana obrigatória (HITL), registra HITL_PENDING no SQLite "
-                "e encerra o agente mantendo o navegador aberto para intervenção manual."
+                "Registra uma pergunta aberta/dissertativa encontrada no formulário no banco SQLite "
+                "(form_questions). Se o candidato já respondeu essa pergunta antes, devolve a resposta "
+                "aprovada imediatamente para preenchimento; caso contrário, salva como PENDING e "
+                "incrementa o contador de recorrência."
             )
-            def request_human_review(reason: str, current_url: str) -> Any:
+            def record_open_question(
+                question: str,
+                category: str = "",
+                language: str = "",
+            ) -> Any:
+                cleaned_q = (question or "").strip()
+                if not cleaned_q:
+                    return ActionResult(extracted_content="Pergunta vazia ignorada.")
+                try:
+                    record = _run_db_sync(
+                        lambda: repository.record_form_question(
+                            cleaned_q,
+                            category=category.strip() or None,
+                            language=language.strip() or None,
+                            job_id=job.id,
+                            company=job.company,
+                        )
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "falha ao registrar pergunta aberta",
+                        extra={"job_id": job.id, "error": str(exc)},
+                    )
+                    return ActionResult(
+                        extracted_content=f"Não foi possível registrar a pergunta: {exc}"
+                    )
+
+                logger.info(
+                    "pergunta aberta registrada pelo agente",
+                    extra={
+                        "job_id": job.id,
+                        "question_id": record["id"],
+                        "status": record["status"],
+                        "times_seen": record["times_seen"],
+                    },
+                )
+                if record["status"] == "ANSWERED" and record.get("answer"):
+                    return ActionResult(
+                        extracted_content=(
+                            f"RESPOSTA APROVADA ENCONTRADA (vista {record['times_seen']}x): "
+                            f"{record['answer']}\n"
+                            "Você pode usar ou adaptar esta resposta veridicamente no formulário."
+                        )
+                    )
+                return ActionResult(
+                    extracted_content=(
+                        f"Pergunta salva como {record['status']} (vista {record['times_seen']}x). "
+                        "Ainda não há resposta aprovada pelo candidato."
+                    )
+                )
+
+            @tools.action(
+                "Busca respostas já aprovadas pelo candidato no banco SQLite (FTS5) para "
+                "perguntas abertas semelhantes às do formulário atual."
+            )
+            def search_saved_answers(query: str, limit: int = 5) -> Any:
+                cleaned_query = (query or "").strip()
+                try:
+                    matches = _run_db_sync(
+                        lambda: repository.search_answered_questions(
+                            cleaned_query,
+                            limit=max(1, min(int(limit), 10)),
+                        )
+                    )
+                except Exception as exc:
+                    return ActionResult(
+                        extracted_content=f"Erro ao buscar respostas salvas: {exc}"
+                    )
+                if not matches:
+                    return ActionResult(
+                        extracted_content=(
+                            "Nenhuma resposta aprovada encontrada para essa busca. "
+                            "Registre a pergunta com record_open_question ou passe-a em "
+                            "request_human_review(..., unanswered_questions=[...])."
+                        )
+                    )
+                lines = ["Respostas aprovadas encontradas:"]
+                for item in matches:
+                    lines.append(
+                        f"- Pergunta: {item['question_text']}\n"
+                        f"  Resposta: {item['answer']}"
+                    )
+                return ActionResult(extracted_content="\n".join(lines))
+
+            @tools.action(
+                "Aciona revisão humana obrigatória (HITL), registra HITL_PENDING no SQLite "
+                "e encerra o agente mantendo o navegador aberto para intervenção manual. "
+                "Opcionalmente recebe `unanswered_questions` (lista de perguntas abertas inéditas "
+                "do formulário) para salvá-las como PENDING em uma única chamada."
+            )
+            def request_human_review(
+                reason: str,
+                current_url: str,
+                unanswered_questions: list[str] | None = None,
+            ) -> Any:
                 if (
                     self._interactive or self._human_pause_handler is not None
                 ) and is_interactive_blocker_reason(reason):
@@ -1065,10 +1211,27 @@ class JobApplicator:
                 hitl_state["triggered"] = True
                 hitl_state["reason"] = reason
                 hitl_state["current_url"] = current_url
+                questions_to_record = [
+                    str(q).strip()
+                    for q in (unanswered_questions or [])
+                    if isinstance(q, str) and q.strip()
+                ]
 
                 def _persist_and_cancel_on_main_loop() -> None:
                     # pydantic_ai/browser-use pode executar tools síncronas em thread separada;
                     # sqlite3.Connection pertence à thread do event loop principal.
+                    for q_text in questions_to_record:
+                        try:
+                            repository.record_form_question(
+                                q_text,
+                                job_id=job.id,
+                                company=job.company,
+                            )
+                        except Exception as exc:
+                            logger.debug(
+                                "ignorado erro ao salvar pergunta em HITL",
+                                extra={"job_id": job.id, "error": str(exc)},
+                            )
                     repository.mark_hitl_pending(job.id, reason, current_url)
                     if agent_task is not None and not agent_task.done():
                         agent_task.cancel()
@@ -1081,6 +1244,7 @@ class JobApplicator:
                         "title": job.title,
                         "reason": reason,
                         "current_url": current_url,
+                        "recorded_questions_count": len(questions_to_record),
                     },
                 )
                 return ActionResult(

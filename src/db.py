@@ -10,9 +10,12 @@ e novas colunas em bancos ``jobs.db`` criados na Fase 1.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import re
 import sqlite3
+import unicodedata
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -52,6 +55,100 @@ _SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS jobs {_TABLE_BODY};
 CREATE INDEX IF NOT EXISTS idx_jobs_status_created ON jobs (status, created_at);
 """
+
+FORM_QUESTION_STATUSES: tuple[str, ...] = ("PENDING", "ANSWERED", "IGNORED")
+
+_FORM_QUESTIONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS form_questions (
+    id                  TEXT PRIMARY KEY CHECK (length(id) = 64),
+    normalized_question TEXT NOT NULL UNIQUE,
+    question_text       TEXT NOT NULL,
+    answer              TEXT,
+    category            TEXT,
+    language            TEXT,
+    status              TEXT NOT NULL DEFAULT 'PENDING'
+                        CHECK (status IN ('PENDING', 'ANSWERED', 'IGNORED')),
+    times_seen          INTEGER NOT NULL DEFAULT 1,
+    last_job_id         TEXT,
+    last_company        TEXT,
+    first_seen_at       TEXT NOT NULL,
+    last_seen_at        TEXT NOT NULL,
+    answered_at         TEXT,
+    updated_at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_form_questions_status_seen
+    ON form_questions (status, times_seen DESC, last_seen_at DESC);
+"""
+
+_FORM_QUESTIONS_FTS_SCHEMA = """
+CREATE VIRTUAL TABLE IF NOT EXISTS form_questions_fts USING fts5(
+    question_text,
+    answer,
+    category,
+    content='form_questions',
+    content_rowid='rowid',
+    tokenize='unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER IF NOT EXISTS form_questions_ai AFTER INSERT ON form_questions BEGIN
+    INSERT INTO form_questions_fts(rowid, question_text, answer, category)
+    VALUES (new.rowid, new.question_text, COALESCE(new.answer, ''), COALESCE(new.category, ''));
+END;
+CREATE TRIGGER IF NOT EXISTS form_questions_ad AFTER DELETE ON form_questions BEGIN
+    INSERT INTO form_questions_fts(form_questions_fts, rowid, question_text, answer, category)
+    VALUES ('delete', old.rowid, old.question_text, COALESCE(old.answer, ''), COALESCE(old.category, ''));
+END;
+CREATE TRIGGER IF NOT EXISTS form_questions_au AFTER UPDATE ON form_questions BEGIN
+    INSERT INTO form_questions_fts(form_questions_fts, rowid, question_text, answer, category)
+    VALUES ('delete', old.rowid, old.question_text, COALESCE(old.answer, ''), COALESCE(old.category, ''));
+    INSERT INTO form_questions_fts(rowid, question_text, answer, category)
+    VALUES (new.rowid, new.question_text, COALESCE(new.answer, ''), COALESCE(new.category, ''));
+END;
+"""
+
+_FORM_QUESTION_COLUMNS = (
+    "id, normalized_question, question_text, answer, category, language, "
+    "status, times_seen, last_job_id, last_company, first_seen_at, "
+    "last_seen_at, answered_at, updated_at"
+)
+
+
+def normalize_question_text(question: str) -> str:
+    """Normaliza uma pergunta aberta para deduplicação determinística."""
+    cleaned = unicodedata.normalize("NFKD", (question or "").strip())
+    without_accents = "".join(ch for ch in cleaned if not unicodedata.combining(ch))
+    lowered = without_accents.casefold()
+    alnum = re.sub(r"[^a-z0-9\s]+", " ", lowered)
+    return re.sub(r"\s+", " ", alnum).strip()
+
+
+def compute_question_id(question: str) -> str:
+    """Retorna SHA-256 hex (64 chars) da pergunta normalizada."""
+    normalized = normalize_question_text(question)
+    if not normalized:
+        raise ValueError("Pergunta não pode ser vazia.")
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _build_fts_query(raw_query: str) -> str:
+    """Constrói expressão FTS5 segura (OR entre tokens com prefixo)."""
+    normalized = normalize_question_text(raw_query)
+    tokens = [tok for tok in normalized.split() if len(tok) >= 2]
+    if not tokens:
+        tokens = [tok for tok in normalized.split() if tok]
+    if not tokens:
+        return ""
+    return " OR ".join(f'"{tok}"*' for tok in tokens[:12])
+
+
+def _ensure_form_questions_schema(conn: sqlite3.Connection) -> bool:
+    """Cria tabela ``form_questions`` e índice FTS5 (com fallback gracioso)."""
+    conn.executescript(_FORM_QUESTIONS_SCHEMA)
+    try:
+        conn.executescript(_FORM_QUESTIONS_FTS_SCHEMA)
+        return True
+    except sqlite3.OperationalError as exc:
+        logger.debug("SQLite FTS5 indisponível para form_questions; usando LIKE", extra={"error": str(exc)})
+        return False
 
 _COLUMN_LIST: tuple[str, ...] = (
     "id",
@@ -131,6 +228,7 @@ class JobRepository:
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
         self._conn: sqlite3.Connection | None = None
+        self._fts5_enabled: bool = False
 
     # ------------------------------------------------------------------ #
     # Ciclo de vida
@@ -147,6 +245,7 @@ class JobRepository:
             _migrate_jobs_table(conn)
         else:
             conn.executescript(_SCHEMA)
+        self._fts5_enabled = _ensure_form_questions_schema(conn)
         self._conn = conn
         logger.debug("sqlite aberto", extra={"db_path": str(self._db_path)})
         return self
@@ -608,13 +707,408 @@ class JobRepository:
         ).fetchone()
         avg_match = round(float(row["avg_match"]), 2) if row and row["avg_match"] is not None else None
         avg_ats = round(float(row["avg_ats"]), 2) if row and row["avg_ats"] is not None else None
+        q_counts = self.count_form_questions_by_status()
         return {
             "counts": counts,
             "total_jobs": int(row["total"]) if row else 0,
             "applied_today": self.count_applied_today(),
             "avg_match_score": avg_match,
             "avg_ats_score": avg_ats,
+            "pending_questions": q_counts.get("PENDING", 0),
         }
+
+    # ------------------------------------------------------------------ #
+    # Memória de perguntas abertas (form_questions)
+    # ------------------------------------------------------------------ #
+    def count_form_questions_by_status(self) -> dict[str, int]:
+        counts = {status: 0 for status in FORM_QUESTION_STATUSES}
+        for row in self.conn.execute(
+            "SELECT status, COUNT(*) AS n FROM form_questions GROUP BY status"
+        ):
+            status_val = str(row["status"])
+            if status_val in counts:
+                counts[status_val] = int(row["n"])
+        return counts
+
+    def get_form_question(self, question_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            f"SELECT {_FORM_QUESTION_COLUMNS} FROM form_questions WHERE id = ?",
+            (question_id,),
+        ).fetchone()
+        return _row_to_form_question(row) if row else None
+
+    def record_form_question(
+        self,
+        question_text: str,
+        *,
+        category: str | None = None,
+        language: str | None = None,
+        job_id: str | None = None,
+        company: str | None = None,
+    ) -> dict[str, Any]:
+        """Registra uma pergunta aberta encontrada em formulário.
+
+        Deduplica via ``sha256(normalize_question_text(question_text))``:
+        se já existir, incrementa ``times_seen`` e atualiza metadados de última ocorrência;
+        se for nova, grava como ``PENDING`` com ``times_seen = 1``.
+        """
+        cleaned_text = (question_text or "").strip()
+        normalized = normalize_question_text(cleaned_text)
+        if not normalized:
+            raise ValueError("Pergunta não pode ser vazia.")
+        qid = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+        now_iso = utcnow().isoformat()
+        clean_cat = _clean_opt(category)
+        clean_lang = _clean_opt(language)
+        clean_job_id = _clean_opt(job_id)
+        clean_company = _clean_opt(company)
+
+        with self._transaction() as conn:
+            existing = conn.execute(
+                f"SELECT {_FORM_QUESTION_COLUMNS} FROM form_questions WHERE id = ?",
+                (qid,),
+            ).fetchone()
+            if existing is not None:
+                conn.execute(
+                    """
+                    UPDATE form_questions
+                       SET times_seen   = times_seen + 1,
+                           last_seen_at = ?,
+                           updated_at   = ?,
+                           last_job_id  = COALESCE(?, last_job_id),
+                           last_company = COALESCE(?, last_company),
+                           category     = COALESCE(category, ?),
+                           language     = COALESCE(language, ?)
+                     WHERE id = ?
+                    """,
+                    (
+                        now_iso,
+                        now_iso,
+                        clean_job_id,
+                        clean_company,
+                        clean_cat,
+                        clean_lang,
+                        qid,
+                    ),
+                )
+                is_new = False
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO form_questions (
+                        id, normalized_question, question_text, answer, category,
+                        language, status, times_seen, last_job_id, last_company,
+                        first_seen_at, last_seen_at, answered_at, updated_at
+                    ) VALUES (?, ?, ?, NULL, ?, ?, 'PENDING', 1, ?, ?, ?, ?, NULL, ?)
+                    """,
+                    (
+                        qid,
+                        normalized,
+                        cleaned_text,
+                        clean_cat,
+                        clean_lang,
+                        clean_job_id,
+                        clean_company,
+                        now_iso,
+                        now_iso,
+                        now_iso,
+                    ),
+                )
+                is_new = True
+            updated = conn.execute(
+                f"SELECT {_FORM_QUESTION_COLUMNS} FROM form_questions WHERE id = ?",
+                (qid,),
+            ).fetchone()
+        result = _row_to_form_question(updated)
+        result["is_new"] = is_new
+        return result
+
+    def create_form_question(
+        self,
+        question_text: str,
+        *,
+        answer: str | None = None,
+        category: str | None = None,
+        language: str | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        """Cria (ou atualiza se duplicada) uma pergunta manualmente pela UI/API."""
+        cleaned_text = (question_text or "").strip()
+        normalized = normalize_question_text(cleaned_text)
+        if not normalized:
+            raise ValueError("Pergunta não pode ser vazia.")
+        qid = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+        clean_answer = _clean_opt(answer)
+        clean_cat = _clean_opt(category)
+        clean_lang = _clean_opt(language)
+
+        if status is not None:
+            target_status = status.strip().upper()
+            if target_status not in FORM_QUESTION_STATUSES:
+                raise ValueError(f"Status inválido: {status}")
+        else:
+            target_status = "ANSWERED" if clean_answer else "PENDING"
+
+        now_iso = utcnow().isoformat()
+        answered_at = now_iso if target_status == "ANSWERED" and clean_answer else None
+
+        with self._transaction() as conn:
+            existing = conn.execute(
+                f"SELECT {_FORM_QUESTION_COLUMNS} FROM form_questions WHERE id = ?",
+                (qid,),
+            ).fetchone()
+            if existing is not None:
+                conn.execute(
+                    """
+                    UPDATE form_questions
+                       SET question_text = ?,
+                           answer        = COALESCE(?, answer),
+                           category      = COALESCE(?, category),
+                           language      = COALESCE(?, language),
+                           status        = ?,
+                           answered_at   = COALESCE(?, answered_at),
+                           updated_at    = ?
+                     WHERE id = ?
+                    """,
+                    (
+                        cleaned_text,
+                        clean_answer,
+                        clean_cat,
+                        clean_lang,
+                        target_status,
+                        answered_at,
+                        now_iso,
+                        qid,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO form_questions (
+                        id, normalized_question, question_text, answer, category,
+                        language, status, times_seen, last_job_id, last_company,
+                        first_seen_at, last_seen_at, answered_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, NULL, NULL, ?, ?, ?, ?)
+                    """,
+                    (
+                        qid,
+                        normalized,
+                        cleaned_text,
+                        clean_answer,
+                        clean_cat,
+                        clean_lang,
+                        target_status,
+                        now_iso,
+                        now_iso,
+                        answered_at,
+                        now_iso,
+                    ),
+                )
+            row = conn.execute(
+                f"SELECT {_FORM_QUESTION_COLUMNS} FROM form_questions WHERE id = ?",
+                (qid,),
+            ).fetchone()
+        return _row_to_form_question(row)
+
+    def update_form_question(
+        self,
+        question_id: str,
+        *,
+        question_text: str | None = None,
+        answer: str | None = None,
+        category: str | None = None,
+        language: str | None = None,
+        status: str | None = None,
+        update_answer: bool = False,
+        update_category: bool = False,
+        update_language: bool = False,
+    ) -> dict[str, Any] | None:
+        """Atualiza resposta, status ou metadados de uma pergunta."""
+        existing = self.get_form_question(question_id)
+        if existing is None:
+            return None
+
+        next_text = existing["question_text"]
+        next_normalized = existing["normalized_question"]
+        if question_text is not None:
+            cleaned = question_text.strip()
+            norm = normalize_question_text(cleaned)
+            if not norm:
+                raise ValueError("Pergunta não pode ser vazia.")
+            next_text = cleaned
+            next_normalized = norm
+
+        next_answer = _clean_opt(answer) if update_answer else existing["answer"]
+        next_category = _clean_opt(category) if update_category else existing["category"]
+        next_language = _clean_opt(language) if update_language else existing["language"]
+
+        if status is not None:
+            next_status = status.strip().upper()
+            if next_status not in FORM_QUESTION_STATUSES:
+                raise ValueError(f"Status inválido: {status}")
+        elif update_answer:
+            next_status = "ANSWERED" if next_answer else "PENDING"
+        else:
+            next_status = existing["status"]
+
+        now_iso = utcnow().isoformat()
+        if next_status == "ANSWERED" and next_answer:
+            next_answered_at = now_iso if update_answer or not existing["answered_at"] else existing["answered_at"]
+        elif next_status != "ANSWERED":
+            next_answered_at = existing["answered_at"] if next_answer else None
+        else:
+            next_answered_at = existing["answered_at"]
+
+        with self._transaction() as conn:
+            try:
+                conn.execute(
+                    """
+                    UPDATE form_questions
+                       SET question_text       = ?,
+                           normalized_question = ?,
+                           answer              = ?,
+                           category            = ?,
+                           language            = ?,
+                           status              = ?,
+                           answered_at         = ?,
+                           updated_at          = ?
+                     WHERE id = ?
+                    """,
+                    (
+                        next_text,
+                        next_normalized,
+                        next_answer,
+                        next_category,
+                        next_language,
+                        next_status,
+                        next_answered_at,
+                        now_iso,
+                        question_id,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ValueError("Já existe outra pergunta com esse mesmo texto normalizado.") from exc
+            row = conn.execute(
+                f"SELECT {_FORM_QUESTION_COLUMNS} FROM form_questions WHERE id = ?",
+                (question_id,),
+            ).fetchone()
+        return _row_to_form_question(row) if row else None
+
+    def delete_form_question(self, question_id: str) -> bool:
+        with self._transaction() as conn:
+            cur = conn.execute("DELETE FROM form_questions WHERE id = ?", (question_id,))
+            return cur.rowcount == 1
+
+    def list_form_questions(
+        self,
+        *,
+        status: str | None = None,
+        query: str | None = None,
+        category: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Lista perguntas com filtros de status, categoria e busca textual (FTS5 + fallback)."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        from_clause = "FROM form_questions fq"
+
+        if status and status.strip().upper() != "ALL":
+            parsed_status = status.strip().upper()
+            if parsed_status not in FORM_QUESTION_STATUSES:
+                raise ValueError(f"Status inválido: {status}")
+            clauses.append("fq.status = ?")
+            params.append(parsed_status)
+
+        if category and category.strip().lower() != "all":
+            clauses.append("LOWER(COALESCE(fq.category, '')) = ?")
+            params.append(category.strip().lower())
+
+        cleaned_q = (query or "").strip()
+        if cleaned_q:
+            fts_expr = _build_fts_query(cleaned_q) if self._fts5_enabled else ""
+            if fts_expr:
+                from_clause = (
+                    "FROM form_questions fq "
+                    "JOIN form_questions_fts fts ON fq.rowid = fts.rowid"
+                )
+                clauses.append("form_questions_fts MATCH ?")
+                params.append(fts_expr)
+            else:
+                like_term = f"%{cleaned_q}%"
+                clauses.append(
+                    "(fq.question_text LIKE ? OR COALESCE(fq.answer, '') LIKE ? OR COALESCE(fq.last_company, '') LIKE ?)"
+                )
+                params.extend([like_term, like_term, like_term])
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        safe_limit = max(1, min(int(limit), 500))
+        safe_offset = max(0, int(offset))
+
+        total_row = self.conn.execute(
+            f"SELECT COUNT(*) AS n {from_clause} {where_sql}",
+            params,
+        ).fetchone()
+        total = int(total_row["n"]) if total_row else 0
+
+        fq_cols = ", ".join(f"fq.{col.strip()}" for col in _FORM_QUESTION_COLUMNS.split(","))
+        rows = self.conn.execute(
+            f"SELECT {fq_cols} {from_clause} {where_sql} "
+            "ORDER BY fq.times_seen DESC, fq.last_seen_at DESC LIMIT ? OFFSET ?",
+            [*params, safe_limit, safe_offset],
+        ).fetchall()
+
+        return {
+            "items": [_row_to_form_question(r) for r in rows],
+            "total": total,
+            "limit": safe_limit,
+            "offset": safe_offset,
+            "counts": self.count_form_questions_by_status(),
+        }
+
+    def list_answered_questions(self, *, limit: int = 20) -> list[dict[str, Any]]:
+        """Retorna as perguntas respondidas mais recorrentes para injeção no prompt."""
+        rows = self.conn.execute(
+            f"SELECT {_FORM_QUESTION_COLUMNS} FROM form_questions "
+            "WHERE status = 'ANSWERED' AND answer IS NOT NULL AND trim(answer) != '' "
+            "ORDER BY times_seen DESC, updated_at DESC LIMIT ?",
+            (max(1, int(limit)),),
+        ).fetchall()
+        return [_row_to_form_question(r) for r in rows]
+
+    def search_answered_questions(self, query: str, *, limit: int = 5) -> list[dict[str, Any]]:
+        """Busca perguntas respondidas relevantes via FTS5 (com fallback LIKE)."""
+        cleaned = (query or "").strip()
+        if not cleaned:
+            return self.list_answered_questions(limit=limit)
+        safe_limit = max(1, min(int(limit), 25))
+        fq_cols = ", ".join(f"fq.{col.strip()}" for col in _FORM_QUESTION_COLUMNS.split(","))
+
+        fts_expr = _build_fts_query(cleaned) if self._fts5_enabled else ""
+        if fts_expr:
+            try:
+                rows = self.conn.execute(
+                    f"SELECT {fq_cols} FROM form_questions fq "
+                    "JOIN form_questions_fts fts ON fq.rowid = fts.rowid "
+                    "WHERE form_questions_fts MATCH ? "
+                    "AND fq.status = 'ANSWERED' AND fq.answer IS NOT NULL AND trim(fq.answer) != '' "
+                    "ORDER BY bm25(form_questions_fts), fq.times_seen DESC LIMIT ?",
+                    (fts_expr, safe_limit),
+                ).fetchall()
+                if rows:
+                    return [_row_to_form_question(r) for r in rows]
+            except sqlite3.OperationalError:
+                pass
+
+        like_term = f"%{cleaned}%"
+        rows = self.conn.execute(
+            f"SELECT {_FORM_QUESTION_COLUMNS} FROM form_questions "
+            "WHERE status = 'ANSWERED' AND answer IS NOT NULL AND trim(answer) != '' "
+            "AND (question_text LIKE ? OR answer LIKE ? OR COALESCE(category, '') LIKE ?) "
+            "ORDER BY times_seen DESC, updated_at DESC LIMIT ?",
+            (like_term, like_term, like_term, safe_limit),
+        ).fetchall()
+        return [_row_to_form_question(r) for r in rows]
 
 
 # ---------------------------------------------------------------------- #
@@ -706,3 +1200,22 @@ def _row_to_job(row: sqlite3.Row) -> JobPosting:
         created_at=datetime.fromisoformat(row["created_at"]),
         updated_at=datetime.fromisoformat(row["updated_at"]),
     )
+
+
+def _row_to_form_question(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "normalized_question": row["normalized_question"],
+        "question_text": row["question_text"],
+        "answer": row["answer"],
+        "category": row["category"],
+        "language": row["language"],
+        "status": row["status"],
+        "times_seen": int(row["times_seen"]),
+        "last_job_id": row["last_job_id"],
+        "last_company": row["last_company"],
+        "first_seen_at": row["first_seen_at"],
+        "last_seen_at": row["last_seen_at"],
+        "answered_at": row["answered_at"],
+        "updated_at": row["updated_at"],
+    }
