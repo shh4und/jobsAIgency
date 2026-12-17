@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { WsConnectionState } from "../lib/ws";
+import { EditorialJsonView } from "./EditorialJsonView";
 
 export interface LiveLogEntry {
   id: number;
@@ -23,6 +24,9 @@ export interface LiveLogEntry {
 type LogLevelFilter = "ALL" | "INFO" | "WARNING" | "ERROR";
 
 const LEVEL_FILTERS: LogLevelFilter[] = ["ALL", "INFO", "WARNING", "ERROR"];
+const MIN_DRAWER_HEIGHT = 160;
+const MAX_DRAWER_HEIGHT = 520;
+const DEFAULT_DRAWER_HEIGHT = 224;
 
 function normalizeLevel(level: string): string {
   const upper = level.toUpperCase();
@@ -33,15 +37,15 @@ function normalizeLevel(level: string): string {
 function getLevelPillClass(level: string): string {
   const norm = normalizeLevel(level);
   if (norm === "ERROR" || norm === "CRITICAL") {
-    return "border-rose-500/35 bg-rose-500/15 text-rose-300";
+    return "border-status-err/35 bg-status-err/15 text-[#e49691]";
   }
   if (norm === "WARNING") {
-    return "border-amber-500/35 bg-amber-500/15 text-amber-300";
+    return "border-status-warn/35 bg-status-warn/15 text-[#deb16a]";
   }
   if (norm === "INFO") {
-    return "border-blue-500/30 bg-blue-500/12 text-blue-300";
+    return "border-status-info/30 bg-status-info/12 text-[#9bb8d4]";
   }
-  return "border-slate-500/30 bg-slate-500/10 text-slate-400";
+  return "border-hairline bg-surface-2 text-ink-secondary";
 }
 
 function formatLogTime(ts: string): string {
@@ -75,7 +79,39 @@ export function LiveLogDrawer({
   const [levelFilter, setLevelFilter] = useState<LogLevelFilter>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [autoScroll, setAutoScroll] = useState(true);
+  const [drawerHeight, setDrawerHeight] = useState(DEFAULT_DRAWER_HEIGHT);
+  const [lastSeenLogId, setLastSeenLogId] = useState<number>(0);
+  const [expandedIds, setExpandedIds] = useState<Set<number>>(() => new Set());
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const latestLog = logs.length > 0 ? logs[logs.length - 1] : null;
+
+  // Mark logs as seen whenever drawer is open or logs are cleared
+  useEffect(() => {
+    if (logs.length === 0) {
+      setLastSeenLogId(0);
+      return;
+    }
+    if (isOpen && latestLog) {
+      setLastSeenLogId(latestLog.id);
+    }
+  }, [isOpen, latestLog, logs.length]);
+
+  const { unreadCount, unreadErrors } = useMemo(() => {
+    if (isOpen) return { unreadCount: 0, unreadErrors: 0 };
+    let count = 0;
+    let errors = 0;
+    for (const entry of logs) {
+      if (entry.id > lastSeenLogId) {
+        count += 1;
+        const norm = normalizeLevel(entry.level);
+        if (norm === "ERROR" || norm === "CRITICAL") {
+          errors += 1;
+        }
+      }
+    }
+    return { unreadCount: count, unreadErrors: errors };
+  }, [isOpen, logs, lastSeenLogId]);
 
   const filteredLogs = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -95,8 +131,6 @@ export function LiveLogDrawer({
     });
   }, [logs, levelFilter, searchQuery]);
 
-  const latestLog = logs.length > 0 ? logs[logs.length - 1] : null;
-
   useEffect(() => {
     if (!isOpen || !autoScroll) return;
     const container = scrollContainerRef.current;
@@ -105,11 +139,56 @@ export function LiveLogDrawer({
     }
   }, [filteredLogs.length, isOpen, autoScroll]);
 
+  function handleResizeStart(e: React.MouseEvent) {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startHeight = drawerHeight;
+
+    function onMouseMove(moveEvent: MouseEvent) {
+      const delta = startY - moveEvent.clientY;
+      const maxAllowed = Math.min(
+        MAX_DRAWER_HEIGHT,
+        Math.round(window.innerHeight * 0.6),
+      );
+      setDrawerHeight(
+        Math.max(MIN_DRAWER_HEIGHT, Math.min(maxAllowed, startHeight + delta)),
+      );
+    }
+
+    function onMouseUp() {
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+    }
+
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+  }
+
+  function toggleExpand(id: number) {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
   return (
     <section
       aria-label="Logs ao vivo"
-      className="flex shrink-0 flex-col border-t border-border bg-surface"
+      className="relative flex shrink-0 flex-col border-t border-hairline bg-surface-1"
     >
+      {/* Top resize handle when open */}
+      {isOpen && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Redimensionar console"
+          onMouseDown={handleResizeStart}
+          className="h-1 cursor-ns-resize bg-transparent transition-colors hover:bg-accent/50"
+        />
+      )}
+
       {/* Header bar */}
       <div
         role="button"
@@ -121,7 +200,7 @@ export function LiveLogDrawer({
             onToggle();
           }
         }}
-        className="flex h-9 cursor-pointer select-none items-center justify-between gap-3 px-3 transition-colors hover:bg-hover/40"
+        className="flex h-9 cursor-pointer select-none items-center justify-between gap-3 px-4 transition-colors hover:bg-surface-2/50"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {isOpen ? (
@@ -129,30 +208,36 @@ export function LiveLogDrawer({
           ) : (
             <ChevronUp className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
           )}
-          <Terminal className="h-3.5 w-3.5 shrink-0 text-accent-cyan" />
-          <span className="shrink-0 text-xs font-semibold text-ink">
+          <Terminal className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+          <span className="shrink-0 text-xs font-medium text-ink-primary">
             Console ao Vivo
           </span>
 
-          <span className="tabular-nums-mono shrink-0 rounded border border-border bg-elevated px-1.5 py-0.5 text-[10px] text-ink-secondary">
-            {logs.length}
-          </span>
+          {unreadErrors > 0 ? (
+            <span className="tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/15 px-1.5 py-0.5 text-[10px] font-medium text-[#e49691]">
+              {unreadErrors} erro{unreadErrors > 1 ? "s" : ""}
+            </span>
+          ) : unreadCount > 0 ? (
+            <span className="tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border border-accent/35 bg-accent-subtle px-1.5 py-0.5 text-[10px] font-medium text-accent">
+              +{unreadCount}
+            </span>
+          ) : null}
 
           <span
             className={`h-1.5 w-1.5 shrink-0 rounded-full ${
               wsState === "connected"
-                ? "bg-accent-emerald"
+                ? "bg-status-ok"
                 : wsState === "reconnecting" || wsState === "connecting"
-                  ? "bg-accent-amber animate-pulse"
-                  : "bg-accent-rose"
+                  ? "bg-status-warn animate-pulse"
+                  : "bg-status-err"
             }`}
             title={`WebSocket: ${wsState}`}
           />
 
-          {latestLog && (
-            <div className="hidden min-w-0 flex-1 items-center gap-2 overflow-hidden pl-2 font-mono text-[11px] text-ink-muted md:flex">
+          {latestLog && !isOpen && (
+            <div className="hidden min-w-0 flex-1 items-center gap-2 overflow-hidden pl-2 font-mono text-[11px] text-ink-meta md:flex">
               <span
-                className={`shrink-0 rounded border px-1 py-0.5 text-[9px] font-semibold leading-none ${getLevelPillClass(latestLog.level)}`}
+                className={`shrink-0 rounded-[var(--radius-control)] border px-1 py-0.5 text-[9.5px] font-medium leading-none ${getLevelPillClass(latestLog.level)}`}
               >
                 {normalizeLevel(latestLog.level)}
               </span>
@@ -163,82 +248,91 @@ export function LiveLogDrawer({
           )}
         </div>
 
-        {/* Controls (stop propagation so clicking controls doesn't collapse drawer) */}
-        {isOpen && (
-          <div
-            className="flex shrink-0 items-center gap-1.5"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center rounded-md border border-border bg-base p-0.5">
-              {LEVEL_FILTERS.map((lvl) => (
-                <button
-                  key={lvl}
-                  type="button"
-                  onClick={() => setLevelFilter(lvl)}
-                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-medium transition-colors ${
-                    levelFilter === lvl
-                      ? "bg-elevated text-ink"
-                      : "text-ink-muted hover:text-ink-secondary"
-                  }`}
-                >
-                  {lvl}
-                </button>
-              ))}
-            </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {!isOpen && (
+            <kbd className="hidden rounded-[var(--radius-control)] border border-hairline bg-canvas px-1.5 py-0.5 font-mono text-[10px] text-ink-muted sm:inline-block">
+              Ctrl+`
+            </kbd>
+          )}
 
-            <div className="relative hidden sm:block">
-              <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-ink-muted" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filtrar logs..."
-                className="h-6 w-40 rounded-md border border-border bg-base pl-6 pr-6 font-mono text-[11px] text-ink placeholder:text-ink-muted focus:border-accent-blue focus:outline-none"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery("")}
-                  aria-label="Limpar busca"
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setAutoScroll((prev) => !prev)}
-              title={autoScroll ? "Auto-scroll ativado" : "Auto-scroll pausado"}
-              className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[10px] font-medium transition-colors ${
-                autoScroll
-                  ? "border-blue-500/35 bg-blue-500/15 text-blue-300"
-                  : "border-border bg-base text-ink-muted hover:text-ink-secondary"
-              }`}
+          {/* Controls when open */}
+          {isOpen && (
+            <div
+              className="flex shrink-0 items-center gap-1.5"
+              onClick={(e) => e.stopPropagation()}
             >
-              <ArrowDownToLine className="h-3 w-3" />
-              <span className="hidden lg:inline">Auto</span>
-            </button>
+              <div className="flex items-center rounded-[var(--radius-control)] border border-hairline bg-canvas p-0.5">
+                {LEVEL_FILTERS.map((lvl) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    onClick={() => setLevelFilter(lvl)}
+                    className={`rounded-[3px] px-1.5 py-0.5 font-mono text-[10px] font-medium transition-colors ${
+                      levelFilter === lvl
+                        ? "bg-surface-2 text-ink-primary"
+                        : "text-ink-muted hover:text-ink-secondary"
+                    }`}
+                  >
+                    {lvl}
+                  </button>
+                ))}
+              </div>
 
-            <button
-              type="button"
-              onClick={onClear}
-              title="Limpar console"
-              className="inline-flex h-6 items-center gap-1 rounded-md border border-border bg-base px-2 text-[10px] font-medium text-ink-secondary transition-colors hover:bg-hover hover:text-ink"
-            >
-              <Trash2 className="h-3 w-3" />
-              <span className="hidden lg:inline">Limpar</span>
-            </button>
-          </div>
-        )}
+              <div className="relative hidden sm:block">
+                <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-ink-muted" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filtrar logs..."
+                  className="h-6 w-40 rounded-[var(--radius-control)] border border-hairline bg-canvas pl-6 pr-6 font-mono text-[11px] text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    aria-label="Limpar busca"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setAutoScroll((prev) => !prev)}
+                title={autoScroll ? "Auto-scroll ativado" : "Auto-scroll pausado"}
+                className={`inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border px-2 text-[10.5px] font-medium transition-colors ${
+                  autoScroll
+                    ? "border-accent/40 bg-accent-subtle text-accent"
+                    : "border-hairline bg-canvas text-ink-muted hover:text-ink-secondary"
+                }`}
+              >
+                <ArrowDownToLine className="h-3 w-3" />
+                <span className="hidden lg:inline">Auto</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onClear}
+                title="Limpar console"
+                className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2 text-[10.5px] font-medium text-ink-secondary transition-colors hover:bg-surface-2 hover:text-ink-primary"
+              >
+                <Trash2 className="h-3 w-3" />
+                <span className="hidden lg:inline">Limpar</span>
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Log stream body */}
       {isOpen && (
         <div
           ref={scrollContainerRef}
-          className="h-52 overflow-y-auto border-t border-border bg-base px-3 py-2 font-mono text-[11.5px] leading-relaxed"
+          style={{ height: `${drawerHeight}px` }}
+          className="overflow-y-auto border-t border-hairline bg-canvas px-4 py-2 font-mono text-[11.5px] leading-[1.55]"
         >
           {filteredLogs.length === 0 ? (
             <div className="flex h-full items-center justify-center text-xs text-ink-muted">
@@ -247,49 +341,61 @@ export function LiveLogDrawer({
                 : "Nenhum log corresponde aos filtros atuais."}
             </div>
           ) : (
-            <div className="space-y-0.5">
+            <div className="divide-y divide-hairline/50">
               {filteredLogs.map((entry) => {
                 const norm = normalizeLevel(entry.level);
-                const hasExtras =
-                  Boolean(entry.exc_info) ||
-                  (entry.extras && Object.keys(entry.extras).length > 0);
+                const extrasKeys = entry.extras
+                  ? Object.keys(entry.extras).length
+                  : 0;
+                const hasExtras = Boolean(entry.exc_info) || extrasKeys > 0;
+                const isExpanded = expandedIds.has(entry.id);
                 return (
                   <div
                     key={entry.id}
-                    className="group rounded px-1.5 py-0.5 hover:bg-surface/80"
+                    className={`rounded-[var(--radius-control)] px-1.5 py-1 transition-colors hover:bg-surface-1 ${
+                      hasExtras ? "cursor-pointer" : ""
+                    }`}
+                    onClick={hasExtras ? () => toggleExpand(entry.id) : undefined}
                   >
-                    <div className="flex items-start gap-2">
-                      <span className="tabular-nums-mono shrink-0 text-[10.5px] text-ink-muted">
+                    <div className="flex items-start gap-2.5">
+                      <span className="tabular-nums-mono shrink-0 text-[11px] text-ink-meta">
                         {formatLogTime(entry.ts)}
                       </span>
                       <span
-                        className={`mt-0.5 inline-flex w-16 shrink-0 justify-center rounded border px-1 py-0.5 text-[9.5px] font-semibold leading-none ${getLevelPillClass(norm)}`}
+                        className={`mt-0.5 inline-flex w-16 shrink-0 justify-center rounded-[var(--radius-control)] border px-1 py-0.5 text-[9.5px] font-medium leading-none ${getLevelPillClass(norm)}`}
                       >
                         {norm}
                       </span>
-                      <span className="max-w-36 shrink-0 truncate text-[10.5px] text-cyan-400/80">
+                      <span className="max-w-36 shrink-0 truncate text-[11px] text-ink-meta">
                         {entry.logger}
                       </span>
-                      <span className="min-w-0 flex-1 break-words whitespace-pre-wrap text-ink">
+                      <span className="min-w-0 flex-1 break-words whitespace-pre-wrap text-ink-primary">
                         {entry.message}
                       </span>
+                      {hasExtras && (
+                        <span className="shrink-0 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[10px] text-ink-secondary">
+                          {isExpanded
+                            ? "ocultar"
+                            : entry.exc_info
+                              ? "+trace"
+                              : `+${extrasKeys} campo${extrasKeys > 1 ? "s" : ""}`}
+                        </span>
+                      )}
                     </div>
-                    {hasExtras && (
-                      <details className="ml-[10.5rem] mt-1 text-[10.5px] text-ink-secondary">
-                        <summary className="cursor-pointer text-ink-muted hover:text-ink-secondary">
-                          detalhes
-                        </summary>
-                        {entry.extras && Object.keys(entry.extras).length > 0 && (
-                          <pre className="mt-1 overflow-x-auto rounded border border-border bg-surface p-2 text-[10px] text-ink-secondary">
-                            {JSON.stringify(entry.extras, null, 2)}
-                          </pre>
+                    {hasExtras && isExpanded && (
+                      <div
+                        className="mt-2 space-y-2 pl-4"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {entry.extras && extrasKeys > 0 && (
+                          <EditorialJsonView data={entry.extras} />
                         )}
                         {entry.exc_info && (
-                          <pre className="mt-1 overflow-x-auto rounded border border-rose-500/30 bg-rose-950/20 p-2 text-[10px] text-rose-300">
+                          <pre className="overflow-x-auto rounded-[var(--radius-control)] border border-status-err/30 bg-status-err/10 p-2.5 text-[10.5px] text-[#e49691]">
                             {entry.exc_info}
                           </pre>
                         )}
-                      </details>
+                      </div>
                     )}
                   </div>
                 );

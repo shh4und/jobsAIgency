@@ -81,16 +81,16 @@ export function PdfViewer({ url, className = "h-[560px]", fill = false }: PdfVie
       data-pdf-url={url}
       className={`flex min-h-0 flex-col ${fill ? "flex-1" : ""}`}
     >
-      <div className="flex items-center justify-end gap-1.5 border-b border-border bg-base/60 px-3 py-1.5">
+      <div className="flex items-center justify-end gap-1.5 border-b border-hairline bg-surface-1 px-3 py-1.5">
         {pageCount > 0 && (
-          <span className="tabular-nums-mono mr-auto text-[10.5px] text-ink-muted">
+          <span className="tabular-nums-mono mr-auto text-[10.5px] text-ink-meta">
             {pageCount} página{pageCount === 1 ? "" : "s"}
           </span>
         )}
         <button
           type="button"
           onClick={() => setScale((s) => Math.max(0.6, +(s - 0.2).toFixed(1)))}
-          className="rounded border border-border bg-elevated p-1 text-ink-secondary hover:bg-hover hover:text-ink"
+          className="rounded-[var(--radius-control)] border border-hairline bg-surface-2 p-1 text-ink-secondary transition-colors hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary"
           title="Diminuir zoom"
         >
           <Minus className="h-3 w-3" />
@@ -101,21 +101,21 @@ export function PdfViewer({ url, className = "h-[560px]", fill = false }: PdfVie
         <button
           type="button"
           onClick={() => setScale((s) => Math.min(3, +(s + 0.2).toFixed(1)))}
-          className="rounded border border-border bg-elevated p-1 text-ink-secondary hover:bg-hover hover:text-ink"
+          className="rounded-[var(--radius-control)] border border-hairline bg-surface-2 p-1 text-ink-secondary transition-colors hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary"
           title="Aumentar zoom"
         >
           <Plus className="h-3 w-3" />
         </button>
       </div>
-      <div className={`relative overflow-auto bg-[#2a3142] p-3 ${className}`}>
+      <div className={`relative overflow-auto bg-surface-2 p-3 ${className}`}>
         {status === "loading" && (
           <div className="absolute inset-0 flex items-center justify-center gap-2 text-xs text-ink-secondary">
-            <Loader2 className="h-4 w-4 animate-spin" />
+            <Loader2 className="h-4 w-4 animate-spin text-accent" />
             <span>Renderizando PDF...</span>
           </div>
         )}
         {status === "error" && (
-          <div className="absolute inset-0 flex items-center justify-center gap-2 p-4 text-xs text-rose-300">
+          <div className="absolute inset-0 flex items-center justify-center gap-2 p-4 text-xs text-status-err">
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>{error}</span>
           </div>

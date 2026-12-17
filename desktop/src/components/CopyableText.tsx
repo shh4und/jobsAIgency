@@ -30,11 +30,18 @@ interface CopyableTextProps {
   value: string;
   /** Optional label shown before the value (e.g. "ID"). */
   label?: string;
+  /** Compact inline style without heavy container border. */
+  variant?: "field" | "inline";
   className?: string;
 }
 
 /** Truncated monospace value that copies itself to the clipboard on click. */
-export function CopyableText({ value, label, className = "" }: CopyableTextProps) {
+export function CopyableText({
+  value,
+  label,
+  variant = "field",
+  className = "",
+}: CopyableTextProps) {
   const [copied, setCopied] = useState(false);
 
   async function handleClick() {
@@ -44,22 +51,27 @@ export function CopyableText({ value, label, className = "" }: CopyableTextProps
     }
   }
 
+  const baseClass =
+    variant === "inline"
+      ? "group inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-[var(--radius-control)] px-1.5 py-0.5 text-left font-mono text-[11px] text-ink-secondary transition-colors hover:bg-surface-2 hover:text-ink-primary"
+      : "group flex w-full min-w-0 items-center gap-2 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-left font-mono text-[11px] text-ink-secondary transition-colors hover:border-hairline-strong hover:text-ink-primary";
+
   return (
     <button
       type="button"
       onClick={() => void handleClick()}
       title={copied ? "Copiado!" : `Clique para copiar: ${value}`}
-      className={`group flex w-full min-w-0 items-center gap-2 rounded-md border border-border bg-base px-2.5 py-1.5 text-left font-mono text-[10.5px] text-ink-secondary transition-colors hover:border-accent-blue/60 hover:text-ink ${className}`}
+      className={`${baseClass} ${className}`}
     >
       {label && <span className="shrink-0 text-ink-muted">{label}</span>}
       <span className="min-w-0 flex-1 truncate">{value}</span>
       {copied ? (
-        <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-emerald-300">
+        <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-status-ok">
           <Check className="h-3 w-3" />
           Copiado
         </span>
       ) : (
-        <Copy className="ml-auto h-3.5 w-3.5 shrink-0 text-ink-muted transition-colors group-hover:text-accent-blue" />
+        <Copy className="ml-auto h-3.5 w-3.5 shrink-0 text-ink-muted opacity-70 transition-all group-hover:text-accent group-hover:opacity-100" />
       )}
     </button>
   );

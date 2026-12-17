@@ -15,82 +15,82 @@ export const JOB_STATUS_META: Record<JobStatus, JobStatusMeta> = {
     label: "Nova",
     shortLabel: "Nova",
     description: "Vaga ingerida aguardando coleta da descrição",
-    dotClass: "bg-sky-400",
-    badgeClass: "bg-sky-500/12 text-sky-300 border-sky-500/25",
-    barClass: "bg-sky-400",
-    tileHoverClass: "hover:border-sky-500/40",
+    dotClass: "bg-status-info",
+    badgeClass: "bg-status-info/12 text-status-info border-status-info/25",
+    barClass: "bg-status-info",
+    tileHoverClass: "hover:border-status-info/45",
   },
   EXPIRED: {
     label: "Expirada",
     shortLabel: "Expirada",
     description: "Vaga indisponível ou encerrada na plataforma",
-    dotClass: "bg-slate-500",
-    badgeClass: "bg-slate-500/12 text-slate-400 border-slate-500/25",
-    barClass: "bg-slate-500",
-    tileHoverClass: "hover:border-slate-500/40",
+    dotClass: "bg-ink-muted",
+    badgeClass: "bg-surface-2 text-ink-secondary border-hairline",
+    barClass: "bg-ink-muted",
+    tileHoverClass: "hover:border-hairline-strong",
   },
   JD_FETCHED: {
     label: "JD Coletada",
     shortLabel: "JD Coletada",
     description: "Descrição completa coletada, pronta para triagem",
-    dotClass: "bg-blue-400",
-    badgeClass: "bg-blue-500/12 text-blue-300 border-blue-500/25",
-    barClass: "bg-blue-400",
-    tileHoverClass: "hover:border-blue-500/40",
+    dotClass: "bg-[#7f9bb8]",
+    badgeClass: "bg-status-info/15 text-[#a7bfd6] border-status-info/30",
+    barClass: "bg-[#7f9bb8]",
+    tileHoverClass: "hover:border-status-info/50",
   },
   TRIAGED_IN: {
     label: "Aprovada",
     shortLabel: "Aprovada",
     description: "Aprovada na triagem, aguardando geração de CV",
-    dotClass: "bg-cyan-400",
-    badgeClass: "bg-cyan-500/12 text-cyan-300 border-cyan-500/25",
-    barClass: "bg-cyan-400",
-    tileHoverClass: "hover:border-cyan-500/40",
+    dotClass: "bg-status-ok/85",
+    badgeClass: "bg-status-ok/12 text-[#86bd99] border-status-ok/30",
+    barClass: "bg-status-ok/85",
+    tileHoverClass: "hover:border-status-ok/45",
   },
   TRIAGED_OUT: {
     label: "Descartada",
     shortLabel: "Descartada",
     description: "Rejeitada na triagem ou descartada manualmente",
-    dotClass: "bg-zinc-500",
-    badgeClass: "bg-zinc-500/12 text-zinc-400 border-zinc-500/25",
-    barClass: "bg-zinc-500",
-    tileHoverClass: "hover:border-zinc-500/40",
+    dotClass: "bg-ink-muted",
+    badgeClass: "bg-surface-2 text-ink-secondary border-hairline",
+    barClass: "bg-ink-muted",
+    tileHoverClass: "hover:border-hairline-strong",
   },
   CV_READY: {
     label: "CV Pronto",
     shortLabel: "CV Pronto",
     description: "Currículo adaptado gerado e pronto para aplicação",
-    dotClass: "bg-violet-400",
-    badgeClass: "bg-violet-500/12 text-violet-300 border-violet-500/25",
-    barClass: "bg-violet-400",
-    tileHoverClass: "hover:border-violet-500/40",
+    dotClass: "bg-accent",
+    badgeClass: "bg-accent-subtle text-[#e09d6f] border-accent/30",
+    barClass: "bg-accent",
+    tileHoverClass: "hover:border-accent/50",
   },
   HITL_PENDING: {
     label: "Revisão HITL",
     shortLabel: "HITL",
     description: "Aguardando intervenção humana para concluir",
-    dotClass: "bg-amber-400",
-    badgeClass: "bg-amber-500/15 text-amber-300 border-amber-500/35",
-    barClass: "bg-amber-400",
-    tileHoverClass: "hover:border-amber-500/50",
+    dotClass: "bg-status-warn",
+    badgeClass: "bg-status-warn/14 text-[#deb16a] border-status-warn/35",
+    barClass: "bg-status-warn",
+    tileHoverClass: "hover:border-status-warn/50",
   },
   APPLIED: {
     label: "Aplicada",
     shortLabel: "Aplicada",
     description: "Candidatura enviada com sucesso",
-    dotClass: "bg-emerald-400",
-    badgeClass: "bg-emerald-500/12 text-emerald-300 border-emerald-500/30",
-    barClass: "bg-emerald-400",
-    tileHoverClass: "hover:border-emerald-500/40",
+    dotClass: "bg-status-ok",
+    badgeClass: "bg-status-ok/14 text-[#86bd99] border-status-ok/35",
+    barClass: "bg-status-ok",
+    tileHoverClass: "hover:border-status-ok/50",
   },
   ERROR: {
     label: "Erro",
     shortLabel: "Erro",
     description: "Falha durante coleta, geração ou aplicação",
-    dotClass: "bg-rose-400",
-    badgeClass: "bg-rose-500/12 text-rose-300 border-rose-500/30",
-    barClass: "bg-rose-400",
-    tileHoverClass: "hover:border-rose-500/40",
+    dotClass: "bg-status-err",
+    badgeClass: "bg-status-err/14 text-[#de8b86] border-status-err/35",
+    barClass: "bg-status-err",
+    tileHoverClass: "hover:border-status-err/50",
   },
 };
 
@@ -126,7 +126,7 @@ export function StatusBadge({
   return (
     <span
       title={`${meta.label} (${status}) — ${meta.description}`}
-      className={`inline-flex items-center rounded-md border font-medium whitespace-nowrap leading-none ${SIZE_CLASSES[size]} ${meta.badgeClass} ${className}`}
+      className={`inline-flex items-center rounded-[var(--radius-control)] border font-medium whitespace-nowrap leading-none ${SIZE_CLASSES[size]} ${meta.badgeClass} ${className}`}
     >
       {showDot && (
         <span
@@ -147,7 +147,7 @@ interface PlatformBadgeProps {
 export function PlatformBadge({ platform, className = "" }: PlatformBadgeProps) {
   return (
     <span
-      className={`inline-flex items-center rounded border border-border bg-elevated/70 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-ink-secondary ${className}`}
+      className={`inline-flex items-center rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-ink-secondary ${className}`}
     >
       {PLATFORM_LABELS[platform] ?? platform}
     </span>

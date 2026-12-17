@@ -204,8 +204,8 @@ export function Select({
         disabled={disabled}
         onClick={() => (open ? setOpen(false) : openList())}
         onKeyDown={onKeyDown}
-        className={`inline-flex items-center justify-between gap-2 text-left disabled:cursor-not-allowed disabled:opacity-50 ${className} ${
-          open ? "border-accent-blue" : ""
+        className={`inline-flex items-center justify-between gap-2 rounded-[var(--radius-control)] text-left disabled:cursor-not-allowed disabled:opacity-50 ${className} ${
+          open ? "border-accent ring-1 ring-accent/40" : ""
         }`}
       >
         <span className="min-w-0 truncate">{selected?.label ?? current}</span>
@@ -227,7 +227,7 @@ export function Select({
               maxHeight: rect.maxHeight,
               transform: rect.above ? "translateY(-100%)" : undefined,
             }}
-            className="z-[1000] overflow-y-auto rounded-lg border border-border-strong bg-elevated py-1 text-xs text-ink shadow-2xl shadow-black/50"
+            className="z-[1000] overflow-y-auto rounded-[var(--radius-card)] border border-hairline-strong bg-surface-2 py-1 text-xs text-ink-primary shadow-2xl shadow-black/60"
           >
             {options.map((opt, idx) => {
               const isSelected = opt.value === current;
@@ -246,12 +246,12 @@ export function Select({
                     opt.disabled
                       ? "cursor-not-allowed text-ink-muted"
                       : isActive
-                        ? "bg-hover text-ink"
+                        ? "bg-surface-3 text-ink-primary"
                         : "text-ink-secondary"
-                  } ${isSelected ? "font-medium text-blue-200" : ""}`}
+                  } ${isSelected ? "font-medium text-ink-primary" : ""}`}
                 >
                   <span>{opt.label}</span>
-                  {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-accent-blue" />}
+                  {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-accent" />}
                 </li>
               );
             })}

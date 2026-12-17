@@ -33,10 +33,10 @@ const LANGUAGE_PROFICIENCY_OPTIONS: ReadonlyArray<{
 ];
 
 function fieldClass(invalid = false): string {
-  return `w-full rounded-md border bg-[#0c0f14] px-2.5 py-1.5 text-xs text-[#e6edf7] placeholder-[#64718a] focus:outline-none ${
+  return `w-full rounded-[var(--radius-control)] border bg-canvas px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:outline-none ${
     invalid
-      ? "border-[#f43f5e] focus:border-[#f43f5e]"
-      : "border-[#232b3b] focus:border-[#3b82f6]"
+      ? "border-status-err focus:border-status-err"
+      : "border-hairline focus:border-accent"
   }`;
 }
 
@@ -78,7 +78,7 @@ export function IsoDateInput({
         className={`mt-1 font-mono ${fieldClass(isInvalid)}`}
       />
       {isInvalid && (
-        <p className="mt-1 text-[10px] text-[#fda4af]">
+        <p className="mt-1 text-[10px] text-status-err">
           Use o formato YYYY-MM-DD (ex.: 2026-08-01).
         </p>
       )}
@@ -101,21 +101,21 @@ function SectionCard({
 }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <section className="rounded-lg border border-[#232b3b] bg-[#131720] p-4">
-      <div className="flex items-center justify-between gap-2 border-b border-[#232b3b] pb-2">
+    <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+      <div className="flex items-center justify-between gap-2 border-b border-hairline pb-2">
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
-          className="inline-flex items-center gap-1.5 text-left text-xs font-semibold uppercase tracking-wider text-[#e6edf7] hover:text-white"
+          className="inline-flex items-center gap-1.5 text-left text-xs font-semibold uppercase tracking-wider text-ink-primary hover:text-accent transition-colors"
         >
           {open ? (
-            <ChevronDown className="h-3.5 w-3.5 text-[#98a4bc]" />
+            <ChevronDown className="h-3.5 w-3.5 text-ink-secondary" />
           ) : (
-            <ChevronRight className="h-3.5 w-3.5 text-[#98a4bc]" />
+            <ChevronRight className="h-3.5 w-3.5 text-ink-secondary" />
           )}
           <span>{title}</span>
           {count !== undefined && (
-            <span className="ml-1 rounded bg-[#1b2130] px-1.5 py-0.5 font-mono text-[10px] font-normal text-[#98a4bc]">
+            <span className="ml-1 rounded-[var(--radius-control)] bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] font-normal text-ink-secondary">
               {count}
             </span>
           )}
@@ -169,16 +169,16 @@ export function KeyValueEditor({
       {pairs.map(([k, v]) => (
         <div
           key={k}
-          className="rounded-md border border-[#232b3b] bg-[#0f131b] p-2.5 space-y-1.5"
+          className="rounded-[var(--radius-control)] border border-hairline bg-canvas p-2.5 space-y-1.5"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="font-mono text-[11px] font-medium text-[#93c5fd]">
+            <span className="font-mono text-[11px] font-medium text-accent">
               {k}
             </span>
             <button
               type="button"
               onClick={() => handleRemove(k)}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[#fda4af] hover:bg-[#f43f5e]/15"
+              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] text-status-err hover:bg-status-err/15"
               aria-label={`Remover ${k}`}
             >
               <Trash2 className="h-3 w-3" />
@@ -202,7 +202,7 @@ export function KeyValueEditor({
         </div>
       ))}
 
-      <div className="rounded-md border border-dashed border-[#323e56] bg-[#0c0f14]/60 p-2.5 space-y-2">
+      <div className="rounded-[var(--radius-control)] border border-dashed border-hairline-strong bg-canvas/60 p-2.5 space-y-2">
         <input
           type="text"
           value={newKey}
@@ -231,7 +231,7 @@ export function KeyValueEditor({
           type="button"
           onClick={handleAdd}
           disabled={!newKey.trim()}
-          className="inline-flex items-center gap-1 rounded-md border border-[#232b3b] bg-[#1b2130] px-2.5 py-1 text-xs font-medium text-[#e6edf7] hover:bg-[#222a3d] disabled:opacity-45"
+          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink-primary hover:bg-surface-3 disabled:opacity-45"
         >
           <Plus className="h-3.5 w-3.5" />
           <span>{addLabel}</span>
@@ -254,7 +254,7 @@ function LinesListEditor({
 }) {
   return (
     <div>
-      <label className="block text-xs font-medium text-[#cbd5e1]">{label}</label>
+      <label className="block text-xs font-medium text-ink-secondary">{label}</label>
       <textarea
         rows={Math.min(8, Math.max(3, values.length + 1))}
         value={values.join("\n")}
@@ -269,7 +269,7 @@ function LinesListEditor({
         placeholder={placeholder}
         className={`mt-1 ${fieldClass()}`}
       />
-      <p className="mt-1 text-[11px] text-[#64718a]">Um item por linha.</p>
+      <p className="mt-1 text-[11px] text-ink-muted">Um item por linha.</p>
     </div>
   );
 }
@@ -364,7 +364,7 @@ export function ProfileFormSections({
                 },
               }))
             }
-            className="inline-flex items-center gap-1 rounded-md border border-[#232b3b] bg-[#1b2130] px-2 py-1 text-[11px] font-medium text-[#e6edf7] hover:bg-[#222a3d]"
+            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[11px] font-medium text-ink-primary hover:bg-surface-3"
           >
             <Plus className="h-3 w-3" />
             <span>Skill</span>
@@ -386,7 +386,7 @@ export function ProfileFormSections({
           {profile.tech_stack.skills.map((skill, idx) => (
             <div
               key={idx}
-              className="grid grid-cols-1 gap-2 rounded-md border border-[#232b3b] bg-[#0f131b] p-2.5 sm:grid-cols-12 sm:items-center"
+              className="grid grid-cols-1 gap-2 rounded-[var(--radius-control)] border border-hairline bg-canvas p-2.5 sm:grid-cols-12 sm:items-center"
             >
               <input
                 type="text"
@@ -474,7 +474,7 @@ export function ProfileFormSections({
                 title="Último ano de uso"
                 className={`sm:col-span-2 font-mono ${fieldClass()}`}
               />
-              <label className="sm:col-span-1 inline-flex items-center gap-1 text-[11px] text-[#98a4bc]">
+              <label className="sm:col-span-1 inline-flex items-center gap-1 text-[11px] text-ink-secondary">
                 <input
                   type="checkbox"
                   checked={skill.professional}
@@ -503,7 +503,7 @@ export function ProfileFormSections({
                     },
                   }))
                 }
-                className="sm:col-span-1 inline-flex justify-end text-[#fda4af] hover:text-white"
+                className="sm:col-span-1 inline-flex justify-end text-status-err hover:text-ink-primary"
                 aria-label={`Remover skill ${skill.name}`}
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -541,7 +541,7 @@ export function ProfileFormSections({
                 ],
               }))
             }
-            className="inline-flex items-center gap-1 rounded-md border border-[#232b3b] bg-[#1b2130] px-2 py-1 text-[11px] font-medium text-[#e6edf7] hover:bg-[#222a3d]"
+            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[11px] font-medium text-ink-primary hover:bg-surface-3"
           >
             <Plus className="h-3 w-3" />
             <span>Formação</span>
@@ -551,10 +551,10 @@ export function ProfileFormSections({
         {profile.education.map((edu, idx) => (
           <div
             key={idx}
-            className="rounded-md border border-[#232b3b] bg-[#0f131b] p-3 space-y-3"
+            className="rounded-[var(--radius-control)] border border-hairline bg-canvas p-3 space-y-3"
           >
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#e6edf7]">
+              <span className="text-xs font-semibold text-ink-primary">
                 {edu.institution || `Formação #${idx + 1}`}
               </span>
               <button
@@ -565,7 +565,7 @@ export function ProfileFormSections({
                     education: p.education.filter((_, i) => i !== idx),
                   }))
                 }
-                className="text-[#fda4af] hover:text-white"
+                className="text-status-err hover:text-ink-primary"
                 aria-label="Remover formação"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -573,7 +573,7 @@ export function ProfileFormSections({
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">Instituição *</label>
+                <label className="block text-[11px] text-ink-secondary">Instituição *</label>
                 <input
                   type="text"
                   value={edu.institution}
@@ -582,7 +582,7 @@ export function ProfileFormSections({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">Grau (degree) *</label>
+                <label className="block text-[11px] text-ink-secondary">Grau (degree) *</label>
                 <input
                   type="text"
                   value={edu.degree}
@@ -591,7 +591,7 @@ export function ProfileFormSections({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">Curso *</label>
+                <label className="block text-[11px] text-ink-secondary">Curso *</label>
                 <input
                   type="text"
                   value={edu.field_of_study}
@@ -600,21 +600,21 @@ export function ProfileFormSections({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">Início (YYYY-MM-DD)</label>
+                <label className="block text-[11px] text-ink-secondary">Início (YYYY-MM-DD)</label>
                 <IsoDateInput
                   value={edu.start_date}
                   onChange={(val) => updateEdu(idx, { start_date: val ?? "" })}
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">Fim (YYYY-MM-DD)</label>
+                <label className="block text-[11px] text-ink-secondary">Fim (YYYY-MM-DD)</label>
                 <IsoDateInput
                   value={edu.end_date ?? ""}
                   onChange={(val) => updateEdu(idx, { end_date: val })}
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">Status</label>
+                <label className="block text-[11px] text-ink-secondary">Status</label>
                 <input
                   type="text"
                   value={edu.status ?? ""}
@@ -624,7 +624,7 @@ export function ProfileFormSections({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">Média / MC (Local)</label>
+                <label className="block text-[11px] text-ink-secondary">Média / MC (Local)</label>
                 <input
                   type="number"
                   min={0}
@@ -636,7 +636,7 @@ export function ProfileFormSections({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">Escala Local</label>
+                <label className="block text-[11px] text-ink-secondary">Escala Local</label>
                 <input
                   type="number"
                   min={1}
@@ -649,7 +649,7 @@ export function ProfileFormSections({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">GPA (US 0–4.0)</label>
+                <label className="block text-[11px] text-ink-secondary">GPA (US 0–4.0)</label>
                 <input
                   type="number"
                   min={0}
@@ -697,7 +697,7 @@ export function ProfileFormSections({
                 ],
               }))
             }
-            className="inline-flex items-center gap-1 rounded-md border border-[#232b3b] bg-[#1b2130] px-2 py-1 text-[11px] font-medium text-[#e6edf7] hover:bg-[#222a3d]"
+            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[11px] font-medium text-ink-primary hover:bg-surface-3"
           >
             <Plus className="h-3 w-3" />
             <span>Experiência</span>
@@ -707,10 +707,10 @@ export function ProfileFormSections({
         {profile.experience.map((exp, idx) => (
           <div
             key={idx}
-            className="rounded-md border border-[#232b3b] bg-[#0f131b] p-3 space-y-3"
+            className="rounded-[var(--radius-control)] border border-hairline bg-canvas p-3 space-y-3"
           >
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#e6edf7]">
+              <span className="text-xs font-semibold text-ink-primary">
                 {exp.role || `Experiência #${idx + 1}`}
               </span>
               <button
@@ -721,7 +721,7 @@ export function ProfileFormSections({
                     experience: p.experience.filter((_, i) => i !== idx),
                   }))
                 }
-                className="text-[#fda4af] hover:text-white"
+                className="text-status-err hover:text-ink-primary"
                 aria-label="Remover experiência"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -729,7 +729,7 @@ export function ProfileFormSections({
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">Cargo *</label>
+                <label className="block text-[11px] text-ink-secondary">Cargo *</label>
                 <input
                   type="text"
                   value={exp.role}
@@ -738,7 +738,7 @@ export function ProfileFormSections({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">Empresa *</label>
+                <label className="block text-[11px] text-ink-secondary">Empresa *</label>
                 <input
                   type="text"
                   value={exp.company}
@@ -747,7 +747,7 @@ export function ProfileFormSections({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">Tipo / Vínculo</label>
+                <label className="block text-[11px] text-ink-secondary">Tipo / Vínculo</label>
                 <input
                   type="text"
                   value={exp.employment_type ?? ""}
@@ -759,7 +759,7 @@ export function ProfileFormSections({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">Local</label>
+                <label className="block text-[11px] text-ink-secondary">Local</label>
                 <input
                   type="text"
                   value={exp.location ?? ""}
@@ -770,21 +770,21 @@ export function ProfileFormSections({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">Início (YYYY-MM-DD)</label>
+                <label className="block text-[11px] text-ink-secondary">Início (YYYY-MM-DD)</label>
                 <IsoDateInput
                   value={exp.start_date}
                   onChange={(val) => updateExp(idx, { start_date: val ?? "" })}
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">Fim (YYYY-MM-DD)</label>
+                <label className="block text-[11px] text-ink-secondary">Fim (YYYY-MM-DD)</label>
                 <IsoDateInput
                   value={exp.end_date ?? ""}
                   onChange={(val) => updateExp(idx, { end_date: val })}
                 />
               </div>
             </div>
-            <label className="inline-flex items-center gap-1.5 text-xs text-[#cbd5e1]">
+            <label className="inline-flex items-center gap-1.5 text-xs text-ink-secondary">
               <input
                 type="checkbox"
                 checked={exp.current}
@@ -826,7 +826,7 @@ export function ProfileFormSections({
                 ],
               }))
             }
-            className="inline-flex items-center gap-1 rounded-md border border-[#232b3b] bg-[#1b2130] px-2 py-1 text-[11px] font-medium text-[#e6edf7] hover:bg-[#222a3d]"
+            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[11px] font-medium text-ink-primary hover:bg-surface-3"
           >
             <Plus className="h-3 w-3" />
             <span>Projeto</span>
@@ -836,10 +836,10 @@ export function ProfileFormSections({
         {profile.projects.map((proj, idx) => (
           <div
             key={idx}
-            className="rounded-md border border-[#232b3b] bg-[#0f131b] p-3 space-y-3"
+            className="rounded-[var(--radius-control)] border border-hairline bg-canvas p-3 space-y-3"
           >
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#e6edf7]">
+              <span className="text-xs font-semibold text-ink-primary">
                 {proj.name || `Projeto #${idx + 1}`}
               </span>
               <button
@@ -850,7 +850,7 @@ export function ProfileFormSections({
                     projects: p.projects.filter((_, i) => i !== idx),
                   }))
                 }
-                className="text-[#fda4af] hover:text-white"
+                className="text-status-err hover:text-ink-primary"
                 aria-label="Remover projeto"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -858,7 +858,7 @@ export function ProfileFormSections({
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">Nome *</label>
+                <label className="block text-[11px] text-ink-secondary">Nome *</label>
                 <input
                   type="text"
                   value={proj.name}
@@ -867,7 +867,7 @@ export function ProfileFormSections({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">Papel (role)</label>
+                <label className="block text-[11px] text-ink-secondary">Papel (role)</label>
                 <input
                   type="text"
                   value={proj.role ?? ""}
@@ -876,7 +876,7 @@ export function ProfileFormSections({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">URL</label>
+                <label className="block text-[11px] text-ink-secondary">URL</label>
                 <input
                   type="url"
                   value={proj.url ?? ""}
@@ -885,21 +885,21 @@ export function ProfileFormSections({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">Início (YYYY-MM-DD)</label>
+                <label className="block text-[11px] text-ink-secondary">Início (YYYY-MM-DD)</label>
                 <IsoDateInput
                   value={proj.start_date ?? ""}
                   onChange={(val) => updateProj(idx, { start_date: val })}
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#cbd5e1]">Fim (YYYY-MM-DD)</label>
+                <label className="block text-[11px] text-ink-secondary">Fim (YYYY-MM-DD)</label>
                 <IsoDateInput
                   value={proj.end_date ?? ""}
                   onChange={(val) => updateProj(idx, { end_date: val })}
                 />
               </div>
               <div className="flex items-end pb-1.5">
-                <label className="inline-flex items-center gap-1.5 text-xs text-[#cbd5e1]">
+                <label className="inline-flex items-center gap-1.5 text-xs text-ink-secondary">
                   <input
                     type="checkbox"
                     checked={proj.current}
@@ -935,7 +935,7 @@ export function ProfileFormSections({
                 ],
               }))
             }
-            className="inline-flex items-center gap-1 rounded-md border border-[#232b3b] bg-[#1b2130] px-2 py-1 text-[11px] font-medium text-[#e6edf7] hover:bg-[#222a3d]"
+            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[11px] font-medium text-ink-primary hover:bg-surface-3"
           >
             <Plus className="h-3 w-3" />
             <span>Idioma</span>
@@ -946,7 +946,7 @@ export function ProfileFormSections({
           {profile.languages.map((lang, idx) => (
             <div
               key={idx}
-              className="grid grid-cols-1 gap-2 rounded-md border border-[#232b3b] bg-[#0f131b] p-2.5 sm:grid-cols-12 sm:items-center"
+              className="grid grid-cols-1 gap-2 rounded-[var(--radius-control)] border border-hairline bg-canvas p-2.5 sm:grid-cols-12 sm:items-center"
             >
               <input
                 type="text"
@@ -992,7 +992,7 @@ export function ProfileFormSections({
                     languages: p.languages.filter((_, i) => i !== idx),
                   }))
                 }
-                className="sm:col-span-1 inline-flex justify-end text-[#fda4af] hover:text-white"
+                className="sm:col-span-1 inline-flex justify-end text-status-err hover:text-ink-primary"
                 aria-label={`Remover idioma ${lang.language}`}
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -1068,7 +1068,7 @@ export function ProfileFormSections({
           placeholder="Use EXCLUSIVAMENTE os dados deste arquivo..."
         />
         <div>
-          <label className="mb-1.5 block text-xs font-medium text-[#cbd5e1]">
+          <label className="mb-1.5 block text-xs font-medium text-ink-secondary">
             Respostas fixas (fixed_answers)
           </label>
           <KeyValueEditor
