@@ -472,6 +472,22 @@ export interface ServicesHealth {
   resumematcher_frontend: ServiceProbe;
 }
 
+export type LocalServiceId =
+  | "openrouter_proxy"
+  | "resumematcher_backend"
+  | "resumematcher_frontend"
+  | "resume_matcher"
+  | "ollama";
+
+export interface StartServiceResponse {
+  ok: boolean;
+  service: string;
+  started: boolean;
+  pid: number | null;
+  message: string;
+  command: string;
+}
+
 export interface BrowserLaunchRequest {
   url?: string;
   cdp_port?: number | null;

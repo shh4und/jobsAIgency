@@ -291,6 +291,7 @@ const apiMock = vi.hoisted(() => ({
   patchSettings: vi.fn(),
   getAccountsStatus: vi.fn(),
   getServicesStatus: vi.fn(),
+  startService: vi.fn(),
   launchBrowser: vi.fn(),
 }));
 
@@ -417,6 +418,14 @@ describe("Desktop UI rendering smoke tests", () => {
     });
     apiMock.getAccountsStatus.mockResolvedValue(mockAccountsStatus);
     apiMock.getServicesStatus.mockResolvedValue(mockServicesHealth);
+    apiMock.startService.mockResolvedValue({
+      ok: true,
+      service: "resumematcher_backend",
+      started: true,
+      pid: 9999,
+      message: "Serviço iniciado.",
+      command: "uv run app",
+    });
     apiMock.getSettings.mockResolvedValue(mockPublicSettings);
     apiMock.patchSettings.mockResolvedValue({
       ...mockPublicSettings,
@@ -463,7 +472,8 @@ describe("Desktop UI rendering smoke tests", () => {
     fireEvent.click(screen.getByText("Pendentes HITL"));
     expect(onNavigateToHitl).toHaveBeenCalledTimes(1);
 
-    // Out-of-range numeric validation blocks step execution
+    // Expand collapsible execution parameters before validating concurrency
+    fireEvent.click(screen.getByText(/Parâmetros de execução/i));
     const concurrencyInput = screen.getByLabelText(/concurrency/i);
     fireEvent.change(concurrencyInput, { target: { value: "99" } });
     expect(screen.getByText("Valor deve estar entre 1 e 32.")).toBeTruthy();
@@ -544,7 +554,8 @@ describe("Desktop UI rendering smoke tests", () => {
         "step_01_form.json",
         expect.any(AbortSignal),
       );
-      expect(screen.getByText(/"fields": 4/)).toBeTruthy();
+      expect(screen.getByText('"fields"')).toBeTruthy();
+      expect(screen.getByText("4")).toBeTruthy();
     });
   });
 
@@ -563,7 +574,7 @@ describe("Desktop UI rendering smoke tests", () => {
     });
 
     // Switch to Profile tab
-    fireEvent.click(screen.getByText("Perfil (perfil.json)"));
+    fireEvent.click(screen.getByRole("button", { name: /^Perfil$/ }));
     await waitFor(() => {
       expect(screen.getByDisplayValue("Ana Silva")).toBeTruthy();
     });
@@ -655,11 +666,16 @@ describe("Desktop UI rendering smoke tests", () => {
       "http://127.0.0.1:8788/api/jobs/job-hitl-1/pdf",
     );
 
+    // Visual ATS Details + JSON toggle
+    expect(screen.getByText("Correspondência de Keywords")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /JSON/i }));
+    expect(screen.getByText('"keyword_match"')).toBeTruthy();
+
     // Custom dark Select opens listbox and selects new status
     fireEvent.click(screen.getByLabelText("Selecionar novo status"));
     expect(screen.getByRole("listbox")).toBeTruthy();
     fireEvent.click(screen.getByRole("option", { name: /Aplicada \(APPLIED\)/ }));
-    fireEvent.click(screen.getByText("Aplicar Status"));
+    fireEvent.click(screen.getByRole("button", { name: /^Salvar$/ }));
     await waitFor(() => {
       expect(apiMock.updateJobStatus).toHaveBeenCalledWith("job-hitl-1", {
         status: "APPLIED",

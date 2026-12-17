@@ -20,6 +20,7 @@ import type {
   ServicesHealth,
   SessionDetailResponse,
   SessionListResponse,
+  StartServiceResponse,
   SummaryResponse,
   TaskRunState,
   UpdateFormQuestionRequest,
@@ -326,6 +327,17 @@ export function getServicesStatus(
   return apiRequest<ServicesHealth>("/api/services/status", { signal });
 }
 
+export function startService(
+  service: string,
+  signal?: AbortSignal,
+): Promise<StartServiceResponse> {
+  return apiRequest<StartServiceResponse>("/api/services/start", {
+    method: "POST",
+    body: { service },
+    signal,
+  });
+}
+
 export function launchBrowser(
   request: BrowserLaunchRequest = {},
   signal?: AbortSignal,
@@ -418,6 +430,7 @@ export const api = {
   patchSettings,
   getAccountsStatus,
   getServicesStatus,
+  startService,
   launchBrowser,
   listQuestions,
   createQuestion,
