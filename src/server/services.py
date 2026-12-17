@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -410,6 +413,241 @@ async def check_services_health(settings: Settings) -> dict[str, Any]:
         "openrouter_proxy": proxy,
         "resumematcher_backend": backend,
         "resumematcher_frontend": frontend,
+    }
+
+
+_ALLOWED_START_SERVICES = frozenset(
+    {
+        "openrouter_proxy",
+        "resumematcher_backend",
+        "resumematcher_frontend",
+        "resume_matcher",
+        "ollama",
+    }
+)
+
+
+async def start_local_service(settings: Settings, service: str) -> dict[str, Any]:
+    """Inicia de forma desacoplada um serviço local permitido (allowlist)."""
+    normalized = service.strip().lower()
+    if normalized not in _ALLOWED_START_SERVICES:
+        raise ValueError(
+            f"Serviço desconhecido ou não permitido: {service!r}. "
+            f"Permitidos: {', '.join(sorted(_ALLOWED_START_SERVICES))}."
+        )
+
+    if normalized == "openrouter_proxy":
+        probe_url = settings.OPENROUTER_PROXY_URL.rstrip("/") + "/health"
+        parsed = urlsplit(settings.OPENROUTER_PROXY_URL)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        script_path = settings.OPENROUTER_PROXY_SCRIPT
+        reasoning_mode = settings.OPENROUTER_PROXY_REASONING_MODE
+        cmd = [
+            sys.executable,
+            str(script_path),
+            "--host",
+            host,
+            "--port",
+            str(port),
+            "--reasoning-mode",
+            reasoning_mode,
+        ]
+        suggested = (
+            f"python {script_path} --host {host} --port {port} "
+            f"--reasoning-mode {reasoning_mode}"
+        )
+        if (await _probe_http(probe_url)).get("healthy"):
+            return {
+                "ok": True,
+                "service": normalized,
+                "started": False,
+                "pid": None,
+                "message": "Proxy OpenRouter já está em execução.",
+                "command": suggested,
+            }
+        if not script_path.exists():
+            return {
+                "ok": False,
+                "service": normalized,
+                "started": False,
+                "pid": None,
+                "message": f"Script do proxy não encontrado: {script_path}",
+                "command": suggested,
+            }
+        settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        log_path = settings.DATA_DIR / "openrouter_proxy.log"
+        with log_path.open("ab") as log_fh:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(script_path.parent.parent),
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        return {
+            "ok": True,
+            "service": normalized,
+            "started": True,
+            "pid": proc.pid,
+            "message": f"Proxy OpenRouter iniciado (PID {proc.pid}).",
+            "command": suggested,
+        }
+
+    if normalized in ("resumematcher_backend", "resume_matcher"):
+        probe_url = settings.RESUMEMATCHER_URL.rstrip("/") + "/api/v1/health"
+        backend_dir = settings.RESUMEMATCHER_BACKEND_DIR
+        if not backend_dir.exists():
+            fallback_dir = PROJECT_ROOT.parent / "Resume-Matcher" / "apps" / "backend"
+            if fallback_dir.exists():
+                backend_dir = fallback_dir
+        suggested = f"cd {backend_dir} && uv run app"
+        if (await _probe_http(probe_url)).get("healthy"):
+            return {
+                "ok": True,
+                "service": normalized,
+                "started": False,
+                "pid": None,
+                "message": "Resume-Matcher Backend já está em execução.",
+                "command": suggested,
+            }
+        if not backend_dir.exists():
+            return {
+                "ok": False,
+                "service": normalized,
+                "started": False,
+                "pid": None,
+                "message": f"Diretório do Resume-Matcher Backend não encontrado: {backend_dir}",
+                "command": suggested,
+            }
+        uv_bin = shutil.which("uv")
+        if not uv_bin:
+            return {
+                "ok": False,
+                "service": normalized,
+                "started": False,
+                "pid": None,
+                "message": "Binário 'uv' não encontrado no PATH para iniciar o Resume-Matcher Backend.",
+                "command": suggested,
+            }
+        settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        log_path = settings.DATA_DIR / "resumematcher_backend.log"
+        with log_path.open("ab") as log_fh:
+            proc = subprocess.Popen(
+                [uv_bin, "run", "app"],
+                cwd=str(backend_dir),
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        return {
+            "ok": True,
+            "service": normalized,
+            "started": True,
+            "pid": proc.pid,
+            "message": f"Resume-Matcher Backend iniciado (PID {proc.pid}).",
+            "command": suggested,
+        }
+
+    if normalized == "resumematcher_frontend":
+        probe_url = settings.RESUMEMATCHER_FRONTEND_URL.rstrip("/") + "/"
+        frontend_dir = settings.RESUMEMATCHER_FRONTEND_DIR
+        if not frontend_dir.exists():
+            fallback_dir = PROJECT_ROOT.parent / "Resume-Matcher" / "apps" / "frontend"
+            if fallback_dir.exists():
+                frontend_dir = fallback_dir
+        use_prod_start = (frontend_dir / ".next" / "BUILD_ID").exists()
+        npm_script = "start" if use_prod_start else "dev"
+        suggested = f"cd {frontend_dir} && npm run {npm_script}"
+        if (await _probe_http(probe_url)).get("healthy"):
+            return {
+                "ok": True,
+                "service": normalized,
+                "started": False,
+                "pid": None,
+                "message": "Resume-Matcher Frontend já está em execução.",
+                "command": suggested,
+            }
+        if not frontend_dir.exists():
+            return {
+                "ok": False,
+                "service": normalized,
+                "started": False,
+                "pid": None,
+                "message": f"Diretório do Resume-Matcher Frontend não encontrado: {frontend_dir}",
+                "command": suggested,
+            }
+        npm_bin = shutil.which("npm")
+        if not npm_bin:
+            return {
+                "ok": False,
+                "service": normalized,
+                "started": False,
+                "pid": None,
+                "message": "Binário 'npm' não encontrado no PATH para iniciar o Resume-Matcher Frontend.",
+                "command": suggested,
+            }
+        parsed = urlsplit(settings.RESUMEMATCHER_FRONTEND_URL)
+        env = dict(os.environ)
+        if parsed.port is not None:
+            env["PORT"] = str(parsed.port)
+        settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        log_path = settings.DATA_DIR / "resumematcher_frontend.log"
+        with log_path.open("ab") as log_fh:
+            proc = subprocess.Popen(
+                [npm_bin, "run", npm_script],
+                cwd=str(frontend_dir),
+                env=env,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        return {
+            "ok": True,
+            "service": normalized,
+            "started": True,
+            "pid": proc.pid,
+            "message": f"Resume-Matcher Frontend iniciado via 'npm run {npm_script}' (PID {proc.pid}).",
+            "command": suggested,
+        }
+
+    # ollama
+    suggested = "ollama serve"
+    if (await _probe_http("http://127.0.0.1:11434/api/tags")).get("healthy"):
+        return {
+            "ok": True,
+            "service": normalized,
+            "started": False,
+            "pid": None,
+            "message": "Ollama já está em execução.",
+            "command": suggested,
+        }
+    ollama_bin = shutil.which("ollama")
+    if not ollama_bin:
+        return {
+            "ok": False,
+            "service": normalized,
+            "started": False,
+            "pid": None,
+            "message": "Binário 'ollama' não encontrado no PATH.",
+            "command": suggested,
+        }
+    settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    log_path = settings.DATA_DIR / "ollama.log"
+    with log_path.open("ab") as log_fh:
+        proc = subprocess.Popen(
+            [ollama_bin, "serve"],
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    return {
+        "ok": True,
+        "service": normalized,
+        "started": True,
+        "pid": proc.pid,
+        "message": f"Ollama iniciado (PID {proc.pid}).",
+        "command": suggested,
     }
 
 

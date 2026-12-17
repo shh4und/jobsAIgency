@@ -36,6 +36,7 @@ from src.server.services import (
     resolve_job_pdf_path,
     save_candidate_profile,
     serialize_job,
+    start_local_service,
     update_job_status,
 )
 
@@ -260,6 +261,18 @@ def create_app(
         settings = settings_provider()
         return JSONResponse(await check_services_health(settings))
 
+    async def services_start(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        try:
+            body = await _read_json_body(request)
+            service = str(body.get("service", "")).strip()
+            if not service:
+                return _json_error("Campo 'service' é obrigatório.", status_code=400)
+            result = await start_local_service(settings, service)
+            return JSONResponse(result)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
     async def list_questions(request: Request) -> JSONResponse:
         settings = settings_provider()
         qp = request.query_params
@@ -440,6 +453,7 @@ def create_app(
         Route("/api/config/settings", patch_settings_endpoint, methods=["PATCH"]),
         Route("/api/accounts/status", accounts_status, methods=["GET"]),
         Route("/api/services/status", services_status, methods=["GET"]),
+        Route("/api/services/start", services_start, methods=["POST"]),
         Route("/api/questions", list_questions, methods=["GET"]),
         Route("/api/questions", create_question, methods=["POST"]),
         Route("/api/questions/{question_id:str}", patch_question, methods=["PATCH"]),

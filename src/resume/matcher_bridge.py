@@ -39,7 +39,7 @@ import zipfile
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 from xml.sax.saxutils import escape as xml_escape
 
@@ -321,6 +321,10 @@ def build_pdf_query_params(
             val = default
         return str(max(min_v, min(max_v, val)))
 
+    def _bool_str(raw: Any, default: bool) -> str:
+        val = default if raw is None else bool(raw)
+        return "true" if val else "false"
+
     return {
         "template": str(ts.get("template") or "swiss-single"),
         "pageSize": str(ts.get("pageSize") or "A4"),
@@ -331,15 +335,188 @@ def build_pdf_query_params(
         "sectionSpacing": _int_str(spacing.get("section"), 3, 1, 5),
         "itemSpacing": _int_str(spacing.get("item"), 2, 1, 5),
         "lineHeight": _int_str(spacing.get("lineHeight"), 3, 1, 5),
-        "fontSize": _int_str(font_size.get("base"), 3, 1, 5),
+        "fontSize": _int_str(font_size.get("base"), 2, 1, 5),
         "headerScale": _int_str(font_size.get("headerScale"), 3, 1, 5),
         "headerFont": str(font_size.get("headerFont") or "serif"),
         "bodyFont": str(font_size.get("bodyFont") or "sans-serif"),
-        "compactMode": "true" if ts.get("compactMode") else "false",
-        "showContactIcons": "true" if ts.get("showContactIcons") else "false",
+        "compactMode": _bool_str(ts.get("compactMode"), True),
+        "showContactIcons": _bool_str(ts.get("showContactIcons"), True),
         "accentColor": str(ts.get("accentColor") or "blue"),
         "lang": lang,
     }
+
+
+_PT_LANG_TOKENS: frozenset[str] = frozenset(
+    {
+        "para",
+        "com",
+        "você",
+        "voce",
+        "nosso",
+        "nossa",
+        "nossos",
+        "nossas",
+        "sobre",
+        "vaga",
+        "requisitos",
+        "responsabilidades",
+        "experiência",
+        "experiencia",
+        "conhecimento",
+        "conhecimentos",
+        "benefícios",
+        "beneficios",
+        "atuação",
+        "atuacao",
+        "desenvolvimento",
+        "desenvolvedor",
+        "desenvolvedora",
+        "engenheiro",
+        "engenheira",
+        "equipe",
+        "empresa",
+        "trabalho",
+        "remoto",
+        "híbrido",
+        "hibrido",
+        "presencial",
+        "candidatura",
+        "diferenciais",
+        "desejável",
+        "desejavel",
+        "obrigatório",
+        "obrigatorio",
+        "formação",
+        "formacao",
+        "sistemas",
+        "soluções",
+        "solucoes",
+        "dados",
+        "projetos",
+        "atuar",
+        "buscamos",
+        "procuramos",
+        "oferecemos",
+        "como",
+        "pelo",
+        "pela",
+        "pelos",
+        "pelas",
+        "entre",
+        "mais",
+        "seus",
+        "suas",
+        "estamos",
+        "será",
+        "sera",
+        "fazer",
+        "parte",
+        "técnica",
+        "tecnica",
+        "técnico",
+        "tecnico",
+        "pleno",
+        "júnior",
+        "sênior",
+        "uma",
+        "não",
+        "nao",
+        "também",
+        "tambem",
+        "dos",
+        "das",
+        "nos",
+        "nas",
+        "aos",
+        "que",
+    }
+)
+_EN_LANG_TOKENS: frozenset[str] = frozenset(
+    {
+        "the",
+        "and",
+        "with",
+        "you",
+        "your",
+        "our",
+        "about",
+        "role",
+        "position",
+        "requirements",
+        "responsibilities",
+        "qualifications",
+        "experience",
+        "knowledge",
+        "benefits",
+        "working",
+        "work",
+        "team",
+        "company",
+        "remote",
+        "hybrid",
+        "onsite",
+        "skills",
+        "looking",
+        "seeking",
+        "we",
+        "are",
+        "will",
+        "have",
+        "has",
+        "that",
+        "this",
+        "from",
+        "for",
+        "into",
+        "their",
+        "they",
+        "who",
+        "what",
+        "years",
+        "strong",
+        "build",
+        "building",
+        "design",
+        "develop",
+        "developing",
+        "join",
+        "apply",
+        "candidate",
+        "ability",
+        "must",
+        "preferred",
+        "should",
+        "would",
+        "can",
+        "not",
+        "all",
+        "more",
+        "other",
+        "across",
+        "using",
+        "within",
+        "through",
+    }
+)
+_WORD_RE = re.compile(r"[a-zà-ÿ]+", re.IGNORECASE)
+_PT_DIACRITIC_RE = re.compile(r"[ãõçáéíóúâêôà]")
+
+
+def detect_job_language(title: str | None, raw_jd: str | None) -> Literal["pt", "en"]:
+    """Infere se a vaga está em português (``"pt"``) ou inglês (``"en"``)."""
+    text = f"{title or ''} {raw_jd or ''}".lower()
+    tokens = _WORD_RE.findall(text)
+    if not tokens:
+        return "pt"
+
+    pt_score = sum(1 for tok in tokens if tok in _PT_LANG_TOKENS)
+    en_score = sum(1 for tok in tokens if tok in _EN_LANG_TOKENS)
+    diacritic_words = sum(1 for tok in tokens if _PT_DIACRITIC_RE.search(tok))
+    pt_score += min(diacritic_words, 5)
+
+    if en_score > pt_score and (en_score >= 3 or (en_score >= 2 and pt_score == 0)):
+        return "en"
+    return "pt"
 
 
 def sanitize_headline_title(
@@ -965,6 +1142,8 @@ class ResumeMatcherBridge:
             timeout=httpx.Timeout(5.0, connect=3.0),
         )
         self._master_template_settings: dict[str, Any] | None = None
+        self._master_resume_ids: dict[str, str] = {}
+        self._master_template_settings_by_id: dict[str, dict[str, Any] | None] = {}
         self._playwright: Playwright | None = None
         self._pdf_browser: Browser | None = None
 
@@ -1352,21 +1531,63 @@ class ResumeMatcherBridge:
 
         if not md_content:
             ready_masters = [m for m in masters if m.get("processing_status") == "ready"]
-            default_master = next(
-                (m for m in ready_masters if m.get("is_default_master")),
-                ready_masters[0] if ready_masters else None,
-            )
-            if default_master:
-                ts = default_master.get("template_settings")
-                self._master_template_settings = ts if isinstance(ts, dict) else None
+            ready_by_id = {
+                str(m["resume_id"]): m for m in ready_masters if m.get("resume_id")
+            }
+            for rid, master in ready_by_id.items():
+                ts = master.get("template_settings")
+                self._master_template_settings_by_id[rid] = ts if isinstance(ts, dict) else None
+
+            configured_pt = (self._settings.RESUMEMATCHER_MASTER_RESUME_ID_PT or "").strip()
+            pt_master = ready_by_id.get(configured_pt) if configured_pt else None
+            if configured_pt and pt_master is None and ready_masters:
+                logger.warning(
+                    "RESUMEMATCHER_MASTER_RESUME_ID_PT não encontrado nos masters prontos; usando fallback",
+                    extra={"configured_id": configured_pt},
+                )
+            if pt_master is None:
+                pt_master = next(
+                    (m for m in ready_masters if m.get("is_default_master")),
+                    ready_masters[0] if ready_masters else None,
+                )
+
+            configured_en = (self._settings.RESUMEMATCHER_MASTER_RESUME_ID_EN or "").strip()
+            en_master = ready_by_id.get(configured_en) if configured_en else None
+            if configured_en and en_master is None and ready_masters:
+                logger.warning(
+                    "RESUMEMATCHER_MASTER_RESUME_ID_EN não encontrado nos masters prontos; tentando autodetecção",
+                    extra={"configured_id": configured_en},
+                )
+            if en_master is None:
+                en_candidates = [
+                    m
+                    for m in ready_masters
+                    if re.search(
+                        r"(^en[_-]|[_-]en\b)",
+                        f"{m.get('title') or ''} {m.get('filename') or ''}",
+                        re.IGNORECASE,
+                    )
+                ]
+                if en_candidates:
+                    en_candidates.sort(key=lambda m: str(m.get("updated_at") or ""), reverse=True)
+                    en_master = en_candidates[0]
+
+            if pt_master:
+                pt_id = str(pt_master["resume_id"])
+                self._master_resume_ids["pt"] = pt_id
+                self._master_template_settings = self._master_template_settings_by_id.get(pt_id)
+                if en_master:
+                    en_id = str(en_master["resume_id"])
+                    self._master_resume_ids["en"] = en_id
                 logger.info(
                     "data/base_cv.md vazio/template; reutilizando Master Resume do Resume-Matcher",
                     extra={
-                        "resume_id": default_master["resume_id"],
-                        "title": default_master.get("title"),
+                        "resume_id": pt_id,
+                        "title": pt_master.get("title"),
+                        "en_resume_id": self._master_resume_ids.get("en"),
                     },
                 )
-                return str(default_master["resume_id"])
+                return pt_id
             raise ResumeMatcherError(
                 f"Currículo base vazio em {base_cv_path} e nenhum Master Resume pronto no "
                 "Resume-Matcher. Preencha data/base_cv.md antes de rodar build-cv."
@@ -1430,12 +1651,15 @@ class ResumeMatcherBridge:
         job: JobPosting,
         *,
         master_resume_id: str,
+        lang: str | None = None,
     ) -> tuple[Path, bool]:
         """Adapta o CV para ``job`` e salva em ``data/resumes/<job.id>.pdf``.
 
         Retorna ``(pdf_path, used_backend_pdf_endpoint)``.
         """
-        result = await self.build_tailored_resume(job, master_resume_id=master_resume_id)
+        result = await self.build_tailored_resume(
+            job, master_resume_id=master_resume_id, lang=lang
+        )
         return result.pdf_path, result.used_backend_pdf
 
     async def build_tailored_resume(
@@ -1443,10 +1667,17 @@ class ResumeMatcherBridge:
         job: JobPosting,
         *,
         master_resume_id: str,
+        lang: str | None = None,
     ) -> TailoredBuildResult:
         """Adapta o CV, ajusta headline se seguro, captura ATS e exporta o PDF."""
         if not job.raw_jd or not job.raw_jd.strip():
             raise ResumeMatcherError("vaga sem raw_jd para enviar ao Resume-Matcher")
+
+        effective_lang = (
+            "en"
+            if (lang or detect_job_language(job.title, job.raw_jd)).lower().startswith("en")
+            else "pt"
+        )
 
         jd_payload = clean_jd_for_tailoring(job.raw_jd, max_chars=_MAX_RM_JOB_CHARS)
         job_upload = await self._request_json(
@@ -1475,7 +1706,9 @@ class ResumeMatcherBridge:
         markdown_improved = data.get("markdownImproved")
         raw_ats: Any = data.get("ats_score")
 
-        template_settings = self._master_template_settings
+        template_settings = self._master_template_settings_by_id.get(
+            master_resume_id, self._master_template_settings
+        )
         stored_resume: dict[str, Any] | None = None
         if tailored_resume_id:
             fetched = await self._try_fetch_resume(str(tailored_resume_id))
@@ -1519,11 +1752,14 @@ class ResumeMatcherBridge:
             pdf_bytes = await self._try_backend_pdf_export(
                 str(tailored_resume_id),
                 template_settings=template_settings,
+                lang=effective_lang,
             )
             used_backend_pdf = pdf_bytes is not None
 
         if pdf_bytes is None:
-            html_doc = self._build_fallback_html(resume_preview, markdown_improved)
+            html_doc = self._build_fallback_html(
+                resume_preview, markdown_improved, lang=effective_lang
+            )
             pdf_bytes = await self._render_html_to_pdf_bytes(html_doc)
 
         _write_and_validate_pdf(pdf_path, pdf_bytes)
@@ -1666,12 +1902,13 @@ class ResumeMatcherBridge:
         tailored_resume_id: str,
         *,
         template_settings: dict[str, Any] | None = None,
+        lang: str = "pt",
     ) -> bytes | None:
         """Tenta baixar ``GET /api/v1/resumes/{id}/pdf``.
 
         Retorna ``None`` se o endpoint responder 503/404 (ex.: frontend Next.js não iniciado).
         """
-        params = build_pdf_query_params(template_settings, lang="pt")
+        params = build_pdf_query_params(template_settings, lang=lang)
         try:
             resp = await self._http.get(
                 f"/api/v1/resumes/{tailored_resume_id}/pdf",
@@ -1699,15 +1936,17 @@ class ResumeMatcherBridge:
     def _build_fallback_html(
         resume_preview: Any,
         markdown_improved: Any,
+        *,
+        lang: str = "pt",
     ) -> str:
         if isinstance(resume_preview, dict) and resume_preview:
-            return render_resume_data_to_html(resume_preview, lang="pt")
+            return render_resume_data_to_html(resume_preview, lang=lang)
         if isinstance(markdown_improved, str) and markdown_improved.strip():
             # markdownImproved em versões atuais do Resume-Matcher é JSON serializado.
             try:
                 parsed = json.loads(markdown_improved)
                 if isinstance(parsed, dict):
-                    return render_resume_data_to_html(parsed, lang="pt")
+                    return render_resume_data_to_html(parsed, lang=lang)
             except json.JSONDecodeError:
                 pass
             return render_markdown_to_html(markdown_improved)
@@ -1820,9 +2059,11 @@ class ResumeMatcherBridge:
                     )
                     continue
 
+            job_lang = detect_job_language(job.title, job.raw_jd)
+            selected_master_id = self._master_resume_ids.get(job_lang, master_resume_id)
             try:
                 res = await self.build_tailored_resume(
-                    job, master_resume_id=master_resume_id
+                    job, master_resume_id=selected_master_id, lang=job_lang
                 )
             except Exception as exc:
                 report.jobs_failed += 1

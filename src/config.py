@@ -122,6 +122,8 @@ class Settings(BaseSettings):
         PROJECT_ROOT.parent / "Resume-Matcher" / "apps" / "backend"
     )
     RESUMEMATCHER_MODEL: str | None = None
+    RESUMEMATCHER_MASTER_RESUME_ID_PT: str | None = None
+    RESUMEMATCHER_MASTER_RESUME_ID_EN: str | None = None
     RESUMEMATCHER_PROMPT_ID: Literal["nudge", "keywords", "full", "heavy"] = "nudge"
     RESUMEMATCHER_ENABLE_INTERVIEW_PREP: bool = False
     RESUMEMATCHER_FRONTEND_URL: str = "http://127.0.0.1:3000"

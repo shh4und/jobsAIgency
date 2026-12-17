@@ -55,7 +55,7 @@ _MAX_LLM_ATTEMPTS = 3
 _JEV_REASONING_PREFIX = "[Jev pre-filter]"
 _JEV_ONLY_APPROVE_PREFIX = "[Jev only]"
 _JEV_TRIAGE_SCORE_CRITERIA: tuple[str, ...] = (
-    "Incompatível: senioridade Sênior/Staff/Principal/Tech Lead/Especialista/Estágio/Suporte/não-TI, "
+    "Incompatível: senioridade Sênior/Staff/Principal/Tech Lead/Especialista/Estágio/Suporte/não-TI, ",
     "anos de experiência acima do limite, tecnologia proibida ou modelo presencial incompatível",
     "Aderência muito baixa: mesma área geral mas requisitos centrais ou stack principal divergem fortemente",
     "Limítrofe ou incerta: informação parcial ou requisitos mistos que exigem análise detalhada no Estágio 2",
