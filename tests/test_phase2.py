@@ -35,6 +35,7 @@ from src.resume.matcher_bridge import (
     ResumeMatcherError,
     build_pdf_query_params,
     clean_jd_for_tailoring,
+    detect_job_language,
     markdown_to_docx_bytes,
     render_resume_data_to_html,
     sanitize_headline_title,
@@ -889,7 +890,7 @@ class TestResumeMatcherBridgeAndCLI(unittest.IsolatedAsyncioTestCase):
                 "margins": {"top": 10, "bottom": 10, "left": 10, "right": 10},
                 "spacing": {"section": 3, "item": 2, "lineHeight": 3},
                 "fontSize": {
-                    "base": 3,
+                    "base": 2,
                     "headerScale": 3,
                     "headerFont": "serif",
                     "bodyFont": "sans-serif",
@@ -900,11 +901,48 @@ class TestResumeMatcherBridgeAndCLI(unittest.IsolatedAsyncioTestCase):
             },
             lang="pt",
         )
+        self.assertEqual(params["fontSize"], "2")
         self.assertEqual(params["compactMode"], "true")
         self.assertEqual(params["showContactIcons"], "true")
         self.assertEqual(params["marginTop"], "10")
         self.assertEqual(params["headerFont"], "serif")
         self.assertEqual(params["lang"], "pt")
+
+        defaults_en = build_pdf_query_params(None, lang="en")
+        self.assertEqual(defaults_en["template"], "swiss-single")
+        self.assertEqual(defaults_en["fontSize"], "2")
+        self.assertEqual(defaults_en["compactMode"], "true")
+        self.assertEqual(defaults_en["showContactIcons"], "true")
+        self.assertEqual(defaults_en["accentColor"], "blue")
+        self.assertEqual(defaults_en["lang"], "en")
+
+        explicit_false = build_pdf_query_params(
+            {"compactMode": False, "showContactIcons": False}, lang="pt"
+        )
+        self.assertEqual(explicit_false["compactMode"], "false")
+        self.assertEqual(explicit_false["showContactIcons"], "false")
+
+        self.assertEqual(
+            detect_job_language(
+                "Desenvolvedor Backend Python",
+                "Buscamos pessoa desenvolvedora para atuar com Python, FastAPI, Docker e AWS. Requisitos: experiência com APIs REST.",
+            ),
+            "pt",
+        )
+        self.assertEqual(
+            detect_job_language(
+                "Software Engineer (Backend)",
+                "We are looking for a strong Software Engineer to join our remote team. Responsibilities: design and build scalable APIs with Python and PostgreSQL.",
+            ),
+            "en",
+        )
+        self.assertEqual(
+            detect_job_language(
+                "Software Engineer (Backend)",
+                "Estamos buscando desenvolvedor para atuar com Python, FastAPI e AWS. Requisitos: experiência com Docker e PostgreSQL.",
+            ),
+            "pt",
+        )
 
     def test_db_migration_adds_ats_columns_and_preserves_rows(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1615,6 +1653,154 @@ Na CI&T, a inclusão começa no primeiro contato. Se você é pessoa com defici�
                     self.assertEqual(order[:4], ["proxy", "backend", "frontend", "llm"])
                 finally:
                     await b_order.aclose()
+
+    async def test_selects_pt_and_en_master_resumes_by_job_language(self) -> None:
+        live = get_settings()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            base_cv = tmp_path / "base_cv.md"
+            base_cv.write_text("<!-- template only -->", encoding="utf-8")
+            pt_id = "f9fec116-0bd8-4859-b7a0-7834cfcff57f"
+            en_id = "226ff60d-28a5-4c6c-b6e2-50147ff13055"
+            cfg = live.model_copy(
+                update={
+                    "DATA_DIR": tmp_path,
+                    "DB_PATH": tmp_path / "jobs.db",
+                    "BASE_CV_PATH": base_cv,
+                    "RESUMES_DIR": tmp_path / "resumes",
+                    "RESUMEMATCHER_MASTER_RESUME_ID_PT": pt_id,
+                    "RESUMEMATCHER_MASTER_RESUME_ID_EN": en_id,
+                    "BUILD_CV_PRECHECK_EXPIRED": False,
+                }
+            )
+            ts_v2 = {
+                "template": "swiss-single",
+                "pageSize": "A4",
+                "margins": {"top": 10, "bottom": 10, "left": 10, "right": 10},
+                "spacing": {"section": 3, "item": 2, "lineHeight": 3},
+                "fontSize": {
+                    "base": 2,
+                    "headerScale": 3,
+                    "headerFont": "serif",
+                    "bodyFont": "sans-serif",
+                },
+                "compactMode": True,
+                "showContactIcons": True,
+                "accentColor": "blue",
+            }
+            improve_calls: list[dict[str, object]] = []
+            pdf_calls: list[dict[str, str]] = []
+            counter = 0
+
+            def handler(req: httpx.Request) -> httpx.Response:
+                nonlocal counter
+                p = req.url.path
+                if p == "/api/v1/health":
+                    return httpx.Response(200, json={"status": "healthy"})
+                if p == "/api/v1/status":
+                    return httpx.Response(200, json={"llm_configured": True, "has_master_resume": True})
+                if p == "/api/v1/config/llm-api-key":
+                    return httpx.Response(200, json={"provider": "openrouter", "model": cfg.RESUMEMATCHER_MODEL or "m"})
+                if p == "/api/v1/config/features":
+                    return httpx.Response(200, json={"enable_interview_prep": False})
+                if p == "/api/v1/config/prompts":
+                    return httpx.Response(200, json={"default_prompt_id": cfg.RESUMEMATCHER_PROMPT_ID})
+                if p == "/api/v1/resumes/list":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "data": [
+                                {
+                                    "resume_id": pt_id,
+                                    "title": "Alexander_Software_Engineer_v2",
+                                    "is_master": True,
+                                    "is_default_master": True,
+                                    "processing_status": "ready",
+                                    "template_settings": ts_v2,
+                                },
+                                {
+                                    "resume_id": en_id,
+                                    "title": "EN_Alexander_Software_Engineer_v2",
+                                    "is_master": True,
+                                    "is_default_master": False,
+                                    "processing_status": "ready",
+                                    "template_settings": ts_v2,
+                                },
+                            ]
+                        },
+                    )
+                if p == "/api/v1/jobs/upload":
+                    counter += 1
+                    return httpx.Response(200, json={"job_id": [f"j{counter}"]})
+                if p == "/api/v1/resumes/improve":
+                    body = json.loads(req.content.decode("utf-8"))
+                    improve_calls.append(body)
+                    return httpx.Response(
+                        200,
+                        json={
+                            "data": {
+                                "resume_id": f"t{counter}",
+                                "job_id": body["job_id"],
+                                "resume_preview": {"personalInfo": {"name": "Alex", "title": "Engineer"}},
+                            }
+                        },
+                    )
+                if p == "/api/v1/resumes" and req.method == "GET":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "data": {
+                                "resume_id": req.url.params.get("resume_id"),
+                                "processed_resume": {"personalInfo": {"name": "Alex", "title": "Engineer"}},
+                                "template_settings": None,
+                            }
+                        },
+                    )
+                if p.startswith("/api/v1/resumes/") and req.method == "PATCH":
+                    return httpx.Response(200, json={"data": {}})
+                if p.endswith("/ats-score"):
+                    return httpx.Response(200, json={"score": {"overall_score": 80.0}})
+                if p.endswith("/pdf"):
+                    pdf_calls.append(dict(req.url.params))
+                    return httpx.Response(200, content=b"%PDF-1.4\n%ok\n")
+                raise AssertionError(f"Unexpected request: {req.method} {p}")
+
+            client = httpx.AsyncClient(base_url="http://127.0.0.1:8000", transport=httpx.MockTransport(handler))
+            fe_client = httpx.AsyncClient(
+                base_url="http://127.0.0.1:3000",
+                transport=httpx.MockTransport(lambda _: httpx.Response(200, text="ok")),
+            )
+            with JobRepository(cfg.DB_PATH) as repo:
+                repo.insert_job(
+                    JobPosting(
+                        canonical_url="https://www.linkedin.com/jobs/view/900001",
+                        title="Desenvolvedor Backend Python Pleno",
+                        raw_jd="Buscamos desenvolvedor para atuar com Python, FastAPI e PostgreSQL. Requisitos: experiência com Docker e AWS.",
+                        status=JobStatus.TRIAGED_IN,
+                    )
+                )
+                repo.insert_job(
+                    JobPosting(
+                        canonical_url="https://www.linkedin.com/jobs/view/900002",
+                        title="Backend Software Engineer",
+                        raw_jd="We are looking for a strong Software Engineer to join our remote team. Responsibilities: design and build scalable APIs with Python, Docker, and PostgreSQL.",
+                        status=JobStatus.TRIAGED_IN,
+                    )
+                )
+                bridge = ResumeMatcherBridge(cfg, http_client=client, frontend_http_client=fe_client)
+                try:
+                    rep = await bridge.run(repo)
+                finally:
+                    await bridge.aclose()
+                    await client.aclose()
+                    await fe_client.aclose()
+
+                self.assertEqual(rep.cvs_built, 2)
+                self.assertEqual([c["resume_id"] for c in improve_calls], [pt_id, en_id])
+                self.assertEqual([c["lang"] for c in pdf_calls], ["pt", "en"])
+                self.assertTrue(all(c["fontSize"] == "2" for c in pdf_calls))
+                self.assertTrue(all(c["compactMode"] == "true" for c in pdf_calls))
+                self.assertTrue(all(c["showContactIcons"] == "true" for c in pdf_calls))
 
 
 if __name__ == "__main__":
