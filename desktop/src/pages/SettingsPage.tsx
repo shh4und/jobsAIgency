@@ -14,12 +14,12 @@ import {
   Globe,
   KeyRound,
   Mail,
+  Play,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
   Server,
-  Settings as SettingsIcon,
   ShieldAlert,
   Sliders,
   Sparkles,
@@ -28,6 +28,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
+import { CopyableText } from "../components/CopyableText";
 import { Select } from "../components/Select";
 import {
   IsoDateInput,
@@ -39,6 +40,7 @@ import type {
   ContractType,
   EditableSettingsPatch,
   JevTriageMode,
+  LocalServiceId,
   OpenRouterReasoningMode,
   PublicSettings,
   ResumeMatcherPromptId,
@@ -389,23 +391,23 @@ function StatusPill({
 }) {
   if (ok) {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-[#10b981]/35 bg-[#10b981]/15 px-2 py-0.5 text-[11px] font-medium text-[#34d399]">
-        <span className="h-1.5 w-1.5 rounded-full bg-[#10b981]" />
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-status-ok/35 bg-status-ok/15 px-2 py-0.5 text-[11px] font-medium text-status-ok">
+        <span className="h-1.5 w-1.5 rounded-full bg-status-ok" />
         {okLabel}
       </span>
     );
   }
   if (warn) {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-[#f59e0b]/35 bg-[#f59e0b]/15 px-2 py-0.5 text-[11px] font-medium text-[#fbbf24]">
-        <span className="h-1.5 w-1.5 rounded-full bg-[#f59e0b]" />
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-status-warn/35 bg-status-warn/15 px-2 py-0.5 text-[11px] font-medium text-status-warn">
+        <span className="h-1.5 w-1.5 rounded-full bg-status-warn" />
         {failLabel}
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-[#f43f5e]/35 bg-[#f43f5e]/15 px-2 py-0.5 text-[11px] font-medium text-[#fb7185]">
-      <span className="h-1.5 w-1.5 rounded-full bg-[#f43f5e]" />
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-status-err/35 bg-status-err/15 px-2 py-0.5 text-[11px] font-medium text-status-err">
+      <span className="h-1.5 w-1.5 rounded-full bg-status-err" />
       {failLabel}
     </span>
   );
@@ -426,24 +428,24 @@ function ToggleSwitch({
 }) {
   return (
     <div
-      className={`flex items-center justify-between gap-3 rounded-md border px-3 py-2.5 transition ${
+      className={`flex items-center justify-between gap-3 rounded-[var(--radius-control)] border px-3 py-2.5 transition ${
         dirty
-          ? "border-[#3b82f6]/50 bg-[#3b82f6]/5"
-          : "border-[#232b3b] bg-[#0c0f14]/70"
+          ? "border-accent/55 bg-accent-subtle"
+          : "border-hairline bg-canvas"
       }`}
     >
       <div className="min-w-0">
-        <div className="flex items-center gap-1.5 text-xs font-medium text-[#e6edf7]">
+        <div className="flex items-center gap-1.5 text-xs font-medium text-ink-primary">
           <span>{label}</span>
           {dirty && (
             <span
-              className="h-1.5 w-1.5 rounded-full bg-[#3b82f6]"
+              className="h-1.5 w-1.5 rounded-full bg-accent"
               title="Alterado"
             />
           )}
         </div>
         {description && (
-          <p className="mt-0.5 text-[11px] text-[#64718a]">{description}</p>
+          <p className="mt-0.5 text-[11px] text-ink-muted">{description}</p>
         )}
       </div>
       <button
@@ -453,13 +455,15 @@ function ToggleSwitch({
         onClick={() => onChange(!checked)}
         className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition ${
           checked
-            ? "border-[#3b82f6] bg-[#3b82f6]"
-            : "border-[#323e56] bg-[#1b2130]"
+            ? "border-accent bg-accent"
+            : "border-hairline-strong bg-surface-2"
         }`}
       >
         <span
-          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition ${
-            checked ? "translate-x-4" : "translate-x-0.5"
+          className={`inline-block h-3.5 w-3.5 transform rounded-full shadow-xs transition ${
+            checked
+              ? "translate-x-4 bg-canvas"
+              : "translate-x-0.5 bg-ink-primary"
           }`}
         />
       </button>
@@ -475,14 +479,14 @@ function ErrorAlert({
   onDismiss?: () => void;
 }) {
   return (
-    <div className="rounded-lg border border-[#f43f5e]/40 bg-[#f43f5e]/10 p-3 text-xs text-[#fda4af]">
+    <div className="rounded-[var(--radius-card)] border border-status-err/40 bg-status-err/10 p-3 text-xs text-status-err">
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-start gap-2">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#f43f5e]" />
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-status-err" />
           <div className="min-w-0">
-            <p className="font-semibold text-[#fecdd3]">{error.message}</p>
+            <p className="font-semibold text-ink-primary">{error.message}</p>
             {error.issues.length > 0 && (
-              <ul className="mt-1.5 list-disc space-y-1 pl-4 font-mono text-[11px] text-[#fda4af]">
+              <ul className="mt-1.5 list-disc space-y-1 pl-4 font-mono text-[11px] text-status-err">
                 {error.issues.map((issue, idx) => (
                   <li key={idx} className="break-words">
                     {issue}
@@ -496,7 +500,7 @@ function ErrorAlert({
           <button
             type="button"
             onClick={onDismiss}
-            className="text-[#fda4af] hover:text-white"
+            className="text-status-err hover:text-ink-primary"
             aria-label="Fechar alerta"
           >
             <X className="h-3.5 w-3.5" />
@@ -515,16 +519,16 @@ function SuccessAlert({
   onDismiss?: () => void;
 }) {
   return (
-    <div className="flex items-center justify-between gap-2 rounded-lg border border-[#10b981]/40 bg-[#10b981]/12 px-3 py-2 text-xs text-[#6ee7b7]">
+    <div className="flex items-center justify-between gap-2 rounded-[var(--radius-card)] border border-status-ok/40 bg-status-ok/12 px-3 py-2 text-xs text-status-ok">
       <div className="flex items-center gap-2">
-        <CheckCircle2 className="h-4 w-4 shrink-0 text-[#10b981]" />
+        <CheckCircle2 className="h-4 w-4 shrink-0 text-status-ok" />
         <span>{message}</span>
       </div>
       {onDismiss && (
         <button
           type="button"
           onClick={onDismiss}
-          className="text-[#6ee7b7] hover:text-white"
+          className="text-status-ok hover:text-ink-primary"
           aria-label="Fechar aviso"
         >
           <X className="h-3.5 w-3.5" />
@@ -540,14 +544,14 @@ function TagListInput({
   values,
   placeholder,
   onChange,
-  accent = "blue",
+  accent = "accent",
 }: {
   label: string;
   helper?: string;
   values: string[];
   placeholder: string;
   onChange: (next: string[]) => void;
-  accent?: "blue" | "rose";
+  accent?: "accent" | "err";
 }) {
   const [input, setInput] = useState("");
 
@@ -574,14 +578,14 @@ function TagListInput({
   };
 
   const chipClass =
-    accent === "rose"
-      ? "border-[#f43f5e]/35 bg-[#f43f5e]/12 text-[#fda4af]"
-      : "border-[#3b82f6]/35 bg-[#3b82f6]/12 text-[#93c5fd]";
+    accent === "err"
+      ? "border-status-err/35 bg-status-err/12 text-status-err"
+      : "border-accent/35 bg-accent-subtle text-accent";
 
   return (
     <div>
-      <label className="block text-xs font-medium text-[#cbd5e1]">{label}</label>
-      {helper && <p className="mt-0.5 text-[11px] text-[#64718a]">{helper}</p>}
+      <label className="block text-xs font-medium text-ink-secondary">{label}</label>
+      {helper && <p className="mt-0.5 text-[11px] text-ink-muted">{helper}</p>}
       <div className="mt-1.5 flex gap-1.5">
         <input
           type="text"
@@ -594,12 +598,12 @@ function TagListInput({
             }
           }}
           placeholder={placeholder}
-          className="min-w-0 flex-1 rounded-md border border-[#232b3b] bg-[#0c0f14] px-2.5 py-1.5 text-xs text-[#e6edf7] placeholder-[#64718a] focus:border-[#3b82f6] focus:outline-none"
+          className="min-w-0 flex-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
         />
         <button
           type="button"
           onClick={addItems}
-          className="inline-flex items-center gap-1 rounded-md border border-[#232b3b] bg-[#1b2130] px-2.5 py-1.5 text-xs font-medium text-[#e6edf7] transition hover:border-[#323e56] hover:bg-[#222a3d]"
+          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-primary transition hover:border-hairline-strong hover:bg-surface-3"
         >
           <Plus className="h-3.5 w-3.5" />
           <span>Adicionar</span>
@@ -607,7 +611,7 @@ function TagListInput({
       </div>
       <div className="mt-2 flex flex-wrap gap-1.5">
         {values.length === 0 ? (
-          <span className="text-[11px] italic text-[#64718a]">
+          <span className="text-[11px] italic text-ink-muted">
             Nenhum item adicionado.
           </span>
         ) : (
@@ -633,48 +637,62 @@ function TagListInput({
   );
 }
 
+interface ServiceActionFeedback {
+  ok: boolean;
+  message: string;
+  command?: string;
+}
+
 function ServiceHealthCard({
   title,
   portHint,
   probe,
+  checking,
+  starting,
+  feedback,
+  onTest,
+  onStart,
 }: {
   title: string;
   portHint: string;
   probe?: ServiceProbe;
+  checking: boolean;
+  starting: boolean;
+  feedback?: ServiceActionFeedback | null;
+  onTest: () => void;
+  onStart: () => void;
 }) {
   const healthy = probe?.healthy ?? false;
   return (
-    <div className="rounded-lg border border-[#232b3b] bg-[#131720] p-3.5">
+    <div className="flex flex-col rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-3.5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
-            <Server className="h-3.5 w-3.5 shrink-0 text-[#98a4bc]" />
-            <h4 className="truncate text-xs font-semibold text-[#e6edf7]">
+            <Server className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+            <h4 className="truncate text-xs font-semibold text-ink-primary">
               {title}
             </h4>
           </div>
-          <p className="tabular-nums-mono mt-0.5 text-[11px] text-[#64718a]">
+          <p className="tabular-nums-mono mt-0.5 text-[11px] text-ink-muted">
             {portHint}
           </p>
         </div>
         {probe ? (
           <StatusPill ok={healthy} okLabel="Online" failLabel="Offline" />
         ) : (
-          <span className="rounded-full border border-[#232b3b] bg-[#1b2130] px-2 py-0.5 text-[11px] text-[#64718a]">
+          <span className="rounded-full border border-hairline bg-surface-2 px-2 py-0.5 text-[11px] text-ink-muted">
             Verificando...
           </span>
         )}
       </div>
 
       {probe && (
-        <div className="mt-3 space-y-1 border-t border-[#232b3b]/70 pt-2.5 text-[11px]">
-          <div className="tabular-nums-mono truncate text-[#98a4bc]" title={probe.url}>
-            {probe.url}
-          </div>
+        <div className="mt-3 space-y-1.5 border-t border-hairline pt-2.5 text-[11px]">
+          <CopyableText value={probe.url} variant="inline" className="-ml-1.5" />
           {probe.status_code !== undefined ? (
             <div
               className={`tabular-nums-mono flex items-center gap-1 ${
-                healthy ? "text-[#34d399]" : "text-[#fb7185]"
+                healthy ? "text-status-ok" : "text-status-err"
               }`}
             >
               {healthy ? (
@@ -685,12 +703,54 @@ function ServiceHealthCard({
               <span>HTTP {probe.status_code}</span>
             </div>
           ) : probe.error ? (
-            <div className="break-words font-mono text-[10px] text-[#fda4af]">
+            <div className="break-words font-mono text-[10px] text-status-err">
               {probe.error}
             </div>
           ) : null}
         </div>
       )}
+
+      {feedback && (
+        <div
+          className={`mt-2.5 space-y-1.5 rounded-[var(--radius-control)] border px-2.5 py-2 text-[11px] ${
+            feedback.ok
+              ? "border-status-ok/35 bg-status-ok/10 text-status-ok"
+              : "border-status-err/35 bg-status-err/10 text-status-err"
+          }`}
+        >
+          <p className="break-words">{feedback.message}</p>
+          {!feedback.ok && feedback.command && (
+            <CopyableText value={feedback.command} label="cmd" />
+          )}
+        </div>
+      )}
+
+      <div className="mt-auto flex items-center justify-end gap-1.5 pt-3">
+        <button
+          type="button"
+          onClick={onTest}
+          disabled={checking || starting}
+          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary disabled:opacity-50"
+        >
+          <RefreshCw className={`h-3 w-3 ${checking ? "animate-spin" : ""}`} />
+          <span>Testar</span>
+        </button>
+        {probe && !healthy && (
+          <button
+            type="button"
+            onClick={onStart}
+            disabled={starting}
+            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2.5 py-1 text-[11px] font-medium text-accent transition hover:border-accent hover:bg-accent hover:text-canvas disabled:opacity-50"
+          >
+            {starting ? (
+              <RefreshCw className="h-3 w-3 animate-spin" />
+            ) : (
+              <Play className="h-3 w-3" />
+            )}
+            <span>{starting ? "Iniciando..." : "Iniciar"}</span>
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -713,6 +773,11 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
     type: "success" | "error";
     text: string;
   } | null>(null);
+  const [testingServiceId, setTestingServiceId] = useState<LocalServiceId | null>(null);
+  const [startingServiceId, setStartingServiceId] = useState<LocalServiceId | null>(null);
+  const [serviceFeedback, setServiceFeedback] = useState<
+    Partial<Record<LocalServiceId, ServiceActionFeedback>>
+  >({});
 
   // --- Aba 2: Configurações (.env) ---
   const [envBaseline, setEnvBaseline] = useState<PublicSettings | null>(null);
@@ -828,6 +893,78 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
   // -------------------------------------------------------------------------
   // Aba 1 Actions
   // -------------------------------------------------------------------------
+
+  const handleTestService = async (serviceId: LocalServiceId) => {
+    setTestingServiceId(serviceId);
+    try {
+      const svc = await api.getServicesStatus();
+      setServices(svc);
+      setLastCheckedAt(
+        new Date().toLocaleTimeString("pt-BR", {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        }),
+      );
+      const key =
+        serviceId === "resume_matcher" ? "resumematcher_backend" : serviceId;
+      if (key in svc && svc[key as keyof ServicesHealth]?.healthy) {
+        setServiceFeedback((prev) => {
+          const next = { ...prev };
+          delete next[serviceId];
+          return next;
+        });
+      }
+    } catch (err) {
+      const parsed = parseApiError(err);
+      setServiceFeedback((prev) => ({
+        ...prev,
+        [serviceId]: { ok: false, message: parsed.message },
+      }));
+    } finally {
+      setTestingServiceId(null);
+    }
+  };
+
+  const handleStartService = async (
+    serviceId: LocalServiceId,
+    fallbackCommand: string,
+  ) => {
+    setStartingServiceId(serviceId);
+    setServiceFeedback((prev) => {
+      const next = { ...prev };
+      delete next[serviceId];
+      return next;
+    });
+    try {
+      const res = await api.startService(serviceId);
+      setServiceFeedback((prev) => ({
+        ...prev,
+        [serviceId]: {
+          ok: res.ok,
+          message: res.message,
+          command: res.command || fallbackCommand,
+        },
+      }));
+      if (res.ok) {
+        window.setTimeout(() => {
+          void handleTestService(serviceId);
+        }, 1800);
+      }
+    } catch (err) {
+      const parsed = parseApiError(err);
+      setServiceFeedback((prev) => ({
+        ...prev,
+        [serviceId]: {
+          ok: false,
+          message: parsed.message,
+          command: fallbackCommand,
+        },
+      }));
+    } finally {
+      setStartingServiceId(null);
+    }
+  };
 
   const handleLaunchPortal = async (portalId: string, label: string, url: string) => {
     setLaunchingPortalId(portalId);
@@ -1135,42 +1272,24 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
   // -------------------------------------------------------------------------
 
   const inputBaseClass = (dirty?: boolean) =>
-    `w-full rounded-md border px-2.5 py-1.5 text-xs text-[#e6edf7] placeholder-[#64718a] transition focus:border-[#3b82f6] focus:outline-none ${
+    `w-full rounded-[var(--radius-control)] border px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted transition focus:border-accent focus:outline-none ${
       dirty
-        ? "border-[#3b82f6]/60 bg-[#3b82f6]/5"
-        : "border-[#232b3b] bg-[#0c0f14]"
+        ? "border-accent/60 bg-accent-subtle"
+        : "border-hairline bg-canvas"
     }`;
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#0c0f14] text-[#e6edf7]">
-      {/* Top Header + 3-Tab Switcher */}
-      <div className="shrink-0 border-b border-[#232b3b] bg-[#131720] px-5 pt-3">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded-md border border-[#232b3b] bg-[#1b2130] text-[#3b82f6]">
-              <SettingsIcon className="h-4 w-4" />
-            </div>
-            <div>
-              <h1 className="text-sm font-semibold tracking-tight text-[#e6edf7]">
-                Configurações, Contas &amp; Perfil
-              </h1>
-              <p className="text-xs text-[#64718a]">
-                Saúde dos serviços locais, variáveis do{" "}
-                <code className="text-[#98a4bc]">.env</code> e schema{" "}
-                <code className="text-[#98a4bc]">data/perfil.json</code>
-              </p>
-            </div>
-          </div>
-        </div>
-
+    <div className="flex h-full min-h-0 flex-col bg-canvas text-ink-primary">
+      {/* Typographic 3-Tab Underline Bar (TopBar already renders Configurações H1) */}
+      <div className="shrink-0 border-b border-hairline bg-surface-1 px-5">
         <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={() => setActiveTab("accounts")}
-            className={`inline-flex items-center gap-2 border-b-2 px-3.5 py-2 text-xs font-medium transition ${
+            className={`inline-flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs font-medium transition ${
               activeTab === "accounts"
-                ? "border-[#3b82f6] text-[#e6edf7]"
-                : "border-transparent text-[#98a4bc] hover:text-[#e6edf7]"
+                ? "border-accent text-ink-primary"
+                : "border-transparent text-ink-secondary hover:text-ink-primary"
             }`}
           >
             <Server className="h-3.5 w-3.5" />
@@ -1180,17 +1299,17 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
           <button
             type="button"
             onClick={() => setActiveTab("env")}
-            className={`inline-flex items-center gap-2 border-b-2 px-3.5 py-2 text-xs font-medium transition ${
+            className={`inline-flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs font-medium transition ${
               activeTab === "env"
-                ? "border-[#3b82f6] text-[#e6edf7]"
-                : "border-transparent text-[#98a4bc] hover:text-[#e6edf7]"
+                ? "border-accent text-ink-primary"
+                : "border-transparent text-ink-secondary hover:text-ink-primary"
             }`}
           >
             <Sliders className="h-3.5 w-3.5" />
             <span>Configurações (.env)</span>
             {envIsDirty && (
               <span
-                className="tabular-nums-mono rounded-full bg-[#3b82f6]/20 px-1.5 py-0.2 text-[10px] font-semibold text-[#60a5fa]"
+                className="tabular-nums-mono rounded-full bg-accent-subtle px-1.5 py-0.5 text-[10px] font-semibold text-accent"
                 title="Alterações não salvas"
               >
                 {envChangedKeys.length}
@@ -1201,17 +1320,17 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
           <button
             type="button"
             onClick={() => setActiveTab("profile")}
-            className={`inline-flex items-center gap-2 border-b-2 px-3.5 py-2 text-xs font-medium transition ${
+            className={`inline-flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs font-medium transition ${
               activeTab === "profile"
-                ? "border-[#3b82f6] text-[#e6edf7]"
-                : "border-transparent text-[#98a4bc] hover:text-[#e6edf7]"
+                ? "border-accent text-ink-primary"
+                : "border-transparent text-ink-secondary hover:text-ink-primary"
             }`}
           >
             <UserCheck className="h-3.5 w-3.5" />
-            <span>Perfil (perfil.json)</span>
+            <span>Perfil</span>
             {profileIsDirty && (
               <span
-                className="h-2 w-2 rounded-full bg-[#f59e0b]"
+                className="h-2 w-2 rounded-full bg-status-warn"
                 title="Alterações não salvas"
               />
             )}
@@ -1229,17 +1348,17 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
             {/* Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-[#e6edf7]">
+                <h2 className="text-sm font-semibold text-ink-primary">
                   Status das Contas &amp; Integrações
                 </h2>
-                <p className="text-xs text-[#64718a]">
+                <p className="text-xs text-ink-muted">
                   Diagnóstico de credenciais, perfil local, Chromium persistente
                   e serviços auxiliares.
                 </p>
               </div>
               <div className="flex items-center gap-3">
                 {lastCheckedAt && (
-                  <span className="tabular-nums-mono text-[11px] text-[#64718a]">
+                  <span className="tabular-nums-mono text-[11px] text-ink-muted">
                     Verificado às {lastCheckedAt}
                   </span>
                 )}
@@ -1247,7 +1366,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                   type="button"
                   onClick={() => void refreshAccountsAndServices()}
                   disabled={statusLoading}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-[#323e56] bg-[#1b2130] px-3 py-1.5 text-xs font-medium text-[#e6edf7] transition hover:bg-[#222a3d] disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-3 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-3 disabled:opacity-50"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 ${statusLoading ? "animate-spin" : ""}`}
@@ -1267,17 +1386,17 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
             {/* 4 Accounts Status Cards */}
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               {/* OpenRouter */}
-              <div className="rounded-lg border border-[#232b3b] bg-[#131720] p-4">
+              <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2.5">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-md bg-[#8b5cf6]/15 text-[#a78bfa]">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] bg-accent-subtle text-accent">
                       <Sparkles className="h-4 w-4" />
                     </div>
                     <div>
-                      <h3 className="text-xs font-semibold text-[#e6edf7]">
+                      <h3 className="text-xs font-semibold text-ink-primary">
                         OpenRouter &amp; Modelos
                       </h3>
-                      <p className="text-[11px] text-[#64718a]">
+                      <p className="text-[11px] text-ink-muted">
                         Triagem LLM, browser-use e Jev System 1
                       </p>
                     </div>
@@ -1289,26 +1408,26 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       failLabel="Sem API key"
                     />
                   ) : (
-                    <span className="h-5 w-20 animate-pulse rounded-full bg-[#1b2130]" />
+                    <span className="h-5 w-20 animate-pulse rounded-full bg-surface-2" />
                   )}
                 </div>
 
                 {accounts && (
-                  <dl className="mt-4 space-y-2 border-t border-[#232b3b]/80 pt-3 text-xs">
+                  <dl className="mt-4 space-y-2 border-t border-hairline pt-3 text-xs">
                     <div className="flex items-center justify-between gap-2">
-                      <dt className="text-[#64718a]">Triagem</dt>
-                      <dd className="tabular-nums-mono truncate text-[#e6edf7]">
+                      <dt className="text-ink-muted">Triagem</dt>
+                      <dd className="tabular-nums-mono truncate text-ink-primary">
                         {accounts.openrouter.triage_model}
                       </dd>
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <dt className="text-[#64718a]">Browser Agent</dt>
-                      <dd className="tabular-nums-mono truncate text-[#e6edf7]">
+                      <dt className="text-ink-muted">Browser Agent</dt>
+                      <dd className="tabular-nums-mono truncate text-ink-primary">
                         {accounts.openrouter.browser_model}
                       </dd>
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <dt className="text-[#64718a]">TypeSafe Jev</dt>
+                      <dt className="text-ink-muted">TypeSafe Jev</dt>
                       <dd>
                         <StatusPill
                           ok={accounts.openrouter.jev_enabled}
@@ -1319,9 +1438,12 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </dd>
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <dt className="text-[#64718a]">Base URL</dt>
-                      <dd className="tabular-nums-mono truncate text-[11px] text-[#98a4bc]">
-                        {accounts.openrouter.base_url}
+                      <dt className="shrink-0 text-ink-muted">Base URL</dt>
+                      <dd className="min-w-0 max-w-[75%]">
+                        <CopyableText
+                          value={accounts.openrouter.base_url}
+                          variant="inline"
+                        />
                       </dd>
                     </div>
                   </dl>
@@ -1329,17 +1451,17 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
               </div>
 
               {/* Gmail OAuth2 */}
-              <div className="rounded-lg border border-[#232b3b] bg-[#131720] p-4">
+              <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2.5">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-md bg-[#3b82f6]/15 text-[#60a5fa]">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] bg-status-info/15 text-status-info">
                       <Mail className="h-4 w-4" />
                     </div>
                     <div>
-                      <h3 className="text-xs font-semibold text-[#e6edf7]">
+                      <h3 className="text-xs font-semibold text-ink-primary">
                         Gmail OAuth2
                       </h3>
-                      <p className="text-[11px] text-[#64718a]">
+                      <p className="text-[11px] text-ink-muted">
                         Ingestão de alertas de vagas por e-mail
                       </p>
                     </div>
@@ -1359,14 +1481,14 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       warn={accounts.gmail.credentials_present}
                     />
                   ) : (
-                    <span className="h-5 w-20 animate-pulse rounded-full bg-[#1b2130]" />
+                    <span className="h-5 w-20 animate-pulse rounded-full bg-surface-2" />
                   )}
                 </div>
 
                 {accounts && (
-                  <dl className="mt-4 space-y-2 border-t border-[#232b3b]/80 pt-3 text-xs">
+                  <dl className="mt-4 space-y-2 border-t border-hairline pt-3 text-xs">
                     <div className="flex items-center justify-between gap-2">
-                      <dt className="text-[#64718a]">credentials.json</dt>
+                      <dt className="text-ink-muted">credentials.json</dt>
                       <dd className="flex items-center gap-1.5">
                         <StatusPill
                           ok={accounts.gmail.credentials_present}
@@ -1375,8 +1497,12 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         />
                       </dd>
                     </div>
+                    <CopyableText
+                      value={accounts.gmail.credentials_path}
+                      label="path"
+                    />
                     <div className="flex items-center justify-between gap-2">
-                      <dt className="text-[#64718a]">token.json</dt>
+                      <dt className="text-ink-muted">token.json</dt>
                       <dd className="flex items-center gap-1.5">
                         <StatusPill
                           ok={accounts.gmail.token_present}
@@ -1386,10 +1512,14 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         />
                       </dd>
                     </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <dt className="text-[#64718a]">GMAIL_QUERY</dt>
-                      <dd className="tabular-nums-mono truncate rounded bg-[#0c0f14] px-2 py-0.5 text-[11px] text-[#cbd5e1]">
-                        {accounts.gmail.query}
+                    <CopyableText
+                      value={accounts.gmail.token_path}
+                      label="path"
+                    />
+                    <div className="space-y-1 pt-0.5">
+                      <dt className="text-ink-muted">GMAIL_QUERY</dt>
+                      <dd>
+                        <CopyableText value={accounts.gmail.query} />
                       </dd>
                     </div>
                   </dl>
@@ -1397,17 +1527,17 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
               </div>
 
               {/* Perfil do Candidato */}
-              <div className="rounded-lg border border-[#232b3b] bg-[#131720] p-4">
+              <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2.5">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-md bg-[#10b981]/15 text-[#34d399]">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] bg-status-ok/15 text-status-ok">
                       <UserCheck className="h-4 w-4" />
                     </div>
                     <div>
-                      <h3 className="text-xs font-semibold text-[#e6edf7]">
+                      <h3 className="text-xs font-semibold text-ink-primary">
                         Perfil do Candidato
                       </h3>
-                      <p className="text-[11px] text-[#64718a]">
+                      <p className="text-[11px] text-ink-muted">
                         Schema v2 anti-alucinação (perfil.json)
                       </p>
                     </div>
@@ -1421,30 +1551,25 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       }
                     />
                   ) : (
-                    <span className="h-5 w-20 animate-pulse rounded-full bg-[#1b2130]" />
+                    <span className="h-5 w-20 animate-pulse rounded-full bg-surface-2" />
                   )}
                 </div>
 
                 {accounts && (
-                  <div className="mt-4 space-y-2 border-t border-[#232b3b]/80 pt-3 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#64718a]">Arquivo</span>
-                      <span
-                        className="tabular-nums-mono truncate text-[11px] text-[#98a4bc]"
-                        title={accounts.profile.path}
-                      >
-                        {accounts.profile.path}
-                      </span>
+                  <div className="mt-4 space-y-2 border-t border-hairline pt-3 text-xs">
+                    <div className="space-y-1">
+                      <span className="text-ink-muted">Arquivo</span>
+                      <CopyableText value={accounts.profile.path} />
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#64718a]">Existência / Validação</span>
-                      <span className="text-[#e6edf7]">
+                      <span className="text-ink-muted">Existência / Validação</span>
+                      <span className="text-ink-primary">
                         {accounts.profile.exists ? "Existe" : "Ausente"} •{" "}
                         {accounts.profile.valid ? "Válido" : "Inválido"}
                       </span>
                     </div>
                     {accounts.profile.error && (
-                      <div className="rounded-md border border-[#f43f5e]/35 bg-[#f43f5e]/10 p-2 font-mono text-[11px] break-words text-[#fda4af]">
+                      <div className="rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/10 p-2 font-mono text-[11px] break-words text-status-err">
                         {accounts.profile.error}
                       </div>
                     )}
@@ -1452,7 +1577,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       <button
                         type="button"
                         onClick={() => setActiveTab("profile")}
-                        className="text-[11px] font-medium text-[#60a5fa] hover:underline"
+                        className="text-[11px] font-medium text-accent hover:underline"
                       >
                         Abrir editor de perfil →
                       </button>
@@ -1462,17 +1587,17 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
               </div>
 
               {/* Chromium Persistente */}
-              <div className="rounded-lg border border-[#232b3b] bg-[#131720] p-4">
+              <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2.5">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-md bg-[#06b6d4]/15 text-[#22d3ee]">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] bg-status-info/15 text-status-info">
                       <Chrome className="h-4 w-4" />
                     </div>
                     <div>
-                      <h3 className="text-xs font-semibold text-[#e6edf7]">
+                      <h3 className="text-xs font-semibold text-ink-primary">
                         Chromium Persistente
                       </h3>
-                      <p className="text-[11px] text-[#64718a]">
+                      <p className="text-[11px] text-ink-muted">
                         Sessões autenticadas e scraping Playwright
                       </p>
                     </div>
@@ -1484,38 +1609,41 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       failLabel="Binário não encontrado"
                     />
                   ) : (
-                    <span className="h-5 w-20 animate-pulse rounded-full bg-[#1b2130]" />
+                    <span className="h-5 w-20 animate-pulse rounded-full bg-surface-2" />
                   )}
                 </div>
 
                 {accounts && (
-                  <dl className="mt-4 space-y-2 border-t border-[#232b3b]/80 pt-3 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <dt className="shrink-0 text-[#64718a]">user_data_dir</dt>
-                      <dd
-                        className="tabular-nums-mono truncate text-[11px] text-[#cbd5e1]"
-                        title={accounts.browser.user_data_dir}
-                      >
-                        {accounts.browser.user_data_dir}
+                  <dl className="mt-4 space-y-2 border-t border-hairline pt-3 text-xs">
+                    <div className="space-y-1">
+                      <dt className="text-ink-muted">user_data_dir</dt>
+                      <dd>
+                        <CopyableText value={accounts.browser.user_data_dir} />
                       </dd>
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <dt className="shrink-0 text-[#64718a]">Executável</dt>
-                      <dd
-                        className="tabular-nums-mono truncate text-[11px] text-[#98a4bc]"
-                        title={accounts.browser.executable_path ?? ""}
-                      >
-                        {accounts.browser.executable_path || "Não definido"}
+                      <dt className="shrink-0 text-ink-muted">Executável</dt>
+                      <dd className="min-w-0 max-w-[75%]">
+                        {accounts.browser.executable_path ? (
+                          <CopyableText
+                            value={accounts.browser.executable_path}
+                            variant="inline"
+                          />
+                        ) : (
+                          <span className="tabular-nums-mono text-[11px] text-ink-muted">
+                            Não definido
+                          </span>
+                        )}
                       </dd>
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <dt className="shrink-0 text-[#64718a]">CDP URL</dt>
-                      <dd className="tabular-nums-mono truncate text-[11px] text-[#98a4bc]">
+                      <dt className="shrink-0 text-ink-muted">CDP URL</dt>
+                      <dd className="tabular-nums-mono truncate text-[11px] text-ink-secondary">
                         {accounts.browser.cdp_url || "— (lançamento direto)"}
                       </dd>
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <dt className="text-[#64718a]">Modo Headless</dt>
+                      <dt className="text-ink-muted">Modo Headless</dt>
                       <dd>
                         <StatusPill
                           ok={!accounts.browser.headless}
@@ -1533,10 +1661,10 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
             {/* Services Health Grid */}
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-[#98a4bc]">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-secondary">
                   Saúde dos Serviços Locais
                 </h3>
-                <span className="text-[11px] text-[#64718a]">
+                <span className="text-[11px] text-ink-muted">
                   Probes HTTP diretos (timeout 1,5s)
                 </span>
               </div>
@@ -1545,29 +1673,69 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                   title="Proxy OpenRouter"
                   portHint="Porta padrão :8787"
                   probe={services?.openrouter_proxy}
+                  checking={
+                    statusLoading || testingServiceId === "openrouter_proxy"
+                  }
+                  starting={startingServiceId === "openrouter_proxy"}
+                  feedback={serviceFeedback.openrouter_proxy}
+                  onTest={() => void handleTestService("openrouter_proxy")}
+                  onStart={() =>
+                    void handleStartService(
+                      "openrouter_proxy",
+                      "python scripts/openrouter_proxy.py --host 127.0.0.1 --port 8787",
+                    )
+                  }
                 />
                 <ServiceHealthCard
                   title="Resume-Matcher Backend"
                   portHint="Porta padrão :8000"
                   probe={services?.resumematcher_backend}
+                  checking={
+                    statusLoading ||
+                    testingServiceId === "resumematcher_backend"
+                  }
+                  starting={startingServiceId === "resumematcher_backend"}
+                  feedback={serviceFeedback.resumematcher_backend}
+                  onTest={() => void handleTestService("resumematcher_backend")}
+                  onStart={() =>
+                    void handleStartService(
+                      "resumematcher_backend",
+                      "cd ../Resume-Matcher/apps/backend && uv run app",
+                    )
+                  }
                 />
                 <ServiceHealthCard
                   title="Resume-Matcher Frontend"
                   portHint="Porta padrão :3000"
                   probe={services?.resumematcher_frontend}
+                  checking={
+                    statusLoading ||
+                    testingServiceId === "resumematcher_frontend"
+                  }
+                  starting={startingServiceId === "resumematcher_frontend"}
+                  feedback={serviceFeedback.resumematcher_frontend}
+                  onTest={() =>
+                    void handleTestService("resumematcher_frontend")
+                  }
+                  onStart={() =>
+                    void handleStartService(
+                      "resumematcher_frontend",
+                      "cd ../Resume-Matcher/apps/frontend && npm run dev",
+                    )
+                  }
                 />
               </div>
             </div>
 
             {/* Quick Portal Login Buttons */}
-            <div className="rounded-lg border border-[#232b3b] bg-[#131720] p-4">
+            <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h3 className="flex items-center gap-2 text-xs font-semibold text-[#e6edf7]">
-                    <Globe className="h-4 w-4 text-[#06b6d4]" />
+                  <h3 className="flex items-center gap-2 text-xs font-semibold text-ink-primary">
+                    <Globe className="h-4 w-4 text-accent" />
                     <span>Login nos Portais (Chromium)</span>
                   </h3>
-                  <p className="mt-1 text-xs text-[#64718a]">
+                  <p className="mt-1 text-xs text-ink-muted">
                     Abra o navegador com o perfil persistente para autenticar-se
                     uma única vez nos portais de vagas (cookies e sessões ficam
                     salvos no <code>user_data_dir</code>).
@@ -1590,20 +1758,20 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           portal.url,
                         )
                       }
-                      className="flex items-center justify-between gap-2 rounded-md border border-[#232b3b] bg-[#1b2130] px-3 py-2.5 text-left transition hover:border-[#3b82f6]/50 hover:bg-[#222a3d] disabled:cursor-not-allowed disabled:opacity-50"
+                      className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-3 py-2.5 text-left transition hover:border-accent/50 hover:bg-surface-3 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold text-[#e6edf7]">
+                        <div className="text-xs font-semibold text-ink-primary">
                           {portal.label}
                         </div>
-                        <div className="tabular-nums-mono truncate text-[10px] text-[#64718a]">
+                        <div className="tabular-nums-mono truncate text-[10px] text-ink-muted">
                           {portal.subtitle}
                         </div>
                       </div>
                       {busy ? (
-                        <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-[#3b82f6]" />
+                        <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
                       ) : (
-                        <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#98a4bc]" />
+                        <ExternalLink className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
                       )}
                     </button>
                   );
@@ -1639,10 +1807,10 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-[#e6edf7]">
+                <h2 className="text-sm font-semibold text-ink-primary">
                   Variáveis de Ambiente (<code>.env</code>)
                 </h2>
-                <p className="text-xs text-[#64718a]">
+                <p className="text-xs text-ink-muted">
                   Apenas campos modificados são enviados via{" "}
                   <code>PATCH /api/config/settings</code> e validados pelo
                   Pydantic antes de persistir.
@@ -1652,7 +1820,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                 type="button"
                 onClick={() => void loadEnvSettings()}
                 disabled={envLoading || envSaving}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[#232b3b] bg-[#1b2130] px-2.5 py-1.5 text-xs font-medium text-[#98a4bc] transition hover:border-[#323e56] hover:text-[#e6edf7] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:border-hairline-strong hover:text-ink-primary disabled:opacity-50"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${envLoading ? "animate-spin" : ""}`}
@@ -1679,7 +1847,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                 {Array.from({ length: 3 }).map((_, idx) => (
                   <div
                     key={idx}
-                    className="h-44 animate-pulse rounded-lg border border-[#232b3b] bg-[#131720]"
+                    className="h-44 animate-pulse rounded-[var(--radius-card)] border border-hairline bg-surface-1"
                   />
                 ))}
               </div>
@@ -1688,10 +1856,10 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
               envBaseline && (
                 <>
                   {/* Section 1: LLM & Triagem */}
-                  <section className="rounded-lg border border-[#232b3b] bg-[#131720] p-4">
-                    <div className="mb-4 flex items-center gap-2 border-b border-[#232b3b] pb-2.5">
-                      <Cpu className="h-4 w-4 text-[#8b5cf6]" />
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[#e6edf7]">
+                  <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+                    <div className="mb-4 flex items-center gap-2 border-b border-hairline pb-2.5">
+                      <Cpu className="h-4 w-4 text-accent" />
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-primary">
                         LLM &amp; Triagem
                       </h3>
                     </div>
@@ -1700,11 +1868,11 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       {/* OPENROUTER_API_KEY */}
                       <div className="md:col-span-2">
                         <div className="flex items-center justify-between gap-2">
-                          <label className="flex items-center gap-1.5 text-xs font-medium text-[#cbd5e1]">
-                            <KeyRound className="h-3.5 w-3.5 text-[#f59e0b]" />
+                          <label className="flex items-center gap-1.5 text-xs font-medium text-ink-secondary">
+                            <KeyRound className="h-3.5 w-3.5 text-status-warn" />
                             <span>OPENROUTER_API_KEY</span>
                             {envDirtySet.has("OPENROUTER_API_KEY") && (
-                              <span className="rounded bg-[#3b82f6]/20 px-1.5 py-0.2 text-[10px] text-[#60a5fa]">
+                              <span className="rounded-[var(--radius-control)] bg-accent-subtle px-1.5 py-0.5 text-[10px] text-accent">
                                 Nova chave será salva
                               </span>
                             )}
@@ -1737,7 +1905,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           <button
                             type="button"
                             onClick={() => setShowApiKey((v) => !v)}
-                            className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[#64718a] hover:text-[#e6edf7]"
+                            className="absolute top-1/2 right-2.5 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
                             aria-label={
                               showApiKey ? "Ocultar chave" : "Mostrar chave"
                             }
@@ -1749,7 +1917,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                             )}
                           </button>
                         </div>
-                        <p className="mt-1 text-[11px] text-[#64718a]">
+                        <p className="mt-1 text-[11px] text-ink-muted">
                           Por segurança, a chave atual nunca é reenviada. Só é
                           atualizada no <code>.env</code> se você digitar um novo
                           valor acima.
@@ -1757,7 +1925,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           TRIAGE_MODEL
                         </label>
                         <input
@@ -1771,7 +1939,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           BROWSER_AGENT_MODEL
                         </label>
                         <input
@@ -1785,7 +1953,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           BROWSER_AGENT_MODE
                         </label>
                         <input
@@ -1800,7 +1968,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           TRIAGE_MIN_SCORE (0–100)
                         </label>
                         <input
@@ -1817,7 +1985,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           TRIAGE_MAX_REQUIRED_YEARS (0–30)
                         </label>
                         <input
@@ -1837,7 +2005,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           TRIAGE_CONCURRENCY (1–32)
                         </label>
                         <input
@@ -1854,7 +2022,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           MAX_DAILY_APPLICATIONS (1–500)
                         </label>
                         <input
@@ -1871,7 +2039,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           JEV_TRIAGE_MODE
                         </label>
                         <Select
@@ -1892,7 +2060,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           JEV_PREFILTER_MIN_SCORE (0.0–1.0)
                         </label>
                         <input
@@ -1932,17 +2100,17 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                   </section>
 
                   {/* Section 2: Navegador & Scraping */}
-                  <section className="rounded-lg border border-[#232b3b] bg-[#131720] p-4">
-                    <div className="mb-4 flex items-center gap-2 border-b border-[#232b3b] pb-2.5">
-                      <Chrome className="h-4 w-4 text-[#06b6d4]" />
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[#e6edf7]">
+                  <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+                    <div className="mb-4 flex items-center gap-2 border-b border-hairline pb-2.5">
+                      <Chrome className="h-4 w-4 text-status-info" />
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-primary">
                         Navegador &amp; Scraping
                       </h3>
                     </div>
 
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           CHROMIUM_USER_DATA_DIR
                         </label>
                         <input
@@ -1956,7 +2124,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           CHROMIUM_EXECUTABLE_PATH
                         </label>
                         <input
@@ -1974,7 +2142,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </div>
 
                       <div className="md:col-span-2">
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           BROWSER_CDP_URL
                         </label>
                         <input
@@ -1989,7 +2157,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           SCRAPER_MIN_DELAY_SECONDS (0–60)
                         </label>
                         <input
@@ -2009,7 +2177,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           SCRAPER_MAX_DELAY_SECONDS (0–120)
                         </label>
                         <input
@@ -2031,17 +2199,17 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                   </section>
 
                   {/* Section 3: Resume-Matcher, Proxy & Gmail */}
-                  <section className="rounded-lg border border-[#232b3b] bg-[#131720] p-4">
-                    <div className="mb-4 flex items-center gap-2 border-b border-[#232b3b] pb-2.5">
-                      <Server className="h-4 w-4 text-[#10b981]" />
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[#e6edf7]">
+                  <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+                    <div className="mb-4 flex items-center gap-2 border-b border-hairline pb-2.5">
+                      <Server className="h-4 w-4 text-status-ok" />
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-primary">
                         Resume-Matcher, Proxy &amp; Gmail
                       </h3>
                     </div>
 
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                       <div className="md:col-span-2">
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           GMAIL_QUERY
                         </label>
                         <input
@@ -2056,7 +2224,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           RESUMEMATCHER_PROMPT_ID
                         </label>
                         <Select
@@ -2079,7 +2247,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           OPENROUTER_PROXY_REASONING_MODE
                         </label>
                         <Select
@@ -2134,13 +2302,13 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                   </section>
 
                   {/* Collapsible Advanced Endpoints & Timeouts */}
-                  <details className="rounded-lg border border-[#232b3b] bg-[#131720]/70">
-                    <summary className="cursor-pointer select-none px-4 py-3 text-xs font-semibold text-[#98a4bc] hover:text-[#e6edf7]">
+                  <details className="rounded-[var(--radius-card)] border border-hairline bg-surface-1">
+                    <summary className="cursor-pointer select-none px-4 py-3 text-xs font-semibold text-ink-secondary hover:text-ink-primary">
                       Endpoints &amp; Parâmetros Avançados (URLs locais, Jev model, timeouts)
                     </summary>
-                    <div className="grid grid-cols-1 gap-4 border-t border-[#232b3b] p-4 md:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-4 border-t border-hairline p-4 md:grid-cols-2">
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           OPENROUTER_BASE_URL
                         </label>
                         <input
@@ -2153,7 +2321,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           JEV_MODEL
                         </label>
                         <input
@@ -2166,7 +2334,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           JEV_CONCURRENCY (1–64)
                         </label>
                         <input
@@ -2181,7 +2349,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           SCRAPER_NAV_TIMEOUT_MS
                         </label>
                         <input
@@ -2197,7 +2365,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           OPENROUTER_PROXY_URL
                         </label>
                         <input
@@ -2210,7 +2378,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           RESUMEMATCHER_URL
                         </label>
                         <input
@@ -2223,7 +2391,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         />
                       </div>
                       <div className="md:col-span-2">
-                        <label className="block text-xs font-medium text-[#cbd5e1]">
+                        <label className="block text-xs font-medium text-ink-secondary">
                           RESUMEMATCHER_FRONTEND_URL
                         </label>
                         <input
@@ -2242,17 +2410,17 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                   </details>
 
                   {/* Sticky Action Bar */}
-                  <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#323e56] bg-[#1b2130]/95 px-4 py-3 shadow-lg backdrop-blur">
-                    <div className="text-xs text-[#98a4bc]">
+                  <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border border-hairline-strong bg-surface-2 px-4 py-3 shadow-lg">
+                    <div className="text-xs text-ink-secondary">
                       {envIsDirty ? (
                         <span>
-                          <strong className="text-[#60a5fa]">
+                          <strong className="text-accent">
                             {envChangedKeys.length}
                           </strong>{" "}
                           {envChangedKeys.length === 1
                             ? "alteração pendente"
                             : "alterações pendentes"}{" "}
-                          <span className="hidden font-mono text-[11px] text-[#64718a] sm:inline">
+                          <span className="hidden font-mono text-[11px] text-ink-muted sm:inline">
                             ({envChangedKeys.join(", ")})
                           </span>
                         </span>
@@ -2266,7 +2434,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         type="button"
                         onClick={handleDiscardEnv}
                         disabled={!envIsDirty || envSaving}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-[#323e56] bg-[#131720] px-3 py-1.5 text-xs font-medium text-[#98a4bc] transition hover:text-[#e6edf7] disabled:cursor-not-allowed disabled:opacity-40"
+                        className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-1 px-3 py-1.5 text-xs font-medium text-ink-secondary transition hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
                         <span>Descartar</span>
@@ -2275,7 +2443,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       <button
                         type="submit"
                         disabled={!envIsDirty || envSaving}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-[#3b82f6] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#2563eb] disabled:cursor-not-allowed disabled:opacity-45"
+                        className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3.5 py-1.5 text-xs font-semibold text-canvas transition hover:bg-ink-primary/90 disabled:cursor-not-allowed disabled:opacity-45"
                       >
                         {envSaving ? (
                           <RefreshCw className="h-3.5 w-3.5 animate-spin" />
@@ -2302,10 +2470,10 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
             {/* Header + Mode Switch */}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-sm font-semibold text-[#e6edf7]">
+                <h2 className="text-sm font-semibold text-ink-primary">
                   Perfil do Candidato (<code>data/perfil.json</code>)
                 </h2>
-                <p className="text-xs text-[#64718a]">
+                <p className="text-xs text-ink-muted">
                   Fonte de verdade para triagem, geração de CV e preenchimento de
                   formulários.
                 </p>
@@ -2313,7 +2481,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
 
               <div className="flex flex-wrap items-center gap-2">
                 {profile && (
-                  <div className="inline-flex rounded-md border border-[#232b3b] bg-[#131720] p-0.5">
+                  <div className="inline-flex rounded-[var(--radius-control)] border border-hairline bg-surface-1 p-0.5">
                     <button
                       type="button"
                       onClick={() => handleSwitchProfileMode("form")}
@@ -2323,10 +2491,10 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           ? "Corrija o erro de sintaxe JSON antes de alternar para o formulário"
                           : "Editar campos principais no formulário"
                       }
-                      className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                      className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${
                         profileMode === "form"
-                          ? "bg-[#1b2130] text-[#e6edf7]"
-                          : "text-[#98a4bc] hover:text-[#e6edf7]"
+                          ? "bg-surface-2 text-ink-primary"
+                          : "text-ink-secondary hover:text-ink-primary"
                       }`}
                     >
                       <Sliders className="h-3.5 w-3.5" />
@@ -2335,10 +2503,10 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                     <button
                       type="button"
                       onClick={() => handleSwitchProfileMode("json")}
-                      className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition ${
+                      className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium transition ${
                         profileMode === "json"
-                          ? "bg-[#1b2130] text-[#e6edf7]"
-                          : "text-[#98a4bc] hover:text-[#e6edf7]"
+                          ? "bg-surface-2 text-ink-primary"
+                          : "text-ink-secondary hover:text-ink-primary"
                       }`}
                     >
                       <Code2 className="h-3.5 w-3.5" />
@@ -2351,7 +2519,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                   type="button"
                   onClick={() => void loadProfileData()}
                   disabled={profileLoading || profileSaving}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-[#232b3b] bg-[#1b2130] px-2.5 py-1.5 text-xs font-medium text-[#98a4bc] transition hover:border-[#323e56] hover:text-[#e6edf7] disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:border-hairline-strong hover:text-ink-primary disabled:opacity-50"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 ${profileLoading ? "animate-spin" : ""}`}
@@ -2379,19 +2547,19 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                 {Array.from({ length: 3 }).map((_, idx) => (
                   <div
                     key={idx}
-                    className="h-40 animate-pulse rounded-lg border border-[#232b3b] bg-[#131720]"
+                    className="h-40 animate-pulse rounded-[var(--radius-card)] border border-hairline bg-surface-1"
                   />
                 ))}
               </div>
             ) : !profile ? (
-              <div className="rounded-lg border border-[#232b3b] bg-[#131720] p-8 text-center">
-                <FileJson className="mx-auto h-10 w-10 text-[#3b82f6]/80" />
-                <h3 className="mt-3 text-sm font-semibold text-[#e6edf7]">
+              <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-8 text-center">
+                <FileJson className="mx-auto h-10 w-10 text-accent/80" />
+                <h3 className="mt-3 text-sm font-semibold text-ink-primary">
                   {profileMissing
                     ? "Arquivo data/perfil.json ainda não encontrado"
                     : "Não foi possível carregar o perfil atual"}
                 </h3>
-                <p className="mx-auto mt-1 max-w-md text-xs text-[#64718a]">
+                <p className="mx-auto mt-1 max-w-md text-xs text-ink-muted">
                   {profileMissing
                     ? "Crie um perfil inicial baseado no schema CandidateProfile v2, preencha seus dados e salve para gravar em data/perfil.json."
                     : "Corrija o arquivo existente ou inicialize um novo modelo para sobrescrever após validação."}
@@ -2400,7 +2568,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                   <button
                     type="button"
                     onClick={handleCreateInitialProfile}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[#3b82f6] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#2563eb]"
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3.5 py-2 text-xs font-semibold text-canvas transition hover:bg-ink-primary/90"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     <span>Criar perfil inicial</span>
@@ -2410,7 +2578,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
             ) : (
               <>
                 {profileMissing && (
-                  <div className="rounded-lg border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-3.5 py-2.5 text-xs text-[#fcd34d]">
+                  <div className="rounded-[var(--radius-card)] border border-status-warn/40 bg-status-warn/10 px-3.5 py-2.5 text-xs text-status-warn">
                     Modo rascunho: o arquivo <code>data/perfil.json</code> será
                     criado ao clicar em <strong>Salvar perfil</strong>.
                   </div>
@@ -2420,13 +2588,13 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                 {profileMode === "form" && (
                   <div className="space-y-5">
                     {/* Dados Pessoais */}
-                    <section className="rounded-lg border border-[#232b3b] bg-[#131720] p-4">
-                      <h3 className="mb-3.5 border-b border-[#232b3b] pb-2 text-xs font-semibold uppercase tracking-wider text-[#e6edf7]">
+                    <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+                      <h3 className="mb-3.5 border-b border-hairline pb-2 text-xs font-semibold uppercase tracking-wider text-ink-primary">
                         Dados Pessoais (personal)
                       </h3>
                       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
                         <div className="sm:col-span-2">
-                          <label className="block text-xs font-medium text-[#cbd5e1]">
+                          <label className="block text-xs font-medium text-ink-secondary">
                             Nome completo *
                           </label>
                           <input
@@ -2446,7 +2614,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-[#cbd5e1]">
+                          <label className="block text-xs font-medium text-ink-secondary">
                             Nome preferido
                           </label>
                           <input
@@ -2466,7 +2634,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-[#cbd5e1]">
+                          <label className="block text-xs font-medium text-ink-secondary">
                             E-mail *
                           </label>
                           <input
@@ -2483,7 +2651,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-[#cbd5e1]">
+                          <label className="block text-xs font-medium text-ink-secondary">
                             Telefone (E.164) *
                           </label>
                           <input
@@ -2501,7 +2669,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-[#cbd5e1]">
+                          <label className="block text-xs font-medium text-ink-secondary">
                             Data de nascimento (YYYY-MM-DD)
                           </label>
                           <IsoDateInput
@@ -2520,7 +2688,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-[#cbd5e1]">
+                          <label className="block text-xs font-medium text-ink-secondary">
                             Cidade *
                           </label>
                           <input
@@ -2537,7 +2705,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-[#cbd5e1]">
+                          <label className="block text-xs font-medium text-ink-secondary">
                             Estado *
                           </label>
                           <input
@@ -2555,7 +2723,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-[#cbd5e1]">
+                          <label className="block text-xs font-medium text-ink-secondary">
                             País *
                           </label>
                           <input
@@ -2575,7 +2743,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-[#cbd5e1]">
+                          <label className="block text-xs font-medium text-ink-secondary">
                             CEP *
                           </label>
                           <input
@@ -2595,7 +2763,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-[#cbd5e1]">
+                          <label className="block text-xs font-medium text-ink-secondary">
                             Nacionalidade
                           </label>
                           <input
@@ -2615,7 +2783,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-[#cbd5e1]">
+                          <label className="block text-xs font-medium text-ink-secondary">
                             Pronomes
                           </label>
                           <input
@@ -2637,13 +2805,13 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                     </section>
 
                     {/* Links Profissionais */}
-                    <section className="rounded-lg border border-[#232b3b] bg-[#131720] p-4">
-                      <h3 className="mb-3.5 border-b border-[#232b3b] pb-2 text-xs font-semibold uppercase tracking-wider text-[#e6edf7]">
+                    <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+                      <h3 className="mb-3.5 border-b border-hairline pb-2 text-xs font-semibold uppercase tracking-wider text-ink-primary">
                         Links Profissionais (links)
                       </h3>
                       <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
                         <div>
-                          <label className="block text-xs font-medium text-[#cbd5e1]">
+                          <label className="block text-xs font-medium text-ink-secondary">
                             GitHub
                           </label>
                           <input
@@ -2663,7 +2831,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           />
                         </div>
                         <div>
-                          <label className="block text-xs font-medium text-[#cbd5e1]">
+                          <label className="block text-xs font-medium text-ink-secondary">
                             LinkedIn
                           </label>
                           <input
@@ -2683,7 +2851,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           />
                         </div>
                         <div>
-                          <label className="block text-xs font-medium text-[#cbd5e1]">
+                          <label className="block text-xs font-medium text-ink-secondary">
                             Portfólio
                           </label>
                           <input
@@ -2706,13 +2874,13 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                     </section>
 
                     {/* Stack & Senioridade Alvo */}
-                    <section className="rounded-lg border border-[#232b3b] bg-[#131720] p-4">
-                      <h3 className="mb-3.5 border-b border-[#232b3b] pb-2 text-xs font-semibold uppercase tracking-wider text-[#e6edf7]">
+                    <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+                      <h3 className="mb-3.5 border-b border-hairline pb-2 text-xs font-semibold uppercase tracking-wider text-ink-primary">
                         Carreira &amp; Stack Principal (tech_stack &amp; target_seniority)
                       </h3>
                       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                         <div>
-                          <label className="block text-xs font-medium text-[#cbd5e1]">
+                          <label className="block text-xs font-medium text-ink-secondary">
                             Cargo principal (primary_role) *
                           </label>
                           <input
@@ -2733,7 +2901,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-[#cbd5e1]">
+                          <label className="block text-xs font-medium text-ink-secondary">
                             Senioridade atual (seniority)
                           </label>
                           <Select
@@ -2758,7 +2926,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-[#cbd5e1]">
+                          <label className="block text-xs font-medium text-ink-secondary">
                             Anos totais de experiência
                           </label>
                           <input
@@ -2801,13 +2969,13 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                     {/* Pretensão Salarial & Localização */}
                     <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
                       {/* Salary */}
-                      <section className="rounded-lg border border-[#232b3b] bg-[#131720] p-4">
-                        <h3 className="mb-3.5 border-b border-[#232b3b] pb-2 text-xs font-semibold uppercase tracking-wider text-[#e6edf7]">
+                      <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+                        <h3 className="mb-3.5 border-b border-hairline pb-2 text-xs font-semibold uppercase tracking-wider text-ink-primary">
                           Pretensão Salarial (salary)
                         </h3>
                         <div className="grid grid-cols-2 gap-3.5">
                           <div>
-                            <label className="block text-xs font-medium text-[#cbd5e1]">
+                            <label className="block text-xs font-medium text-ink-secondary">
                               Moeda (ISO 3 letras)
                             </label>
                             <input
@@ -2828,7 +2996,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           </div>
 
                           <div>
-                            <label className="block text-xs font-medium text-[#cbd5e1]">
+                            <label className="block text-xs font-medium text-ink-secondary">
                               Período
                             </label>
                             <Select
@@ -2854,7 +3022,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           </div>
 
                           <div>
-                            <label className="block text-xs font-medium text-[#cbd5e1]">
+                            <label className="block text-xs font-medium text-ink-secondary">
                               Mínimo
                             </label>
                             <input
@@ -2877,7 +3045,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           </div>
 
                           <div>
-                            <label className="block text-xs font-medium text-[#cbd5e1]">
+                            <label className="block text-xs font-medium text-ink-secondary">
                               Alvo (target)
                             </label>
                             <input
@@ -2899,14 +3067,14 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                             />
                           </div>
 
-                          <div className="col-span-2 border-t border-[#232b3b]/80 pt-3">
-                            <span className="block text-[11px] font-semibold uppercase tracking-wider text-[#98a4bc]">
+                          <div className="col-span-2 border-t border-hairline pt-3">
+                            <span className="block text-[11px] font-semibold uppercase tracking-wider text-ink-secondary">
                               Valores em Dólar (USD) &amp; Câmbio
                             </span>
                           </div>
 
                           <div>
-                            <label className="block text-xs font-medium text-[#cbd5e1]">
+                            <label className="block text-xs font-medium text-ink-secondary">
                               USD Mínimo (usd_minimum)
                             </label>
                             <input
@@ -2929,7 +3097,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           </div>
 
                           <div>
-                            <label className="block text-xs font-medium text-[#cbd5e1]">
+                            <label className="block text-xs font-medium text-ink-secondary">
                               USD Alvo (usd_target)
                             </label>
                             <input
@@ -2952,7 +3120,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           </div>
 
                           <div>
-                            <label className="block text-xs font-medium text-[#cbd5e1]">
+                            <label className="block text-xs font-medium text-ink-secondary">
                               Período USD (usd_period)
                             </label>
                             <Select
@@ -2978,7 +3146,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           </div>
 
                           <div>
-                            <label className="block text-xs font-medium text-[#cbd5e1]">
+                            <label className="block text-xs font-medium text-ink-secondary">
                               Taxa USD/BRL (fallback)
                             </label>
                             <input
@@ -3001,7 +3169,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           </div>
 
                           <div className="col-span-2">
-                            <span className="block text-xs font-medium text-[#cbd5e1]">
+                            <span className="block text-xs font-medium text-ink-secondary">
                               Tipos de contrato
                             </span>
                             <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -3013,10 +3181,10 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                                     key={ct}
                                     type="button"
                                     onClick={() => toggleContractType(ct)}
-                                    className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+                                    className={`inline-flex items-center gap-1 rounded-[var(--radius-control)] border px-2.5 py-1 text-xs font-medium transition ${
                                       selected
-                                        ? "border-[#3b82f6]/60 bg-[#3b82f6]/20 text-[#93c5fd]"
-                                        : "border-[#232b3b] bg-[#0c0f14] text-[#98a4bc] hover:border-[#323e56]"
+                                        ? "border-accent/60 bg-accent-subtle text-accent"
+                                        : "border-hairline bg-canvas text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
                                     }`}
                                   >
                                     {selected && <Check className="h-3 w-3" />}
@@ -3043,13 +3211,13 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </section>
 
                       {/* Location */}
-                      <section className="rounded-lg border border-[#232b3b] bg-[#131720] p-4">
-                        <h3 className="mb-3.5 border-b border-[#232b3b] pb-2 text-xs font-semibold uppercase tracking-wider text-[#e6edf7]">
+                      <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+                        <h3 className="mb-3.5 border-b border-hairline pb-2 text-xs font-semibold uppercase tracking-wider text-ink-primary">
                           Localização &amp; Disponibilidade (location)
                         </h3>
                         <div className="space-y-3.5">
                           <div>
-                            <label className="block text-xs font-medium text-[#cbd5e1]">
+                            <label className="block text-xs font-medium text-ink-secondary">
                               Localização atual *
                             </label>
                             <input
@@ -3070,7 +3238,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           </div>
 
                           <div>
-                            <span className="block text-xs font-medium text-[#cbd5e1]">
+                            <span className="block text-xs font-medium text-ink-secondary">
                               Modelos de trabalho
                             </span>
                             <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -3084,10 +3252,10 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                                     key={wm.value}
                                     type="button"
                                     onClick={() => toggleWorkModel(wm.value)}
-                                    className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+                                    className={`inline-flex items-center gap-1 rounded-[var(--radius-control)] border px-2.5 py-1 text-xs font-medium transition ${
                                       selected
-                                        ? "border-[#10b981]/60 bg-[#10b981]/18 text-[#6ee7b7]"
-                                        : "border-[#232b3b] bg-[#0c0f14] text-[#98a4bc] hover:border-[#323e56]"
+                                        ? "border-status-ok/60 bg-status-ok/15 text-status-ok"
+                                        : "border-hairline bg-canvas text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
                                     }`}
                                   >
                                     {selected && <Check className="h-3 w-3" />}
@@ -3100,7 +3268,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
 
                           <div className="grid grid-cols-2 gap-3">
                             <div>
-                              <label className="block text-xs font-medium text-[#cbd5e1]">
+                              <label className="block text-xs font-medium text-ink-secondary">
                                 Aviso prévio (dias)
                               </label>
                               <input
@@ -3123,7 +3291,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                               />
                             </div>
                             <div>
-                              <label className="block text-xs font-medium text-[#cbd5e1]">
+                              <label className="block text-xs font-medium text-ink-secondary">
                                 Disponível a partir de (YYYY-MM-DD)
                               </label>
                               <IsoDateInput
@@ -3192,9 +3360,9 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                             }
                           />
 
-                          <div className="space-y-2 border-t border-[#232b3b]/80 pt-3">
+                          <div className="space-y-2 border-t border-hairline pt-3">
                             <div className="flex items-center justify-between">
-                              <span className="text-xs font-medium text-[#cbd5e1]">
+                              <span className="text-xs font-medium text-ink-secondary">
                                 Autorização de Trabalho (work_authorization)
                               </span>
                               <button
@@ -3215,7 +3383,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                                     },
                                   }))
                                 }
-                                className="inline-flex items-center gap-1 rounded border border-[#232b3b] bg-[#1b2130] px-2 py-0.5 text-[11px] text-[#e6edf7] hover:bg-[#222a3d]"
+                                className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[11px] text-ink-primary hover:bg-surface-3"
                               >
                                 <Plus className="h-3 w-3" />
                                 <span>País</span>
@@ -3225,7 +3393,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                               (wa, idx) => (
                                 <div
                                   key={idx}
-                                  className="flex flex-wrap items-center gap-2 rounded-md border border-[#232b3b] bg-[#0f131b] p-2 text-xs"
+                                  className="flex flex-wrap items-center gap-2 rounded-[var(--radius-control)] border border-hairline bg-canvas p-2 text-xs"
                                 >
                                   <input
                                     type="text"
@@ -3250,7 +3418,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                                     }
                                     className={`w-28 ${inputBaseClass()}`}
                                   />
-                                  <label className="inline-flex items-center gap-1 text-[11px] text-[#cbd5e1]">
+                                  <label className="inline-flex items-center gap-1 text-[11px] text-ink-secondary">
                                     <input
                                       type="checkbox"
                                       checked={wa.authorized}
@@ -3276,7 +3444,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                                     />
                                     <span>Autorizado</span>
                                   </label>
-                                  <label className="inline-flex items-center gap-1 text-[11px] text-[#cbd5e1]">
+                                  <label className="inline-flex items-center gap-1 text-[11px] text-ink-secondary">
                                     <input
                                       type="checkbox"
                                       checked={wa.requires_sponsorship}
@@ -3316,7 +3484,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                                         },
                                       }))
                                     }
-                                    className="ml-auto text-[#fda4af] hover:text-white"
+                                    className="ml-auto text-status-err hover:text-ink-primary"
                                     aria-label={`Remover autorização ${wa.country}`}
                                   >
                                     <X className="h-3.5 w-3.5" />
@@ -3344,17 +3512,17 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                     </div>
 
                     {/* Strict Constraints */}
-                    <section className="rounded-lg border border-[#232b3b] bg-[#131720] p-4">
-                      <div className="mb-3.5 flex items-center gap-2 border-b border-[#232b3b] pb-2">
-                        <ShieldAlert className="h-4 w-4 text-[#f43f5e]" />
-                        <h3 className="text-xs font-semibold uppercase tracking-wider text-[#e6edf7]">
+                    <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+                      <div className="mb-3.5 flex items-center gap-2 border-b border-hairline pb-2">
+                        <ShieldAlert className="h-4 w-4 text-status-err" />
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-primary">
                           Restrições Anti-Alucinação (strict_constraints)
                         </h3>
                       </div>
 
                       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                         <div>
-                          <label className="block text-xs font-medium text-[#cbd5e1]">
+                          <label className="block text-xs font-medium text-ink-secondary">
                             Política para perguntas desconhecidas
                             (unknown_answer_policy)
                           </label>
@@ -3389,7 +3557,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           helper="Skills que o agente NUNCA deve afirmar possuir."
                           values={profile.strict_constraints.never_claim_skills}
                           placeholder="Ex.: Rust, Kubernetes, SAP"
-                          accent="rose"
+                          accent="err"
                           onChange={(next) =>
                             updateProfile((p) => ({
                               ...p,
@@ -3410,10 +3578,10 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                     />
 
                     {/* Summary Banner linking to JSON Mode for raw editing */}
-                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#232b3b] bg-[#131720]/70 px-4 py-3 text-xs text-[#98a4bc]">
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border border-hairline bg-surface-1 px-4 py-3 text-xs text-ink-secondary">
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                        <span className="inline-flex items-center gap-1.5 font-medium text-[#e6edf7]">
-                          <FileCode2 className="h-3.5 w-3.5 text-[#3b82f6]" />
+                        <span className="inline-flex items-center gap-1.5 font-medium text-ink-primary">
+                          <FileCode2 className="h-3.5 w-3.5 text-accent" />
                           Seções completas preservadas:
                         </span>
                         <span className="tabular-nums-mono">
@@ -3440,7 +3608,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       <button
                         type="button"
                         onClick={() => handleSwitchProfileMode("json")}
-                        className="text-xs font-medium text-[#60a5fa] hover:underline"
+                        className="text-xs font-medium text-accent hover:underline"
                       >
                         Editar tudo no Editor JSON →
                       </button>
@@ -3452,7 +3620,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                 {profileMode === "json" && (
                   <div className="space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-xs text-[#98a4bc]">
+                      <p className="text-xs text-ink-secondary">
                         Sincronizado com o Formulário Rápido. Edite{" "}
                         <code>experience</code>, <code>education</code>,{" "}
                         <code>projects</code>, <code>skills</code> e{" "}
@@ -3461,16 +3629,16 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       <button
                         type="button"
                         onClick={handleFormatProfileJson}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-[#232b3b] bg-[#1b2130] px-2.5 py-1 text-xs font-medium text-[#e6edf7] transition hover:border-[#323e56] hover:bg-[#222a3d]"
+                        className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink-primary transition hover:border-hairline-strong hover:bg-surface-3"
                       >
-                        <Code2 className="h-3.5 w-3.5 text-[#06b6d4]" />
+                        <Code2 className="h-3.5 w-3.5 text-accent" />
                         <span>Formatar JSON</span>
                       </button>
                     </div>
 
                     {profileJsonError && (
-                      <div className="flex items-center gap-2 rounded-md border border-[#f59e0b]/45 bg-[#f59e0b]/12 px-3 py-2 font-mono text-xs text-[#fcd34d]">
-                        <AlertCircle className="h-4 w-4 shrink-0 text-[#f59e0b]" />
+                      <div className="flex items-center gap-2 rounded-[var(--radius-control)] border border-status-warn/45 bg-status-warn/12 px-3 py-2 font-mono text-xs text-status-warn">
+                        <AlertCircle className="h-4 w-4 shrink-0 text-status-warn" />
                         <span className="break-words">
                           Erro de sintaxe JSON: {profileJsonError}
                         </span>
@@ -3482,24 +3650,24 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       onChange={(e) => handleJsonChange(e.target.value)}
                       spellCheck={false}
                       rows={26}
-                      className={`w-full rounded-lg border bg-[#0c0f14] p-4 font-mono text-xs leading-relaxed text-[#dbeafe] focus:outline-none ${
+                      className={`w-full rounded-[var(--radius-card)] border bg-canvas p-4 font-mono text-xs leading-relaxed text-ink-primary focus:outline-none ${
                         profileJsonError
-                          ? "border-[#f59e0b]"
-                          : "border-[#232b3b] focus:border-[#3b82f6]"
+                          ? "border-status-warn"
+                          : "border-hairline focus:border-accent"
                       }`}
                     />
                   </div>
                 )}
 
                 {/* Sticky Profile Save Bar */}
-                <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#323e56] bg-[#1b2130]/95 px-4 py-3 shadow-lg backdrop-blur">
-                  <div className="text-xs text-[#98a4bc]">
+                <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border border-hairline-strong bg-surface-2 px-4 py-3 shadow-lg">
+                  <div className="text-xs text-ink-secondary">
                     {profileJsonError ? (
-                      <span className="text-[#fbbf24]">
+                      <span className="text-status-warn">
                         Corrija a sintaxe JSON antes de salvar.
                       </span>
                     ) : profileIsDirty ? (
-                      <span className="text-[#60a5fa]">
+                      <span className="text-accent">
                         Alterações não salvas em data/perfil.json.
                       </span>
                     ) : (
@@ -3512,7 +3680,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       type="button"
                       onClick={handleDiscardProfile}
                       disabled={!profileIsDirty || profileSaving}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-[#323e56] bg-[#131720] px-3 py-1.5 text-xs font-medium text-[#98a4bc] transition hover:text-[#e6edf7] disabled:cursor-not-allowed disabled:opacity-40"
+                      className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-1 px-3 py-1.5 text-xs font-medium text-ink-secondary transition hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
                       <span>Descartar</span>
@@ -3526,7 +3694,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         Boolean(profileJsonError) ||
                         (!profileIsDirty && !profileMissing)
                       }
-                      className="inline-flex items-center gap-1.5 rounded-md bg-[#3b82f6] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#2563eb] disabled:cursor-not-allowed disabled:opacity-45"
+                      className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3.5 py-1.5 text-xs font-semibold text-canvas transition hover:bg-ink-primary/90 disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       {profileSaving ? (
                         <RefreshCw className="h-3.5 w-3.5 animate-spin" />

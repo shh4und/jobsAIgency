@@ -229,15 +229,15 @@ export function HitlReviewPage({
   return (
     <div className="flex h-full min-h-0 overflow-hidden">
       {/* Left narrow queue */}
-      <aside className="flex w-[280px] shrink-0 flex-col border-r border-border bg-base/50 xl:w-[300px]">
-        <div className="space-y-2 border-b border-border bg-surface/70 p-3">
+      <aside className="flex w-[280px] shrink-0 flex-col border-r border-hairline bg-surface-1/60 xl:w-[300px]">
+        <div className="space-y-2.5 border-b border-hairline bg-surface-1 p-3.5">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <ShieldAlert className="h-4 w-4 text-accent-amber" />
-              <span className="text-xs font-semibold text-ink">
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="h-4 w-4 text-status-warn" />
+              <span className="text-xs font-medium text-ink-primary">
                 Fila de Revisão
               </span>
-              <span className="tabular-nums-mono rounded border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+              <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-[#deb16a]">
                 {hitlCount}
               </span>
             </div>
@@ -246,7 +246,7 @@ export function HitlReviewPage({
               disabled={loadingQueue}
               onClick={() => void fetchQueue()}
               title="Atualizar fila"
-              className="rounded-md border border-border bg-elevated p-1 text-ink-secondary transition-colors hover:bg-hover hover:text-ink disabled:opacity-50"
+              className="rounded-[var(--radius-control)] border border-hairline bg-surface-2 p-1 text-ink-secondary transition-colors hover:border-hairline-strong hover:text-ink-primary disabled:opacity-50"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${loadingQueue ? "animate-spin" : ""}`}
@@ -254,20 +254,20 @@ export function HitlReviewPage({
             </button>
           </div>
 
-          <label className="flex cursor-pointer select-none items-center justify-between rounded-lg border border-border bg-base px-2.5 py-1.5 text-[11px] text-ink-secondary">
+          <label className="flex cursor-pointer select-none items-center justify-between rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-[11px] text-ink-secondary">
             <span>Incluir vagas CV_READY</span>
             <input
               type="checkbox"
               checked={includeCvReady}
               onChange={(e) => setIncludeCvReady(e.target.checked)}
-              className="h-4 w-4"
+              className="h-3.5 w-3.5"
             />
           </label>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-2">
+        <div className="flex-1 overflow-y-auto">
           {queueError && (
-            <div className="m-1 rounded-lg border border-rose-500/35 bg-rose-500/10 p-2.5 text-xs text-rose-300">
+            <div className="m-2.5 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 p-2.5 text-xs text-[#e49691]">
               {queueError}
             </div>
           )}
@@ -279,8 +279,8 @@ export function HitlReviewPage({
             </div>
           ) : queue.length === 0 ? (
             <div className="flex h-48 flex-col items-center justify-center px-4 text-center">
-              <CheckCircle2 className="h-7 w-7 text-accent-emerald/80" />
-              <p className="mt-2 text-xs font-medium text-ink">
+              <CheckCircle2 className="h-6 w-6 text-status-ok" />
+              <p className="mt-2 text-xs font-medium text-ink-primary">
                 Fila HITL zerada
               </p>
               <p className="mt-1 text-[11px] text-ink-muted">
@@ -290,7 +290,7 @@ export function HitlReviewPage({
               </p>
             </div>
           ) : (
-            <div className="space-y-1.5">
+            <div className="divide-y divide-hairline">
               {queue.map((job) => {
                 const selected = job.id === selectedJobId;
                 return (
@@ -298,13 +298,14 @@ export function HitlReviewPage({
                     key={job.id}
                     type="button"
                     onClick={() => setSelectedJobId(job.id)}
-                    className={`w-full rounded-lg border p-2.5 text-left transition-colors ${selected
-                        ? "border-amber-500/50 bg-elevated shadow-xs"
-                        : "border-border/80 bg-surface/80 hover:border-border-strong hover:bg-elevated/60"
-                      }`}
+                    className={`w-full border-l-2 px-3.5 py-3 text-left transition-colors ${
+                      selected
+                        ? "border-l-accent bg-surface-2"
+                        : "border-l-transparent bg-transparent hover:bg-surface-2/50"
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-1.5">
-                      <span className="line-clamp-2 text-xs font-medium leading-snug text-ink">
+                      <span className="line-clamp-2 text-xs font-medium leading-snug text-ink-primary">
                         {job.title || "Vaga sem título"}
                       </span>
                       <StatusBadge status={job.status} size="xs" showDot={false} />
@@ -316,24 +317,24 @@ export function HitlReviewPage({
                       </span>
                     </div>
                     {job.hitl_reason && (
-                      <p className="mt-1.5 line-clamp-2 rounded border border-amber-500/20 bg-amber-500/8 px-1.5 py-1 text-[10.5px] leading-snug text-amber-200/90">
+                      <p className="mt-1.5 line-clamp-2 rounded-[var(--radius-control)] border border-status-warn/25 bg-status-warn/10 px-2 py-1 text-[10.5px] leading-snug text-[#deb16a]">
                         {job.hitl_reason}
                       </p>
                     )}
                     <div className="mt-2 flex items-center justify-between gap-2">
                       <PlatformBadge platform={job.source_platform} />
-                      <div className="tabular-nums-mono flex items-center gap-1.5 text-[10px] text-ink-muted">
+                      <div className="tabular-nums-mono flex items-center gap-2 text-[10.5px] text-ink-muted">
                         {job.has_pdf && (
-                          <FileText className="h-3 w-3 text-violet-300" />
+                          <FileText className="h-3 w-3 text-accent" />
                         )}
                         {job.match_score !== null && (
-                          <span className="text-cyan-300">
-                            M:{job.match_score}
+                          <span className="text-ink-secondary">
+                            M {job.match_score}
                           </span>
                         )}
                         {job.ats_score !== null && (
-                          <span className="text-violet-300">
-                            ATS:{job.ats_score}
+                          <span className="text-ink-secondary">
+                            ATS {job.ats_score}
                           </span>
                         )}
                       </div>
@@ -364,32 +365,32 @@ export function HitlReviewPage({
             <span>Carregando vaga...</span>
           </div>
         ) : detailError ? (
-          <div className="m-4 rounded-lg border border-rose-500/35 bg-rose-500/10 p-4 text-xs text-rose-300">
+          <div className="m-4 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 p-4 text-xs text-[#e49691]">
             {detailError}
           </div>
         ) : detail ? (
           <>
             {/* Top action bar */}
-            <div className="shrink-0 space-y-2.5 border-b border-border bg-surface/80 p-3.5">
-              <div className="flex flex-col gap-2.5">
+            <div className="shrink-0 space-y-3 border-b border-hairline bg-surface-1/70 px-5 py-4">
+              <div className="flex flex-col gap-3">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <StatusBadge status={detail.status} size="sm" />
                     <PlatformBadge platform={detail.source_platform} />
                     {detail.match_score !== null && (
-                      <span className="tabular-nums-mono whitespace-nowrap text-[11px] text-cyan-300">
+                      <span className="tabular-nums-mono whitespace-nowrap text-[11px] text-ink-secondary">
                         Match {detail.match_score}
                       </span>
                     )}
                     {detail.ats_score !== null && (
-                      <span className="tabular-nums-mono whitespace-nowrap text-[11px] text-violet-300">
-                        ATS {detail.ats_score}
+                      <span className="tabular-nums-mono whitespace-nowrap text-[11px] text-ink-secondary">
+                        · ATS {detail.ats_score}
                       </span>
                     )}
                   </div>
-                  <h2 className="mt-1.5 text-sm font-semibold leading-snug text-ink">
+                  <h2 className="font-editorial mt-1.5 text-xl font-medium leading-snug text-ink-primary">
                     {detail.title || "Vaga sem título"}
-                    <span className="font-normal text-ink-secondary">
+                    <span className="font-sans text-sm font-normal text-ink-secondary">
                       {" "}
                       · {detail.company || "Empresa não informada"}
                     </span>
@@ -402,7 +403,7 @@ export function HitlReviewPage({
                     type="button"
                     disabled={busyAction !== null}
                     onClick={() => void handleOpenChromium()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1.5 text-xs font-medium text-cyan-200 transition-colors hover:bg-cyan-500/25 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3 py-1.5 text-xs font-medium text-canvas transition-opacity hover:opacity-90 disabled:opacity-50"
                   >
                     {busyAction === "browser" ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -416,7 +417,7 @@ export function HitlReviewPage({
                     type="button"
                     disabled={busyAction !== null}
                     onClick={() => void handleMarkStatus("APPLIED", "applied")}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-200 transition-colors hover:bg-emerald-500/25 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-status-ok/40 bg-status-ok/14 px-2.5 py-1.5 text-xs font-medium text-[#86bd99] transition-colors hover:bg-status-ok/22 disabled:opacity-50"
                   >
                     {busyAction === "applied" ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -435,12 +436,12 @@ export function HitlReviewPage({
                         ? "Aguarde a execução atual do pipeline terminar"
                         : "Dispara apply --retry-hitl para esta vaga"
                     }
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-500/15 px-2.5 py-1.5 text-xs font-medium text-blue-200 transition-colors hover:bg-blue-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-accent/50 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {busyAction === "retry" ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
-                      <RotateCcw className="h-3.5 w-3.5" />
+                      <RotateCcw className="h-3.5 w-3.5 text-accent" />
                     )}
                     <span>Reenviar (Apply --retry-hitl)</span>
                   </button>
@@ -451,7 +452,7 @@ export function HitlReviewPage({
                     onClick={() =>
                       void handleMarkStatus("TRIAGED_OUT", "discard")
                     }
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/12 px-2.5 py-1.5 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-500/22 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 px-2.5 py-1.5 text-xs font-medium text-[#e49691] transition-colors hover:bg-status-err/22 disabled:opacity-50"
                   >
                     {busyAction === "discard" ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -465,10 +466,10 @@ export function HitlReviewPage({
 
               {/* HITL reason alert banner */}
               {detail.hitl_reason && (
-                <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/12 px-3 py-2 text-xs text-amber-200">
-                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-                  <div className="min-w-0 flex-1">
-                    <span className="font-semibold text-amber-300">
+                <div className="flex items-start gap-2 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/12 px-3 py-2 text-xs text-[#e5c185]">
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-status-warn" />
+                  <div className="editorial-prose min-w-0 flex-1">
+                    <span className="font-medium text-[#deb16a]">
                       Motivo HITL:{" "}
                     </span>
                     <span className="whitespace-pre-wrap">
@@ -479,7 +480,7 @@ export function HitlReviewPage({
               )}
 
               {detail.last_error && (
-                <div className="flex items-start gap-2 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                <div className="flex items-start gap-2 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 px-3 py-2 text-xs text-[#e49691]">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span className="truncate font-mono text-[11px]">
                     {detail.last_error}
@@ -494,14 +495,15 @@ export function HitlReviewPage({
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder="Notas opcionais ao marcar APPLIED ou descartar..."
-                  className="min-w-[240px] flex-1 rounded-lg border border-border bg-base px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-muted focus:border-accent-blue focus:outline-none"
+                  className="min-w-[240px] flex-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                 />
                 {feedback && (
                   <span
-                    className={`text-xs font-medium ${feedback.kind === "ok"
-                        ? "text-emerald-300"
-                        : "text-rose-300"
-                      }`}
+                    className={`text-xs font-medium ${
+                      feedback.kind === "ok"
+                        ? "text-status-ok"
+                        : "text-status-err"
+                    }`}
                   >
                     {feedback.text}
                   </span>
@@ -510,11 +512,11 @@ export function HitlReviewPage({
             </div>
 
             {/* Side-by-side split: JD + Triage (Left) | PDF Preview (Right) */}
-            <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3 xl:grid-cols-2">
+            <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-hairline overflow-hidden xl:grid-cols-2 xl:divide-x xl:divide-y-0">
               {/* Left column: JD + Triage reasoning + Missing requirements */}
-              <div className="panel-surface flex min-h-0 flex-col overflow-hidden rounded-xl">
-                <div className="flex shrink-0 items-center justify-between border-b border-border px-3.5 py-2">
-                  <span className="text-xs font-semibold text-ink">
+              <div className="flex min-h-0 flex-col overflow-hidden bg-canvas">
+                <div className="flex shrink-0 items-center justify-between border-b border-hairline bg-surface-1/60 px-4 py-2.5">
+                  <span className="text-xs font-medium text-ink-primary">
                     Descrição da Vaga &amp; Triagem
                   </span>
                   <div className="flex items-center gap-1.5">
@@ -522,11 +524,11 @@ export function HitlReviewPage({
                       <button
                         type="button"
                         onClick={() => void handleCopyJd()}
-                        className="inline-flex items-center gap-1 rounded border border-border bg-elevated px-2 py-0.5 text-[10.5px] text-ink-secondary hover:bg-hover hover:text-ink"
+                        className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[10.5px] text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
                       >
                         {copiedJd ? (
                           <>
-                            <Check className="h-3 w-3 text-accent-emerald" />
+                            <Check className="h-3 w-3 text-status-ok" />
                             <span>Copiado</span>
                           </>
                         ) : (
@@ -542,7 +544,7 @@ export function HitlReviewPage({
                       onClick={() =>
                         void onLaunchBrowser(detail.hitl_url || detail.canonical_url)
                       }
-                      className="inline-flex items-center gap-1 rounded border border-border bg-elevated px-2 py-0.5 text-[10.5px] text-ink-secondary hover:bg-hover hover:text-ink"
+                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[10.5px] text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
                     >
                       <Globe className="h-3 w-3" />
                       <span>Chromium</span>
@@ -550,28 +552,28 @@ export function HitlReviewPage({
                   </div>
                 </div>
 
-                <div className="flex-1 space-y-3 overflow-y-auto p-3.5">
+                <div className="flex-1 space-y-5 overflow-y-auto p-5">
                   {detail.triage_reasoning && (
-                    <div className="rounded-lg border border-border bg-base/80 p-3">
-                      <h3 className="text-[10.5px] font-semibold uppercase tracking-wider text-ink-muted">
+                    <div className="border-b border-hairline pb-4">
+                      <h3 className="text-[10.5px] font-medium uppercase tracking-wider text-ink-muted">
                         Raciocínio da Triagem
                       </h3>
-                      <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-ink">
+                      <p className="editorial-prose mt-2 whitespace-pre-wrap text-[13px] text-ink-primary">
                         {detail.triage_reasoning}
                       </p>
                     </div>
                   )}
 
                   {detail.missing_requirements.length > 0 && (
-                    <div className="rounded-lg border border-border bg-base/80 p-3">
-                      <h3 className="text-[10.5px] font-semibold uppercase tracking-wider text-ink-muted">
+                    <div className="border-b border-hairline pb-4">
+                      <h3 className="text-[10.5px] font-medium uppercase tracking-wider text-ink-muted">
                         Requisitos Ausentes ({detail.missing_requirements.length})
                       </h3>
-                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      <div className="mt-2 flex flex-wrap gap-1.5">
                         {detail.missing_requirements.map((req, idx) => (
                           <span
                             key={`${req}-${idx}`}
-                            className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-200"
+                            className="rounded-[var(--radius-control)] border border-status-warn/30 bg-status-warn/12 px-2 py-0.5 text-[11px] text-[#deb16a]"
                           >
                             {req}
                           </span>
@@ -581,15 +583,15 @@ export function HitlReviewPage({
                   )}
 
                   <div>
-                    <h3 className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-ink-muted">
+                    <h3 className="mb-2 text-[10.5px] font-medium uppercase tracking-wider text-ink-muted">
                       Job Description ({detail.raw_jd_length} chars)
                     </h3>
                     {detail.raw_jd ? (
-                      <div className="rounded-lg border border-border bg-base p-3 text-xs leading-relaxed whitespace-pre-wrap text-ink">
+                      <div className="editorial-prose whitespace-pre-wrap text-[13px] text-ink-primary">
                         {detail.raw_jd}
                       </div>
                     ) : (
-                      <div className="rounded-lg border border-dashed border-border bg-base/40 p-4 text-center text-xs text-ink-muted">
+                      <div className="rounded-[var(--radius-control)] border border-dashed border-hairline bg-surface-1/40 p-4 text-center text-xs text-ink-muted">
                         JD indisponível para esta vaga.
                       </div>
                     )}
@@ -598,11 +600,11 @@ export function HitlReviewPage({
               </div>
 
               {/* Right column: Embedded PDF preview */}
-              <div className="panel-surface flex min-h-0 flex-col overflow-hidden rounded-xl">
-                <div className="flex shrink-0 items-center justify-between border-b border-border px-3.5 py-2">
+              <div className="flex min-h-0 flex-col overflow-hidden bg-surface-1/30">
+                <div className="flex shrink-0 items-center justify-between border-b border-hairline bg-surface-1/60 px-4 py-2.5">
                   <div className="flex min-w-0 items-center gap-1.5">
-                    <FileText className="h-3.5 w-3.5 shrink-0 text-violet-400" />
-                    <span className="truncate text-xs font-semibold text-ink">
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-accent" />
+                    <span className="truncate text-xs font-medium text-ink-primary">
                       Preview do Currículo (PDF)
                     </span>
                   </div>
@@ -612,7 +614,7 @@ export function HitlReviewPage({
                       onClick={() =>
                         void onLaunchBrowser(getJobPdfUrl(detail.id))
                       }
-                      className="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-elevated px-2 py-0.5 text-[10.5px] text-ink-secondary hover:bg-hover hover:text-ink"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[10.5px] text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
                     >
                       <Globe className="h-3 w-3" />
                       <span>PDF no Chromium</span>
@@ -621,9 +623,9 @@ export function HitlReviewPage({
                 </div>
 
                 {detail.has_pdf ? (
-                  <div className="relative flex min-h-0 flex-1 flex-col bg-base">
+                  <div className="relative flex min-h-0 flex-1 flex-col bg-canvas">
                     <PdfViewer key={detail.id} url={getJobPdfUrl(detail.id)} className="min-h-0 flex-1" fill />
-                    <div className="flex shrink-0 items-center justify-between border-t border-border bg-surface px-3 py-1.5 text-[10.5px] text-ink-muted">
+                    <div className="flex shrink-0 items-center justify-between border-t border-hairline bg-surface-1 px-3.5 py-1.5 text-[10.5px] text-ink-muted">
                       <span className="truncate font-mono">
                         {detail.pdf_path ?? `curriculo_${detail.id}.pdf`}
                       </span>
@@ -632,7 +634,7 @@ export function HitlReviewPage({
                         onClick={() =>
                           void onLaunchBrowser(getJobPdfUrl(detail.id))
                         }
-                        className="shrink-0 text-accent-blue hover:underline"
+                        className="shrink-0 text-accent hover:underline"
                       >
                         Abrir no Navegador
                       </button>
@@ -640,12 +642,12 @@ export function HitlReviewPage({
                   </div>
                 ) : (
                   <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
-                    <FileText className="h-8 w-8 text-ink-muted" />
+                    <FileText className="h-7 w-7 text-ink-muted" />
                     <p className="mt-2 text-xs font-medium text-ink-secondary">
                       Nenhum PDF gerado para esta vaga
                     </p>
                     <p className="mt-1 max-w-xs text-[11px] text-ink-muted">
-                      Execute a etapa <code className="text-ink">build-cv</code>{" "}
+                      Execute a etapa <code className="text-ink-primary">build-cv</code>{" "}
                       para gerar o currículo adaptado antes de aplicar.
                     </p>
                   </div>

@@ -3,7 +3,6 @@ import {
   Activity,
   AlertCircle,
   Check,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -17,6 +16,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
+import { EditorialJsonView } from "@/components/EditorialJsonView";
 import { ApiError, api } from "@/lib/api";
 import type {
   SessionDetailResponse,
@@ -41,6 +41,85 @@ const LOG_LEVELS: readonly LogLevelFilter[] = [
 
 const PAGE_SIZE = 200;
 const BASE_LOG_KEYS = new Set(["ts", "level", "logger", "message"]);
+
+const MONTHS_PT = [
+  "Jan",
+  "Fev",
+  "Mar",
+  "Abr",
+  "Mai",
+  "Jun",
+  "Jul",
+  "Ago",
+  "Set",
+  "Out",
+  "Nov",
+  "Dez",
+] as const;
+
+const SESSION_STEP_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
+  { pattern: /(?:^|[_-])fetch[_-]jd(?:$|[_-])/i, label: "Fetch JD" },
+  { pattern: /(?:^|[_-])build[_-]cv(?:$|[_-])/i, label: "Build CV" },
+  { pattern: /(?:^|[_-])pipeline(?:$|[_-])/i, label: "Pipeline" },
+  { pattern: /(?:^|[_-])triage(?:$|[_-])/i, label: "Triage" },
+  { pattern: /(?:^|[_-])ingest(?:$|[_-])/i, label: "Ingest" },
+  { pattern: /(?:^|[_-])apply(?:$|[_-])/i, label: "Apply" },
+];
+
+function extractStepLabel(remainder?: string): string | null {
+  if (!remainder) return null;
+  for (const { pattern, label } of SESSION_STEP_PATTERNS) {
+    if (pattern.test(remainder)) return label;
+  }
+  const cleaned = remainder
+    .replace(/^(?:ui|cli)[_-]/i, "")
+    .replace(/[_-]\d+$/, "")
+    .replace(/[_-]+/g, " ")
+    .trim();
+  if (!cleaned) return null;
+  return cleaned.replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function formatSessionHeader(sessionId: string): {
+  title: string;
+  isParsed: boolean;
+} {
+  // Pattern 1: 20261216_225906_ui_apply_17538
+  const stdMatch = sessionId.match(
+    /^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(?:_(.+))?$/,
+  );
+  if (stdMatch) {
+    const [, , mm, dd, hh, min, , rest] = stdMatch;
+    const monthIdx = Number(mm) - 1;
+    const dayNum = Number(dd);
+    if (monthIdx >= 0 && monthIdx < 12 && dayNum >= 1 && dayNum <= 31) {
+      const stepLabel = extractStepLabel(rest) ?? "Sessão";
+      return {
+        title: `${stepLabel} · ${String(dayNum).padStart(2, "0")} ${MONTHS_PT[monthIdx]}, ${hh}:${min}`,
+        isParsed: true,
+      };
+    }
+  }
+
+  // Pattern 2: sess-20261212-010000
+  const legacyMatch = sessionId.match(
+    /^sess-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-(.+))?$/i,
+  );
+  if (legacyMatch) {
+    const [, , mm, dd, hh, min, , rest] = legacyMatch;
+    const monthIdx = Number(mm) - 1;
+    const dayNum = Number(dd);
+    if (monthIdx >= 0 && monthIdx < 12 && dayNum >= 1 && dayNum <= 31) {
+      const stepLabel = extractStepLabel(rest) ?? "Sessão";
+      return {
+        title: `${stepLabel} · ${String(dayNum).padStart(2, "0")} ${MONTHS_PT[monthIdx]}, ${hh}:${min}`,
+        isParsed: true,
+      };
+    }
+  }
+
+  return { title: sessionId, isParsed: false };
+}
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 KB";
@@ -91,15 +170,15 @@ function normalizeLevel(level?: string): string {
 function getLevelBadgeClass(level: string): string {
   switch (level) {
     case "DEBUG":
-      return "bg-[#1b2130] text-[#98a4bc] border-[#323e56]";
+      return "bg-surface-2 text-ink-meta border-hairline";
     case "INFO":
-      return "bg-[#3b82f6]/15 text-[#60a5fa] border-[#3b82f6]/30";
+      return "bg-status-info/12 text-status-info border-status-info/25";
     case "WARNING":
-      return "bg-[#f59e0b]/15 text-[#fbbf24] border-[#f59e0b]/30";
+      return "bg-status-warn/14 text-status-warn border-status-warn/30";
     case "ERROR":
-      return "bg-[#f43f5e]/15 text-[#fb7185] border-[#f43f5e]/35";
+      return "bg-status-err/14 text-status-err border-status-err/35";
     default:
-      return "bg-[#1b2130] text-[#98a4bc] border-[#232b3b]";
+      return "bg-surface-2 text-ink-meta border-hairline";
   }
 }
 
@@ -195,9 +274,10 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [detailError, setDetailError] = useState<string | null>(null);
 
-  // Log filters
+  // Log filters & expanded rows
   const [levelFilter, setLevelFilter] = useState<LogLevelFilter>("ALL");
   const [logSearch, setLogSearch] = useState<string>("");
+  const [expandedRows, setExpandedRows] = useState<Set<string>>(() => new Set());
 
   // Artifacts state
   const [artifactSearch, setArtifactSearch] = useState<string>("");
@@ -293,6 +373,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
         } else {
           setPageOffset(offset);
           setEntries(res.entries);
+          setExpandedRows(new Set());
         }
       } catch (err) {
         if (signal?.aborted) return;
@@ -313,6 +394,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
       setDetail(null);
       setEntries([]);
       setPageOffset(0);
+      setExpandedRows(new Set());
       setSelectedArtifact(null);
       setArtifactData(null);
       setArtifactError(null);
@@ -324,6 +406,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
     setArtifactError(null);
     setArtifactSearch("");
     setPageOffset(0);
+    setExpandedRows(new Set());
 
     const controller = new AbortController();
     void fetchDetailPage(selectedSessionId, 0, "replace", controller.signal);
@@ -394,12 +477,26 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
   const filteredSessions = useMemo(() => {
     const q = sessionSearch.trim().toLowerCase();
     if (!q) return sessions;
-    return sessions.filter((s) => s.session_id.toLowerCase().includes(q));
+    return sessions.filter((s) => {
+      if (s.session_id.toLowerCase().includes(q)) return true;
+      const header = formatSessionHeader(s.session_id);
+      return header.title.toLowerCase().includes(q);
+    });
   }, [sessions, sessionSearch]);
 
   const selectedSummary = useMemo(
     () => sessions.find((s) => s.session_id === selectedSessionId) ?? null,
     [sessions, selectedSessionId],
+  );
+
+  const selectedHeader = useMemo(
+    () => (selectedSessionId ? formatSessionHeader(selectedSessionId) : null),
+    [selectedSessionId],
+  );
+
+  const activeSessionHeader = useMemo(
+    () => (activeSessionId ? formatSessionHeader(activeSessionId) : null),
+    [activeSessionId],
   );
 
   const levelCounts = useMemo(() => {
@@ -467,9 +564,20 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
   const hasPrevPage = pageOffset > 0;
   const hasNextPage = loadedEnd < totalLines;
 
+  const toggleRowExpanded = useCallback((rowKey: string) => {
+    setExpandedRows((prev) => {
+      const next = new Set(prev);
+      if (next.has(rowKey)) {
+        next.delete(rowKey);
+      } else {
+        next.add(rowKey);
+      }
+      return next;
+    });
+  }, []);
+
   const handleRefreshDetail = useCallback(() => {
     if (!selectedSessionId) return;
-    // Clear cached artifacts for this session so fresh data is loaded
     for (const key of Array.from(artifactCacheRef.current.keys())) {
       if (key.startsWith(`${selectedSessionId}::`)) {
         artifactCacheRef.current.delete(key);
@@ -522,20 +630,20 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
   }, [formattedArtifactJson]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#0c0f14] text-[#e6edf7]">
+    <div className="flex h-full min-h-0 flex-col bg-canvas text-ink-primary">
       {/* Page Header */}
-      <div className="flex shrink-0 items-center justify-between border-b border-[#232b3b] bg-[#131720] px-5 py-3">
+      <div className="flex shrink-0 items-center justify-between border-b border-hairline bg-surface-1 px-5 py-3">
         <div className="flex items-center gap-3">
-          <div className="flex h-8 w-8 items-center justify-center rounded-md border border-[#232b3b] bg-[#1b2130] text-[#3b82f6]">
+          <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-surface-2 text-accent">
             <Terminal className="h-4 w-4" />
           </div>
           <div>
-            <h1 className="text-sm font-semibold tracking-tight text-[#e6edf7]">
+            <h1 className="font-editorial text-lg font-medium leading-tight text-ink-primary">
               Sessões &amp; Artefatos
             </h1>
-            <p className="text-xs text-[#64718a]">
+            <p className="text-xs text-ink-muted">
               Histórico estruturado em{" "}
-              <code className="text-[#98a4bc]">data/logs/sessions/</code>
+              <code className="text-ink-secondary">data/logs/sessions/</code>
             </p>
           </div>
         </div>
@@ -544,19 +652,21 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
             <button
               type="button"
               onClick={() => setSelectedSessionId(activeSessionId)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#10b981]/35 bg-[#10b981]/10 px-2.5 py-1 text-xs font-medium text-[#34d399] transition hover:bg-[#10b981]/20"
-              title="Ir para a sessão ativa"
+              className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-status-ok/35 bg-status-ok/12 px-2.5 py-1 text-xs font-medium text-status-ok transition-colors hover:bg-status-ok/20"
+              title={`Ir para a sessão ativa (${activeSessionId})`}
             >
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#10b981]" />
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-status-ok" />
               <span>Ativa:</span>
-              <span className="tabular-nums-mono">{activeSessionId}</span>
+              <span className="tabular-data">
+                {activeSessionHeader?.title ?? activeSessionId}
+              </span>
             </button>
           )}
           <button
             type="button"
             onClick={() => void fetchSessions()}
             disabled={sessionsLoading}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#232b3b] bg-[#1b2130] px-2.5 py-1.5 text-xs font-medium text-[#e6edf7] transition hover:border-[#323e56] hover:bg-[#222a3d] disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-hairline-strong hover:bg-surface-3 disabled:opacity-50"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${sessionsLoading ? "animate-spin" : ""}`}
@@ -569,52 +679,52 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
       {/* Main Split View */}
       <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[310px_1fr]">
         {/* Left Column: Sessions List */}
-        <aside className="flex min-h-0 flex-col border-b border-[#232b3b] bg-[#131720]/70 lg:border-r lg:border-b-0">
-          <div className="shrink-0 border-b border-[#232b3b] p-3">
+        <aside className="flex min-h-0 flex-col border-b border-hairline bg-surface-1/70 lg:border-b-0 lg:border-r">
+          <div className="shrink-0 border-b border-hairline p-3">
             <div className="relative">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#64718a]" />
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
               <input
                 type="text"
                 value={sessionSearch}
                 onChange={(e) => setSessionSearch(e.target.value)}
                 placeholder="Buscar sessão..."
-                className="w-full rounded-md border border-[#232b3b] bg-[#0c0f14] py-1.5 pr-7 pl-8 text-xs text-[#e6edf7] placeholder-[#64718a] transition focus:border-[#3b82f6] focus:outline-none"
+                className="w-full rounded-[var(--radius-control)] border border-hairline bg-canvas py-1.5 pl-8 pr-7 text-xs text-ink-primary placeholder:text-ink-muted transition-colors focus:border-accent focus:outline-none"
               />
               {sessionSearch && (
                 <button
                   type="button"
                   onClick={() => setSessionSearch("")}
-                  className="absolute top-1/2 right-2 -translate-y-1/2 text-[#64718a] hover:text-[#e6edf7]"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
                   aria-label="Limpar busca de sessões"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               )}
             </div>
-            <div className="mt-2 flex items-center justify-between text-[11px] text-[#64718a]">
-              <span>
+            <div className="mt-2 flex items-center justify-between text-[11px] text-ink-meta">
+              <span className="tabular-data">
                 {filteredSessions.length} de {sessions.length} sessões
               </span>
-              <span className="tabular-nums-mono">limite 50</span>
+              <span className="tabular-nums-mono text-ink-muted">limite 50</span>
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-2">
+          <div className="min-h-0 flex-1 overflow-y-auto">
             {sessionsError && (
-              <div className="m-1 rounded-md border border-[#f43f5e]/35 bg-[#f43f5e]/10 p-3 text-xs text-[#fda4af]">
+              <div className="m-3 rounded-[var(--radius-card)] border border-status-err/35 bg-status-err/10 p-3 text-xs text-status-err">
                 <div className="flex items-start gap-2">
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#f43f5e]" />
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-status-err" />
                   <div className="min-w-0 flex-1">
-                    <p className="font-medium text-[#fecdd3]">
+                    <p className="font-medium text-ink-primary">
                       Erro ao listar sessões
                     </p>
-                    <p className="mt-0.5 break-words text-[#fda4af]/90">
+                    <p className="mt-0.5 break-words text-ink-secondary">
                       {sessionsError}
                     </p>
                     <button
                       type="button"
                       onClick={() => void fetchSessions()}
-                      className="mt-2 rounded border border-[#f43f5e]/40 bg-[#f43f5e]/15 px-2 py-0.5 text-[11px] font-medium text-[#ffe4e6] hover:bg-[#f43f5e]/25"
+                      className="mt-2 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/15 px-2 py-0.5 text-[11px] font-medium text-ink-primary hover:bg-status-err/25"
                     >
                       Tentar novamente
                     </button>
@@ -624,11 +734,11 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
             )}
 
             {!sessionsError && sessionsLoading && sessions.length === 0 && (
-              <div className="space-y-2 p-1">
+              <div className="space-y-2 p-3">
                 {Array.from({ length: 6 }).map((_, idx) => (
                   <div
                     key={idx}
-                    className="h-16 animate-pulse rounded-md border border-[#232b3b] bg-[#1b2130]/50"
+                    className="h-16 animate-pulse rounded-[var(--radius-control)] border border-hairline bg-surface-2/60"
                   />
                 ))}
               </div>
@@ -638,56 +748,66 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
               !sessionsLoading &&
               filteredSessions.length === 0 && (
                 <div className="flex flex-col items-center justify-center px-4 py-12 text-center">
-                  <FolderOpen className="h-8 w-8 text-[#64718a]/60" />
-                  <p className="mt-2 text-xs font-medium text-[#98a4bc]">
+                  <FolderOpen className="h-8 w-8 text-ink-muted" />
+                  <p className="mt-2 text-xs font-medium text-ink-secondary">
                     {sessions.length === 0
                       ? "Nenhuma sessão registrada ainda"
                       : "Nenhuma sessão corresponde ao filtro"}
                   </p>
-                  <p className="mt-1 text-[11px] text-[#64718a]">
+                  <p className="mt-1 text-[11px] text-ink-muted">
                     Execute uma etapa do pipeline para gerar logs e snapshots.
                   </p>
                 </div>
               )}
 
-            <div className="space-y-1">
+            <div className="divide-y divide-hairline">
               {filteredSessions.map((session) => {
                 const isSelected = session.session_id === selectedSessionId;
                 const isActive =
                   Boolean(activeSessionId) &&
                   session.session_id === activeSessionId;
+                const header = formatSessionHeader(session.session_id);
 
                 return (
                   <button
                     key={session.session_id}
                     type="button"
                     onClick={() => setSelectedSessionId(session.session_id)}
-                    className={`group w-full rounded-md border px-3 py-2.5 text-left transition ${
+                    className={`group w-full border-l-2 px-3.5 py-2.5 text-left transition-colors ${
                       isSelected
-                        ? "border-[#3b82f6]/60 bg-[#1b2130] shadow-xs"
-                        : "border-transparent bg-transparent hover:border-[#232b3b] hover:bg-[#1b2130]/55"
+                        ? "border-accent bg-surface-2"
+                        : "border-transparent hover:bg-surface-2/50"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span
-                        className={`tabular-nums-mono truncate text-xs font-medium ${
-                          isSelected ? "text-[#e6edf7]" : "text-[#cbd5e1]"
+                        className={`tabular-data truncate text-[12.5px] font-medium ${
+                          isSelected ? "text-ink-primary" : "text-ink-primary/90"
                         }`}
                         title={session.session_id}
                       >
-                        {session.session_id}
+                        {header.title}
                       </span>
                       {isActive && (
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#10b981]/40 bg-[#10b981]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#34d399]">
-                          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#10b981]" />
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-status-ok/35 bg-status-ok/12 px-1.5 py-0.5 text-[10px] font-medium text-status-ok">
+                          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-status-ok" />
                           Ativa
                         </span>
                       )}
                     </div>
 
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#64718a]">
+                    {header.isParsed && (
+                      <div
+                        className="mt-0.5 truncate font-mono text-[10.5px] text-ink-muted"
+                        title={session.session_id}
+                      >
+                        {session.session_id}
+                      </div>
+                    )}
+
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-meta">
                       <span className="tabular-nums-mono inline-flex items-center gap-1">
-                        <FileText className="h-3 w-3 text-[#64718a]" />
+                        <FileText className="h-3 w-3 text-ink-muted" />
                         {session.line_count.toLocaleString("pt-BR")} linhas
                       </span>
                       <span className="tabular-nums-mono">
@@ -696,8 +816,8 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                       <span
                         className={`tabular-nums-mono inline-flex items-center gap-1 ${
                           session.artifacts_count > 0
-                            ? "text-[#06b6d4]"
-                            : "text-[#64718a]"
+                            ? "text-accent"
+                            : "text-ink-muted"
                         }`}
                       >
                         <FileJson className="h-3 w-3" />
@@ -705,7 +825,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                       </span>
                     </div>
 
-                    <div className="mt-1 flex items-center gap-1 text-[10px] text-[#64718a]">
+                    <div className="mt-1 flex items-center gap-1 text-[10.5px] text-ink-muted">
                       <Clock className="h-2.5 w-2.5" />
                       <span className="tabular-nums-mono">
                         {formatModifiedAt(session.modified_at)}
@@ -719,46 +839,52 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
         </aside>
 
         {/* Right Pane: Detail Viewer */}
-        <section className="flex min-h-0 flex-col bg-[#0c0f14]">
+        <section className="flex min-h-0 flex-col bg-canvas">
           {!selectedSessionId ? (
             <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-              <Layers className="h-10 w-10 text-[#64718a]/50" />
-              <p className="mt-3 text-sm font-medium text-[#98a4bc]">
+              <Layers className="h-10 w-10 text-ink-muted" />
+              <p className="mt-3 text-sm font-medium text-ink-secondary">
                 Selecione uma sessão à esquerda
               </p>
-              <p className="mt-1 max-w-sm text-xs text-[#64718a]">
+              <p className="mt-1 max-w-sm text-xs text-ink-muted">
                 Inspecione os logs estruturados de{" "}
-                <code>session.jsonl</code> e os artefatos JSON salvos em{" "}
-                <code>pages/</code>.
+                <code className="text-ink-secondary">session.jsonl</code> e os
+                artefatos JSON salvos em{" "}
+                <code className="text-ink-secondary">pages/</code>.
               </p>
             </div>
           ) : (
             <>
               {/* Session Detail Header + Sub-tabs */}
-              <div className="shrink-0 border-b border-[#232b3b] bg-[#131720] px-4 pt-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="tabular-nums-mono truncate text-sm font-semibold text-[#e6edf7]">
+              <div className="shrink-0 border-b border-hairline bg-surface-1 px-4 pt-3">
+                <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="tabular-data truncate font-editorial text-xl font-medium leading-tight text-ink-primary">
+                        {selectedHeader?.title ?? selectedSessionId}
+                      </h2>
+                      {activeSessionId === selectedSessionId && (
+                        <span className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-ok/35 bg-status-ok/12 px-2 py-0.5 text-[10px] font-medium text-status-ok">
+                          <Activity className="h-3 w-3" />
+                          Ativa
+                        </span>
+                      )}
+                      {selectedSummary && (
+                        <span className="tabular-nums-mono hidden text-xs text-ink-meta sm:inline">
+                          · {formatBytes(selectedSummary.size_bytes)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-[10.5px] text-ink-muted">
                       {selectedSessionId}
-                    </span>
-                    {activeSessionId === selectedSessionId && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-[#10b981]/40 bg-[#10b981]/15 px-2 py-0.5 text-[10px] font-semibold text-[#34d399]">
-                        <Activity className="h-3 w-3" />
-                        Ativa
-                      </span>
-                    )}
-                    {selectedSummary && (
-                      <span className="tabular-nums-mono hidden text-xs text-[#64718a] sm:inline">
-                        • {formatBytes(selectedSummary.size_bytes)}
-                      </span>
-                    )}
+                    </div>
                   </div>
 
                   <button
                     type="button"
                     onClick={handleRefreshDetail}
                     disabled={detailLoading}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[#232b3b] bg-[#1b2130] px-2.5 py-1 text-xs font-medium text-[#98a4bc] transition hover:border-[#323e56] hover:text-[#e6edf7] disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink-secondary transition-colors hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary disabled:opacity-50"
                   >
                     <RefreshCw
                       className={`h-3 w-3 ${detailLoading ? "animate-spin" : ""}`}
@@ -768,22 +894,22 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                 </div>
 
                 {/* Sub-tabs */}
-                <div className="flex items-center gap-1">
+                <div className="-mb-px flex items-center gap-4">
                   <button
                     type="button"
                     onClick={() => setActiveTab("logs")}
-                    className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition ${
+                    className={`inline-flex items-center gap-2 border-b-2 pb-2.5 pt-1 text-xs font-medium transition-colors ${
                       activeTab === "logs"
-                        ? "border-[#3b82f6] text-[#e6edf7]"
-                        : "border-transparent text-[#98a4bc] hover:text-[#e6edf7]"
+                        ? "border-accent text-ink-primary"
+                        : "border-transparent text-ink-secondary hover:text-ink-primary"
                     }`}
                   >
                     <FileText className="h-3.5 w-3.5" />
                     <span>Logs</span>
-                    <code className="text-[10px] text-[#64718a]">
+                    <code className="text-[10.5px] text-ink-muted">
                       session.jsonl
                     </code>
-                    <span className="tabular-nums-mono rounded bg-[#1b2130] px-1.5 py-0.5 text-[10px] text-[#98a4bc]">
+                    <span className="tabular-nums-mono rounded-[var(--radius-control)] bg-surface-2 px-1.5 py-0.5 text-[10.5px] text-ink-secondary">
                       {totalLines.toLocaleString("pt-BR")}
                     </span>
                   </button>
@@ -791,18 +917,18 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                   <button
                     type="button"
                     onClick={() => setActiveTab("artifacts")}
-                    className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition ${
+                    className={`inline-flex items-center gap-2 border-b-2 pb-2.5 pt-1 text-xs font-medium transition-colors ${
                       activeTab === "artifacts"
-                        ? "border-[#3b82f6] text-[#e6edf7]"
-                        : "border-transparent text-[#98a4bc] hover:text-[#e6edf7]"
+                        ? "border-accent text-ink-primary"
+                        : "border-transparent text-ink-secondary hover:text-ink-primary"
                     }`}
                   >
                     <FileJson className="h-3.5 w-3.5" />
                     <span>Artefatos</span>
-                    <code className="text-[10px] text-[#64718a]">
+                    <code className="text-[10.5px] text-ink-muted">
                       pages/*.json
                     </code>
-                    <span className="tabular-nums-mono rounded bg-[#1b2130] px-1.5 py-0.5 text-[10px] text-[#98a4bc]">
+                    <span className="tabular-nums-mono rounded-[var(--radius-control)] bg-surface-2 px-1.5 py-0.5 text-[10.5px] text-ink-secondary">
                       {detail?.artifacts.length ?? 0}
                     </span>
                   </button>
@@ -810,15 +936,15 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
               </div>
 
               {detailError && (
-                <div className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-md border border-[#f43f5e]/35 bg-[#f43f5e]/10 px-3 py-2 text-xs text-[#fda4af]">
+                <div className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-[var(--radius-card)] border border-status-err/35 bg-status-err/10 px-3 py-2 text-xs text-status-err">
                   <div className="flex items-center gap-2">
-                    <AlertCircle className="h-4 w-4 shrink-0 text-[#f43f5e]" />
+                    <AlertCircle className="h-4 w-4 shrink-0 text-status-err" />
                     <span>{detailError}</span>
                   </div>
                   <button
                     type="button"
                     onClick={handleRefreshDetail}
-                    className="shrink-0 rounded border border-[#f43f5e]/40 px-2 py-0.5 text-[11px] font-medium text-[#ffe4e6] hover:bg-[#f43f5e]/20"
+                    className="shrink-0 rounded-[var(--radius-control)] border border-status-err/40 px-2 py-0.5 text-[11px] font-medium text-ink-primary hover:bg-status-err/20"
                   >
                     Tentar novamente
                   </button>
@@ -829,7 +955,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
               {activeTab === "logs" && (
                 <div className="flex min-h-0 flex-1 flex-col">
                   {/* Logs Filter Bar */}
-                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#232b3b] bg-[#131720]/40 px-4 py-2.5">
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline bg-surface-1/60 px-4 py-2">
                     <div className="flex flex-wrap items-center gap-1">
                       {LOG_LEVELS.map((lvl) => {
                         const selected = levelFilter === lvl;
@@ -838,14 +964,14 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                             key={lvl}
                             type="button"
                             onClick={() => setLevelFilter(lvl)}
-                            className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                            className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-1 text-[11px] font-medium transition-colors ${
                               selected
-                                ? "border-[#3b82f6]/60 bg-[#3b82f6]/15 text-[#93c5fd]"
-                                : "border-[#232b3b] bg-[#131720] text-[#98a4bc] hover:border-[#323e56] hover:text-[#e6edf7]"
+                                ? "border-accent/50 bg-accent-subtle text-ink-primary"
+                                : "border-hairline bg-surface-1 text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
                             }`}
                           >
                             <span>{lvl}</span>
-                            <span className="tabular-nums-mono text-[10px] opacity-75">
+                            <span className="tabular-nums-mono text-[10.5px] text-ink-meta">
                               {levelCounts[lvl]}
                             </span>
                           </button>
@@ -854,19 +980,19 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                     </div>
 
                     <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
-                      <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#64718a]" />
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
                       <input
                         type="text"
                         value={logSearch}
                         onChange={(e) => setLogSearch(e.target.value)}
                         placeholder="Filtrar mensagem, logger ou JSON..."
-                        className="w-full rounded-md border border-[#232b3b] bg-[#0c0f14] py-1 pr-7 pl-8 text-xs text-[#e6edf7] placeholder-[#64718a] focus:border-[#3b82f6] focus:outline-none"
+                        className="w-full rounded-[var(--radius-control)] border border-hairline bg-canvas py-1 pl-8 pr-7 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                       />
                       {logSearch && (
                         <button
                           type="button"
                           onClick={() => setLogSearch("")}
-                          className="absolute top-1/2 right-2 -translate-y-1/2 text-[#64718a] hover:text-[#e6edf7]"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
                           aria-label="Limpar filtro de logs"
                         >
                           <X className="h-3.5 w-3.5" />
@@ -875,21 +1001,21 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                     </div>
                   </div>
 
-                  {/* Logs List */}
+                  {/* Dense single-line tabular logs list */}
                   <div className="min-h-0 flex-1 overflow-y-auto">
                     {detailLoading && entries.length === 0 ? (
                       <div className="space-y-1.5 p-4">
                         {Array.from({ length: 10 }).map((_, idx) => (
                           <div
                             key={idx}
-                            className="h-8 animate-pulse rounded bg-[#131720]"
+                            className="h-7 animate-pulse rounded-[var(--radius-control)] bg-surface-1"
                           />
                         ))}
                       </div>
                     ) : filteredEntries.length === 0 ? (
                       <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-                        <FileText className="h-8 w-8 text-[#64718a]/50" />
-                        <p className="mt-2 text-xs font-medium text-[#98a4bc]">
+                        <FileText className="h-8 w-8 text-ink-muted" />
+                        <p className="mt-2 text-xs font-medium text-ink-secondary">
                           {entries.length === 0
                             ? "Nenhum registro encontrado em session.jsonl"
                             : "Nenhuma linha corresponde aos filtros aplicados"}
@@ -901,15 +1027,16 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                               setLevelFilter("ALL");
                               setLogSearch("");
                             }}
-                            className="mt-2 rounded-md border border-[#232b3b] bg-[#1b2130] px-2.5 py-1 text-xs text-[#e6edf7] hover:bg-[#222a3d]"
+                            className="mt-2 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1 text-xs text-ink-primary hover:border-hairline-strong hover:bg-surface-3"
                           >
                             Limpar filtros
                           </button>
                         )}
                       </div>
                     ) : (
-                      <div className="divide-y divide-[#232b3b]/60">
+                      <div className="divide-y divide-hairline">
                         {filteredEntries.map((entry, idx) => {
+                          const rowKey = `${pageOffset}-${idx}-${entry.ts ?? "na"}`;
                           const lvl = normalizeLevel(entry.level);
                           const ts = formatLogTimestamp(entry.ts);
                           const msg = getEntryMessage(entry);
@@ -917,48 +1044,79 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                           const extraKeyCount = extras
                             ? Object.keys(extras).length
                             : 0;
+                          const isExpanded =
+                            Boolean(extras) && expandedRows.has(rowKey);
 
                           return (
                             <div
-                              key={`${pageOffset}-${idx}-${entry.ts ?? "na"}`}
-                              className="px-4 py-2 text-xs transition hover:bg-[#131720]/70"
+                              key={rowKey}
+                              className={`transition-colors ${
+                                isExpanded
+                                  ? "bg-surface-1"
+                                  : "hover:bg-surface-1/80"
+                              }`}
                             >
-                              <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+                              <div
+                                onClick={
+                                  extras
+                                    ? () => toggleRowExpanded(rowKey)
+                                    : undefined
+                                }
+                                className={`flex items-baseline gap-2.5 px-4 py-1.5 text-xs ${
+                                  extras ? "cursor-pointer" : ""
+                                }`}
+                              >
                                 <span
-                                  className="tabular-nums-mono shrink-0 text-[11px] text-[#64718a]"
+                                  className="tabular-nums-mono w-[82px] shrink-0 text-[11px] text-ink-meta"
                                   title={ts.full}
                                 >
                                   {ts.short}
                                 </span>
+
                                 <span
-                                  className={`tabular-nums-mono inline-flex shrink-0 items-center rounded border px-1.5 py-0.2 text-[10px] font-semibold ${getLevelBadgeClass(lvl)}`}
+                                  className={`tabular-nums-mono inline-flex w-[58px] shrink-0 justify-center rounded-[var(--radius-control)] border px-1 py-0.5 text-[10px] font-medium leading-none ${getLevelBadgeClass(lvl)}`}
                                 >
                                   {lvl}
                                 </span>
+
                                 <span
-                                  className="tabular-nums-mono max-w-[240px] truncate text-[11px] text-[#8b5cf6]"
-                                  title={entry.logger ?? ""}
+                                  className="tabular-nums-mono w-[140px] shrink-0 truncate text-[11px] text-ink-meta lg:w-[185px]"
+                                  title={entry.logger ?? "root"}
                                 >
                                   {entry.logger || "root"}
                                 </span>
-                                <span className="min-w-0 flex-1 break-words font-mono text-[12px] text-[#e6edf7]">
+
+                                <span className="min-w-0 flex-1 break-words font-mono text-[11.5px] leading-snug text-ink-primary">
                                   {msg}
                                 </span>
+
+                                {extras && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleRowExpanded(rowKey);
+                                    }}
+                                    aria-expanded={isExpanded}
+                                    className={`tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[10.5px] transition-colors ${
+                                      isExpanded
+                                        ? "border-accent/50 bg-accent-subtle text-accent"
+                                        : "border-hairline bg-surface-2 text-ink-meta hover:border-hairline-strong hover:text-ink-primary"
+                                    }`}
+                                  >
+                                    [+{extraKeyCount}{" "}
+                                    {extraKeyCount === 1 ? "campo" : "campos"}]
+                                  </button>
+                                )}
                               </div>
 
-                              {extras && (
-                                <details className="mt-1.5 ml-1 group">
-                                  <summary className="inline-flex cursor-pointer select-none items-center gap-1 text-[11px] text-[#64718a] hover:text-[#98a4bc]">
-                                    <ChevronDown className="h-3 w-3 transition-transform group-open:rotate-180" />
-                                    <span>
-                                      Extras JSON ({extraKeyCount}{" "}
-                                      {extraKeyCount === 1 ? "campo" : "campos"})
-                                    </span>
-                                  </summary>
-                                  <pre className="mt-1.5 max-h-72 overflow-auto rounded-md border border-[#232b3b] bg-[#131720] p-2.5 font-mono text-[11px] leading-relaxed text-[#cbd5e1]">
-                                    {JSON.stringify(extras, null, 2)}
-                                  </pre>
-                                </details>
+                              {isExpanded && extras && (
+                                <div className="px-4 pb-2.5 pt-1">
+                                  <EditorialJsonView
+                                    data={extras}
+                                    className="max-h-72 overflow-y-auto"
+                                  />
+                                </div>
                               )}
                             </div>
                           );
@@ -968,27 +1126,29 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                   </div>
 
                   {/* Pagination Footer */}
-                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#232b3b] bg-[#131720] px-4 py-2 text-xs text-[#98a4bc]">
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-hairline bg-surface-1 px-4 py-2 text-xs text-ink-secondary">
                     <div className="tabular-nums-mono text-[11px]">
                       {entries.length > 0 ? (
                         <>
                           Linhas{" "}
-                          <span className="text-[#e6edf7]">
+                          <span className="text-ink-primary">
                             {(pageOffset + 1).toLocaleString("pt-BR")}–
                             {loadedEnd.toLocaleString("pt-BR")}
                           </span>{" "}
                           de{" "}
-                          <span className="text-[#e6edf7]">
+                          <span className="text-ink-primary">
                             {totalLines.toLocaleString("pt-BR")}
                           </span>
                           {(levelFilter !== "ALL" || logSearch.trim()) && (
-                            <span className="ml-2 text-[#64718a]">
+                            <span className="ml-2 text-ink-meta">
                               ({filteredEntries.length} exibidas após filtro)
                             </span>
                           )}
                         </>
                       ) : (
-                        <span>0 de {totalLines.toLocaleString("pt-BR")} linhas</span>
+                        <span>
+                          0 de {totalLines.toLocaleString("pt-BR")} linhas
+                        </span>
                       )}
                     </div>
 
@@ -997,7 +1157,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                         type="button"
                         onClick={handlePrevPage}
                         disabled={!hasPrevPage || detailLoading}
-                        className="inline-flex items-center gap-1 rounded-md border border-[#232b3b] bg-[#1b2130] px-2.5 py-1 text-xs font-medium text-[#e6edf7] transition hover:border-[#323e56] hover:bg-[#222a3d] disabled:cursor-not-allowed disabled:opacity-40"
+                        className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink-primary transition-colors hover:border-hairline-strong hover:bg-surface-3 disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         <ChevronLeft className="h-3.5 w-3.5" />
                         <span>Anterior</span>
@@ -1008,7 +1168,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                           type="button"
                           onClick={handleLoadMore}
                           disabled={loadingMore || detailLoading}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-[#3b82f6]/40 bg-[#3b82f6]/15 px-2.5 py-1 text-xs font-medium text-[#93c5fd] transition hover:bg-[#3b82f6]/25 disabled:cursor-not-allowed disabled:opacity-50"
+                          className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-accent/45 bg-accent-subtle px-2.5 py-1 text-xs font-medium text-accent transition-colors hover:bg-accent/20 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           {loadingMore && (
                             <RefreshCw className="h-3 w-3 animate-spin" />
@@ -1021,7 +1181,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                         type="button"
                         onClick={handleNextPage}
                         disabled={!hasNextPage || detailLoading}
-                        className="inline-flex items-center gap-1 rounded-md border border-[#232b3b] bg-[#1b2130] px-2.5 py-1 text-xs font-medium text-[#e6edf7] transition hover:border-[#323e56] hover:bg-[#222a3d] disabled:cursor-not-allowed disabled:opacity-40"
+                        className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink-primary transition-colors hover:border-hairline-strong hover:bg-surface-3 disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         <span>Próxima</span>
                         <ChevronRight className="h-3.5 w-3.5" />
@@ -1035,22 +1195,22 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
               {activeTab === "artifacts" && (
                 <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[270px_1fr]">
                   {/* Artifact List */}
-                  <div className="flex min-h-0 flex-col border-b border-[#232b3b] bg-[#131720]/40 md:border-r md:border-b-0">
-                    <div className="shrink-0 border-b border-[#232b3b] p-2.5">
+                  <div className="flex min-h-0 flex-col border-b border-hairline bg-surface-1/50 md:border-b-0 md:border-r">
+                    <div className="shrink-0 border-b border-hairline p-2.5">
                       <div className="relative">
-                        <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#64718a]" />
+                        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
                         <input
                           type="text"
                           value={artifactSearch}
                           onChange={(e) => setArtifactSearch(e.target.value)}
                           placeholder="Filtrar artefatos..."
-                          className="w-full rounded-md border border-[#232b3b] bg-[#0c0f14] py-1 pr-7 pl-8 text-xs text-[#e6edf7] placeholder-[#64718a] focus:border-[#3b82f6] focus:outline-none"
+                          className="w-full rounded-[var(--radius-control)] border border-hairline bg-canvas py-1 pl-8 pr-7 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                         />
                         {artifactSearch && (
                           <button
                             type="button"
                             onClick={() => setArtifactSearch("")}
-                            className="absolute top-1/2 right-2 -translate-y-1/2 text-[#64718a] hover:text-[#e6edf7]"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
                             aria-label="Limpar filtro de artefatos"
                           >
                             <X className="h-3.5 w-3.5" />
@@ -1059,15 +1219,15 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                       </div>
                     </div>
 
-                    <div className="min-h-0 flex-1 overflow-y-auto p-2">
+                    <div className="min-h-0 flex-1 overflow-y-auto">
                       {filteredArtifacts.length === 0 ? (
-                        <div className="px-3 py-10 text-center text-xs text-[#64718a]">
+                        <div className="px-3 py-10 text-center text-xs text-ink-muted">
                           {(detail?.artifacts.length ?? 0) === 0
                             ? "Nenhum artefato salvo em pages/ nesta sessão."
                             : "Nenhum artefato corresponde ao filtro."}
                         </div>
                       ) : (
-                        <div className="space-y-1">
+                        <div className="divide-y divide-hairline">
                           {filteredArtifacts.map((name) => {
                             const selected = name === selectedArtifact;
                             const isTranscript = name.includes("transcript");
@@ -1076,18 +1236,18 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                                 key={name}
                                 type="button"
                                 onClick={() => setSelectedArtifact(name)}
-                                className={`flex w-full items-center gap-2 rounded-md border px-2.5 py-2 text-left text-xs transition ${
+                                className={`flex w-full items-center gap-2 border-l-2 px-3 py-2 text-left text-xs transition-colors ${
                                   selected
-                                    ? "border-[#3b82f6]/60 bg-[#1b2130] text-[#e6edf7]"
-                                    : "border-transparent text-[#98a4bc] hover:border-[#232b3b] hover:bg-[#1b2130]/50 hover:text-[#e6edf7]"
+                                    ? "border-accent bg-surface-2 text-ink-primary"
+                                    : "border-transparent text-ink-secondary hover:bg-surface-2/50 hover:text-ink-primary"
                                 }`}
                                 title={name}
                               >
                                 <FileJson
                                   className={`h-3.5 w-3.5 shrink-0 ${
                                     isTranscript
-                                      ? "text-[#8b5cf6]"
-                                      : "text-[#06b6d4]"
+                                      ? "text-accent"
+                                      : "text-status-info"
                                   }`}
                                 />
                                 <span className="tabular-nums-mono truncate">
@@ -1102,24 +1262,24 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                   </div>
 
                   {/* Artifact JSON Viewer */}
-                  <div className="flex min-h-0 flex-col bg-[#0c0f14]">
+                  <div className="flex min-h-0 flex-col bg-canvas">
                     {!selectedArtifact ? (
-                      <div className="flex flex-1 flex-col items-center justify-center p-8 text-center text-xs text-[#64718a]">
-                        <FileJson className="h-8 w-8 text-[#64718a]/50" />
+                      <div className="flex flex-1 flex-col items-center justify-center p-8 text-center text-xs text-ink-muted">
+                        <FileJson className="h-8 w-8 text-ink-muted" />
                         <p className="mt-2">
                           Selecione um arquivo JSON para inspecionar seu conteúdo.
                         </p>
                       </div>
                     ) : (
                       <>
-                        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#232b3b] bg-[#131720]/60 px-4 py-2">
+                        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface-1/70 px-4 py-2">
                           <div className="flex min-w-0 items-center gap-2">
-                            <FileJson className="h-4 w-4 shrink-0 text-[#06b6d4]" />
-                            <span className="tabular-nums-mono truncate text-xs font-medium text-[#e6edf7]">
+                            <FileJson className="h-4 w-4 shrink-0 text-accent" />
+                            <span className="tabular-nums-mono truncate text-xs font-medium text-ink-primary">
                               pages/{selectedArtifact}
                             </span>
                             {formattedArtifactJson && (
-                              <span className="tabular-nums-mono shrink-0 text-[11px] text-[#64718a]">
+                              <span className="tabular-nums-mono shrink-0 text-[11px] text-ink-meta">
                                 ({formatBytes(formattedArtifactJson.length)})
                               </span>
                             )}
@@ -1129,16 +1289,16 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                             type="button"
                             onClick={() => void handleCopyArtifact()}
                             disabled={!formattedArtifactJson || artifactLoading}
-                            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[#232b3b] bg-[#1b2130] px-2.5 py-1 text-xs font-medium text-[#e6edf7] transition hover:border-[#323e56] hover:bg-[#222a3d] disabled:opacity-40"
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink-primary transition-colors hover:border-hairline-strong hover:bg-surface-3 disabled:opacity-40"
                           >
                             {copiedArtifact ? (
                               <>
-                                <Check className="h-3.5 w-3.5 text-[#10b981]" />
-                                <span className="text-[#34d399]">Copiado!</span>
+                                <Check className="h-3.5 w-3.5 text-status-ok" />
+                                <span className="text-status-ok">Copiado!</span>
                               </>
                             ) : (
                               <>
-                                <Copy className="h-3.5 w-3.5 text-[#98a4bc]" />
+                                <Copy className="h-3.5 w-3.5 text-ink-secondary" />
                                 <span>Copiar JSON</span>
                               </>
                             )}
@@ -1151,23 +1311,26 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                               {Array.from({ length: 12 }).map((_, idx) => (
                                 <div
                                   key={idx}
-                                  className="h-4 animate-pulse rounded bg-[#131720]"
+                                  className="h-4 animate-pulse rounded-[var(--radius-control)] bg-surface-1"
                                   style={{ width: `${55 + ((idx * 17) % 40)}%` }}
                                 />
                               ))}
                             </div>
                           ) : artifactError ? (
-                            <div className="rounded-md border border-[#f43f5e]/35 bg-[#f43f5e]/10 p-3 text-xs text-[#fda4af]">
-                              <div className="flex items-center gap-2 font-medium text-[#fecdd3]">
-                                <AlertCircle className="h-4 w-4 text-[#f43f5e]" />
+                            <div className="rounded-[var(--radius-card)] border border-status-err/35 bg-status-err/10 p-3 text-xs text-status-err">
+                              <div className="flex items-center gap-2 font-medium text-ink-primary">
+                                <AlertCircle className="h-4 w-4 text-status-err" />
                                 <span>Falha ao carregar artefato</span>
                               </div>
-                              <p className="mt-1">{artifactError}</p>
+                              <p className="mt-1 text-ink-secondary">
+                                {artifactError}
+                              </p>
                             </div>
                           ) : (
-                            <pre className="rounded-lg border border-[#232b3b] bg-[#131720] p-4 font-mono text-xs leading-relaxed text-[#dbeafe]">
-                              {formattedArtifactJson}
-                            </pre>
+                            <EditorialJsonView
+                              data={artifactData}
+                              className="p-4 text-xs"
+                            />
                           )}
                         </div>
                       </>

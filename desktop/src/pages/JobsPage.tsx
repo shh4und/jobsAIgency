@@ -1,9 +1,9 @@
 import {
   AlertTriangle,
-  Building2,
   Check,
   ChevronLeft,
   ChevronRight,
+  Code2,
   Copy,
   FileArchive,
   FileText,
@@ -15,7 +15,11 @@ import {
   ShieldAlert,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CopyableText } from "../components/CopyableText";
+import { EditorialJsonView } from "../components/EditorialJsonView";
+import { PdfViewer } from "../components/PdfViewer";
+import { Select } from "../components/Select";
 import {
   JOB_STATUS_META,
   PLATFORM_LABELS,
@@ -24,9 +28,6 @@ import {
 } from "../components/StatusBadge";
 import { ApiError, api, getJobPdfUrl } from "../lib/api";
 import { revealInFileManager } from "../lib/tauri";
-import { CopyableText } from "../components/CopyableText";
-import { PdfViewer } from "../components/PdfViewer";
-import { Select } from "../components/Select";
 import {
   JOB_STATUSES,
   SOURCE_PLATFORMS,
@@ -34,15 +35,100 @@ import {
   type JobRecord,
   type JobStatus,
   type SourcePlatform,
+  type SummaryResponse,
 } from "../lib/types";
 
 const PAGE_SIZE = 50;
-const QUICK_STATUS_ACTIONS: JobStatus[] = [
-  "APPLIED",
-  "CV_READY",
-  "HITL_PENDING",
-  "TRIAGED_OUT",
-];
+
+const ATS_SUBSCORE_LABELS: Record<string, string> = {
+  keyword_match: "Correspondência de Keywords",
+  skills_coverage: "Cobertura de Skills",
+  section_completeness: "Completude de Seções",
+  date_consistency: "Consistência de Datas",
+};
+
+const ATS_OVERALL_KEYS = new Set(["overall_score", "score", "total_score"]);
+
+interface ParsedAtsDetails {
+  overallScore: number | null;
+  subScores: Array<{ key: string; label: string; value: number; pct: number }>;
+  missingKeywords: string[];
+}
+
+function humanizeKey(key: string): string {
+  return key
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .trim()
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function parseAtsDetails(
+  raw: Record<string, unknown> | null | undefined,
+  fallbackScore: number | null,
+): ParsedAtsDetails {
+  if (!raw || typeof raw !== "object") {
+    return { overallScore: fallbackScore, subScores: [], missingKeywords: [] };
+  }
+
+  let overallScore: number | null = fallbackScore;
+  if (typeof raw.overall_score === "number" && Number.isFinite(raw.overall_score)) {
+    overallScore = raw.overall_score;
+  } else if (typeof raw.score === "number" && Number.isFinite(raw.score)) {
+    overallScore = raw.score;
+  }
+
+  const rawEntries: Array<[string, number]> = [];
+  if (
+    raw.sub_scores &&
+    typeof raw.sub_scores === "object" &&
+    !Array.isArray(raw.sub_scores)
+  ) {
+    for (const [k, v] of Object.entries(raw.sub_scores as Record<string, unknown>)) {
+      if (typeof v === "number" && Number.isFinite(v)) {
+        rawEntries.push([k, v]);
+      }
+    }
+  } else {
+    for (const [k, v] of Object.entries(raw)) {
+      if (ATS_OVERALL_KEYS.has(k)) continue;
+      if (typeof v === "number" && Number.isFinite(v)) {
+        rawEntries.push([k, v]);
+      }
+    }
+  }
+
+  const isUnitScale =
+    rawEntries.length > 0 &&
+    rawEntries.every(([, v]) => v >= 0 && v <= 1) &&
+    rawEntries.some(([, v]) => v > 0 && v < 1);
+
+  const subScores = rawEntries.map(([key, value]) => {
+    const normalized = isUnitScale ? value * 100 : value;
+    const pct = Math.max(0, Math.min(100, normalized));
+    return {
+      key,
+      label: ATS_SUBSCORE_LABELS[key] ?? humanizeKey(key),
+      value: normalized,
+      pct,
+    };
+  });
+
+  const missingKeywords: string[] = [];
+  if (Array.isArray(raw.missing_keywords)) {
+    for (const item of raw.missing_keywords) {
+      if (typeof item === "string" && item.trim().length > 0) {
+        missingKeywords.push(item.trim());
+      }
+    }
+  }
+
+  return { overallScore, subScores, missingKeywords };
+}
+
+function formatScore(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
 
 function formatDate(iso: string | null | undefined): string {
   if (!iso) return "—";
@@ -57,8 +143,17 @@ function formatDate(iso: string | null | undefined): string {
   });
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.isContentEditable) return true;
+  return Boolean(target.closest("[contenteditable='true']"));
+}
+
 export interface JobsPageProps {
   initialStatus?: JobStatus | "ALL";
+  summary?: SummaryResponse | null;
   refreshSignal: number;
   onLaunchBrowser: (url: string) => Promise<void>;
   onSummaryChanged: () => void;
@@ -66,6 +161,7 @@ export interface JobsPageProps {
 
 export function JobsPage({
   initialStatus = "ALL",
+  summary,
   refreshSignal,
   onLaunchBrowser,
   onSummaryChanged,
@@ -99,7 +195,10 @@ export function JobsPage({
   } | null>(null);
 
   const [showInlinePdf, setShowInlinePdf] = useState(false);
+  const [showAtsJson, setShowAtsJson] = useState(false);
   const [copiedJd, setCopiedJd] = useState(false);
+
+  const itemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   // Sync external initialStatus navigation (e.g., from Dashboard funnel click)
   useEffect(() => {
@@ -183,6 +282,7 @@ export function JobsPage({
 
   useEffect(() => {
     setShowInlinePdf(false);
+    setShowAtsJson(false);
     setActionFeedback(null);
     setStatusNotes("");
   }, [selectedJobId]);
@@ -196,6 +296,62 @@ export function JobsPage({
     void fetchDetail(selectedJobId, controller.signal);
     return () => controller.abort();
   }, [selectedJobId, fetchDetail, refreshSignal]);
+
+  // Keyboard navigation: j/ArrowDown, k/ArrowUp, o (open browser), p (toggle PDF)
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isEditableTarget(e.target)) return;
+
+      if (e.key === "j" || e.key === "ArrowDown") {
+        if (jobs.length === 0) return;
+        e.preventDefault();
+        setSelectedJobId((prev) => {
+          const idx = jobs.findIndex((j) => j.id === prev);
+          const nextIdx = idx < 0 ? 0 : Math.min(jobs.length - 1, idx + 1);
+          const nextId = jobs[nextIdx]?.id ?? null;
+          if (nextId) {
+            itemRefs.current.get(nextId)?.scrollIntoView({ block: "nearest" });
+          }
+          return nextId;
+        });
+        return;
+      }
+
+      if (e.key === "k" || e.key === "ArrowUp") {
+        if (jobs.length === 0) return;
+        e.preventDefault();
+        setSelectedJobId((prev) => {
+          const idx = jobs.findIndex((j) => j.id === prev);
+          const nextIdx = idx <= 0 ? 0 : idx - 1;
+          const nextId = jobs[nextIdx]?.id ?? null;
+          if (nextId) {
+            itemRefs.current.get(nextId)?.scrollIntoView({ block: "nearest" });
+          }
+          return nextId;
+        });
+        return;
+      }
+
+      if (e.key === "o") {
+        if (!detail) return;
+        const targetUrl = detail.hitl_url || detail.canonical_url;
+        if (!targetUrl) return;
+        e.preventDefault();
+        void onLaunchBrowser(targetUrl);
+        return;
+      }
+
+      if (e.key === "p") {
+        if (!detail?.has_pdf) return;
+        e.preventDefault();
+        setShowInlinePdf((v) => !v);
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [jobs, detail, onLaunchBrowser]);
 
   async function handleStatusUpdate(nextStatus: JobStatus) {
     if (!detail) return;
@@ -241,30 +397,44 @@ export function JobsPage({
     }
   }
 
+  const parsedAts = useMemo(
+    () => parseAtsDetails(detail?.ats_details, detail?.ats_score ?? null),
+    [detail?.ats_details, detail?.ats_score],
+  );
+
+  const hasVisualAts =
+    parsedAts.subScores.length > 0 || parsedAts.missingKeywords.length > 0;
+
+  const canSaveStatus = Boolean(
+    detail &&
+      !updatingStatus &&
+      (statusDraft !== detail.status || statusNotes.trim().length > 0),
+  );
+
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      {/* Filter bar */}
-      <div className="shrink-0 space-y-2.5 border-b border-border bg-surface/60 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2">
+    <div className="flex h-full min-h-0 flex-col bg-canvas text-ink-primary">
+      {/* Filter bar + typographic status tabs */}
+      <div className="shrink-0 border-b border-hairline bg-surface-1 px-4 pt-3">
+        <div className="flex flex-wrap items-center gap-2 pb-2.5">
           {/* Search input */}
-          <div className="relative min-w-[220px] flex-1 max-w-md">
+          <div className="relative min-w-[220px] max-w-md flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
             <input
               type="text"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder="Buscar por título, empresa ou URL..."
-              className="w-full rounded-lg border border-border bg-base py-1.5 pl-8 pr-7 text-xs text-ink placeholder:text-ink-muted focus:border-accent-blue focus:outline-none"
+              className="w-full rounded-[var(--radius-control)] border border-hairline bg-canvas py-1.5 pl-8 pr-7 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
             />
             {searchInput && (
               <button
                 type="button"
                 onClick={() => setSearchInput("")}
                 aria-label="Limpar busca"
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -281,7 +451,7 @@ export function JobsPage({
                 setOffset(0);
               }}
               aria-label="Filtrar por plataforma"
-              className="min-w-[165px] rounded-lg border border-border bg-base px-2.5 py-1.5 text-xs text-ink focus:border-accent-blue focus:outline-none"
+              className="min-w-[165px] rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
             >
               <option value="all">Todas plataformas</option>
               {SOURCE_PLATFORMS.map((p) => (
@@ -296,7 +466,7 @@ export function JobsPage({
             type="button"
             onClick={() => void fetchList()}
             disabled={loadingList}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:bg-hover hover:text-ink disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary disabled:opacity-50"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${loadingList ? "animate-spin" : ""}`}
@@ -304,44 +474,73 @@ export function JobsPage({
             <span>Atualizar</span>
           </button>
 
-          <div className="tabular-nums-mono ml-auto text-xs text-ink-muted">
+          <div className="tabular-nums-mono ml-auto text-xs text-ink-meta">
             {total} {total === 1 ? "vaga" : "vagas"}
           </div>
         </div>
 
-        {/* Status pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+        {/* Horizontal typographic status tab bar */}
+        <div
+          role="tablist"
+          aria-label="Filtrar por status"
+          className="-mb-px flex items-center gap-4 overflow-x-auto"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={statusFilter === "ALL"}
             onClick={() => {
               setStatusFilter("ALL");
               setOffset(0);
             }}
-            className={`shrink-0 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${statusFilter === "ALL"
-              ? "border-blue-500/45 bg-blue-500/15 text-blue-200"
-              : "border-border bg-base/70 text-ink-secondary hover:bg-elevated hover:text-ink"
-              }`}
+            className={`inline-flex shrink-0 items-baseline gap-1.5 border-b-2 pb-2.5 pt-1 text-xs font-medium transition-colors ${
+              statusFilter === "ALL"
+                ? "border-accent text-ink-primary"
+                : "border-transparent text-ink-secondary hover:text-ink-primary"
+            }`}
           >
-            Todas
+            <span>Todas</span>
+            {summary && (
+              <span
+                className={`tabular-data text-[11px] ${
+                  statusFilter === "ALL" ? "text-ink-secondary" : "text-ink-muted"
+                }`}
+              >
+                {summary.total_jobs}
+              </span>
+            )}
           </button>
+
           {JOB_STATUSES.map((st) => {
             const meta = JOB_STATUS_META[st];
             const active = statusFilter === st;
+            const count = summary?.counts?.[st];
             return (
               <button
                 key={st}
                 type="button"
+                role="tab"
+                aria-selected={active}
                 onClick={() => {
                   setStatusFilter(st);
                   setOffset(0);
                 }}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${active
-                  ? meta.badgeClass
-                  : "border-border bg-base/70 text-ink-secondary hover:bg-elevated hover:text-ink"
-                  }`}
+                className={`inline-flex shrink-0 items-baseline gap-1.5 border-b-2 pb-2.5 pt-1 text-xs font-medium transition-colors ${
+                  active
+                    ? "border-accent text-ink-primary"
+                    : "border-transparent text-ink-secondary hover:text-ink-primary"
+                }`}
               >
-                <span className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`} />
                 <span>{meta.shortLabel}</span>
+                {count !== undefined && (
+                  <span
+                    className={`tabular-data text-[11px] ${
+                      active ? "text-ink-secondary" : "text-ink-muted"
+                    }`}
+                  >
+                    {count}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -351,21 +550,21 @@ export function JobsPage({
       {/* Master-detail split */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Left master list */}
-        <div className="flex w-[360px] shrink-0 flex-col border-r border-border bg-base/40 xl:w-[410px]">
-          <div className="flex-1 overflow-y-auto p-2">
+        <div className="flex w-[360px] shrink-0 flex-col border-r border-hairline bg-surface-1/60 xl:w-[400px]">
+          <div className="min-h-0 flex-1 overflow-y-auto">
             {listError && (
-              <div className="m-2 rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-rose-300">
+              <div className="m-3 rounded-[var(--radius-card)] border border-status-err/35 bg-status-err/10 p-3 text-xs text-status-err">
                 {listError}
               </div>
             )}
 
             {loadingList && jobs.length === 0 ? (
               <div className="flex h-40 items-center justify-center gap-2 text-xs text-ink-muted">
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 animate-spin text-accent" />
                 <span>Carregando vagas...</span>
               </div>
             ) : jobs.length === 0 ? (
-              <div className="flex h-48 flex-col items-center justify-center px-4 text-center">
+              <div className="flex h-48 flex-col items-center justify-center px-6 text-center">
                 <p className="text-xs font-medium text-ink-secondary">
                   Nenhuma vaga encontrada
                 </p>
@@ -374,59 +573,80 @@ export function JobsPage({
                 </p>
               </div>
             ) : (
-              <div className="space-y-1.5">
+              <div className="divide-y divide-hairline">
                 {jobs.map((job) => {
                   const selected = job.id === selectedJobId;
+                  const meta = JOB_STATUS_META[job.status];
+                  const scoreParts: string[] = [];
+                  if (job.match_score !== null) {
+                    scoreParts.push(`M ${formatScore(job.match_score)}`);
+                  }
+                  if (job.ats_score !== null) {
+                    scoreParts.push(`ATS ${formatScore(job.ats_score)}`);
+                  }
+
                   return (
                     <button
                       key={job.id}
+                      ref={(el) => {
+                        if (el) {
+                          itemRefs.current.set(job.id, el);
+                        } else {
+                          itemRefs.current.delete(job.id);
+                        }
+                      }}
                       type="button"
                       onClick={() => setSelectedJobId(job.id)}
-                      className={`w-full rounded-lg border p-3 text-left transition-colors ${selected
-                        ? "border-blue-500/50 bg-elevated shadow-xs"
-                        : "border-border/80 bg-surface/80 hover:border-border-strong hover:bg-elevated/60"
-                        }`}
+                      className={`w-full border-l-2 px-4 py-3 text-left transition-colors ${
+                        selected
+                          ? "border-accent bg-surface-2"
+                          : "border-transparent hover:bg-surface-2/50"
+                      }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <h3 className="line-clamp-2 text-[13px] font-medium leading-snug text-ink">
-                          {job.title || "Vaga sem título"}
-                        </h3>
-                        <StatusBadge status={job.status} size="xs" />
+                      {/* Line 1: Title */}
+                      <div className="truncate text-[13px] font-medium text-ink-primary">
+                        {job.title || "Vaga sem título"}
                       </div>
 
-                      <div className="mt-1.5 flex items-center gap-1.5 text-xs text-ink-secondary">
-                        <Building2 className="h-3 w-3 shrink-0 text-ink-muted" />
+                      {/* Line 2: Company + Platform */}
+                      <div className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-secondary">
                         <span className="truncate">
                           {job.company || "Empresa não informada"}
                         </span>
+                        <span className="shrink-0 text-ink-muted" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="shrink-0 text-ink-meta">
+                          {PLATFORM_LABELS[job.source_platform] ?? job.source_platform}
+                        </span>
                       </div>
 
-                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
-                          <PlatformBadge platform={job.source_platform} />
+                      {/* Line 3: Subtle status + dot + right-aligned scores */}
+                      <div className="mt-1.5 flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[11px] text-ink-secondary">
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{meta.shortLabel}</span>
+                          </span>
                           {job.has_pdf && (
                             <span
                               title="Currículo PDF disponível"
-                              className="inline-flex items-center gap-0.5 rounded border border-violet-500/30 bg-violet-500/12 px-1.5 py-0.5 text-[10px] font-medium text-violet-300"
+                              className="inline-flex items-center gap-0.5 rounded-[var(--radius-control)] border border-hairline bg-surface-3/70 px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary"
                             >
-                              <FileText className="h-2.5 w-2.5" />
+                              <FileText className="h-2.5 w-2.5 text-accent" />
                               PDF
                             </span>
                           )}
                         </div>
 
-                        <div className="tabular-nums-mono flex items-center gap-2 text-[10.5px] text-ink-muted">
-                          {job.match_score !== null && (
-                            <span title="Match Score" className="text-cyan-300">
-                              M:{job.match_score}
-                            </span>
-                          )}
-                          {job.ats_score !== null && (
-                            <span title="ATS Score" className="text-violet-300">
-                              ATS:{job.ats_score}
-                            </span>
-                          )}
-                        </div>
+                        {scoreParts.length > 0 && (
+                          <span className="tabular-nums-mono shrink-0 text-[11px] text-ink-meta">
+                            {scoreParts.join(" · ")}
+                          </span>
+                        )}
                       </div>
                     </button>
                   );
@@ -437,24 +657,24 @@ export function JobsPage({
 
           {/* Pagination footer */}
           {total > PAGE_SIZE && (
-            <div className="flex shrink-0 items-center justify-between border-t border-border bg-surface px-3 py-2 text-xs text-ink-secondary">
+            <div className="flex shrink-0 items-center justify-between border-t border-hairline bg-surface-1 px-3 py-2 text-xs text-ink-secondary">
               <button
                 type="button"
                 disabled={offset === 0}
                 onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
-                className="inline-flex items-center gap-1 rounded border border-border bg-elevated px-2 py-1 text-[11px] hover:bg-hover disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[11px] text-ink-primary transition-colors hover:border-hairline-strong hover:bg-surface-3 disabled:opacity-40"
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
                 Anterior
               </button>
-              <span className="tabular-nums-mono text-[11px] text-ink-muted">
+              <span className="tabular-nums-mono text-[11px] text-ink-meta">
                 {currentPage} / {totalPages}
               </span>
               <button
                 type="button"
                 disabled={offset + PAGE_SIZE >= total}
                 onClick={() => setOffset((o) => o + PAGE_SIZE)}
-                className="inline-flex items-center gap-1 rounded border border-border bg-elevated px-2 py-1 text-[11px] hover:bg-hover disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[11px] text-ink-primary transition-colors hover:border-hairline-strong hover:bg-surface-3 disabled:opacity-40"
               >
                 Próxima
                 <ChevronRight className="h-3.5 w-3.5" />
@@ -463,44 +683,48 @@ export function JobsPage({
           )}
         </div>
 
-        {/* Right detail inspector */}
-        <div className="min-w-0 flex-1 overflow-y-auto p-4 lg:p-5">
+        {/* Right editorial detail inspector */}
+        <div className="min-w-0 flex-1 overflow-y-auto bg-canvas p-5 lg:p-6">
           {!selectedJobId ? (
             <div className="flex h-full items-center justify-center text-xs text-ink-muted">
               Selecione uma vaga na lista para inspecionar os detalhes.
             </div>
           ) : loadingDetail && !detail ? (
             <div className="flex h-full items-center justify-center gap-2 text-xs text-ink-muted">
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin text-accent" />
               <span>Carregando detalhes da vaga...</span>
             </div>
           ) : detailError ? (
-            <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-4 text-xs text-rose-300">
+            <div className="rounded-[var(--radius-card)] border border-status-err/35 bg-status-err/10 p-4 text-xs text-status-err">
               {detailError}
             </div>
           ) : detail ? (
-            <div className="mx-auto max-w-4xl space-y-4">
+            <div className="mx-auto max-w-4xl space-y-5">
               {/* Header & actions */}
-              <div className="panel-surface rounded-xl p-4">
+              <div className="panel-surface rounded-[var(--radius-card)] p-5">
                 <div className="flex flex-wrap items-center gap-2">
                   <StatusBadge status={detail.status} size="md" />
                   <PlatformBadge platform={detail.source_platform} />
+                  <span className="ml-auto hidden font-mono text-[10.5px] text-ink-muted xl:inline">
+                    j/k navegar · o abrir · p PDF
+                  </span>
                 </div>
-                <h2 className="mt-2 break-words text-base font-semibold text-ink">
+
+                <h2 className="mt-3 break-words font-editorial text-2xl font-medium leading-tight text-ink-primary">
                   {detail.title || "Vaga sem título"}
                 </h2>
-                <p className="mt-0.5 text-sm text-ink-secondary">
+                <p className="mt-1 text-sm text-ink-secondary">
                   {detail.company || "Empresa não informada"}
                 </p>
 
-                <div className="mt-3 flex flex-wrap items-center gap-2">
+                <div className="mt-4 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    title="Abre a vaga no Chromium persistente"
+                    title="Abre a vaga no Chromium persistente (atalho: o)"
                     onClick={() =>
                       void onLaunchBrowser(detail.hitl_url || detail.canonical_url)
                     }
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/12 px-2.5 py-1.5 text-xs font-medium text-cyan-200 transition-colors hover:bg-cyan-500/20"
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-accent/45 bg-accent-subtle px-3 py-1.5 text-xs font-medium text-accent transition-colors hover:border-accent/70 hover:bg-accent/20"
                   >
                     <Globe className="h-3.5 w-3.5" />
                     <span>Abrir Link da Vaga</span>
@@ -510,8 +734,13 @@ export function JobsPage({
                     <>
                       <button
                         type="button"
+                        title="Alternar preview do PDF (atalho: p)"
                         onClick={() => setShowInlinePdf((v) => !v)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/35 bg-violet-500/15 px-2.5 py-1.5 text-xs font-medium text-violet-200 transition-colors hover:bg-violet-500/25"
+                        className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-3 py-1.5 text-xs font-medium transition-colors ${
+                          showInlinePdf
+                            ? "border-accent/50 bg-accent-subtle text-accent"
+                            : "border-hairline-strong bg-surface-2 text-ink-primary hover:bg-surface-3"
+                        }`}
                       >
                         <FileText className="h-3.5 w-3.5" />
                         <span>{showInlinePdf ? "Ocultar PDF" : "Preview PDF"}</span>
@@ -525,7 +754,7 @@ export function JobsPage({
                           }
                         }}
                         title="Abrir pasta do PDF no gerenciador de arquivos do sistema"
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-base px-2.5 py-1.5 text-xs text-ink-secondary transition-colors hover:bg-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-secondary transition-colors hover:border-hairline-strong hover:bg-surface-2 hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <FileArchive className="h-3.5 w-3.5" />
                         <span>PDF no Gerenciador de Arquivos</span>
@@ -535,25 +764,29 @@ export function JobsPage({
                 </div>
 
                 {/* Metadata row */}
-                <div className="mt-3 grid grid-cols-2 gap-2.5 border-t border-border pt-3 text-xs sm:grid-cols-4">
+                <div className="mt-4 grid grid-cols-2 gap-3 border-t border-hairline pt-3.5 text-xs sm:grid-cols-4">
                   <div>
-                    <div className="text-[10px] uppercase tracking-wider text-ink-muted">
+                    <div className="text-[10px] font-medium uppercase tracking-wider text-ink-muted">
                       Match Score
                     </div>
-                    <div className="tabular-nums-mono mt-0.5 font-semibold text-cyan-300">
-                      {detail.match_score !== null ? detail.match_score : "—"}
+                    <div className="tabular-nums-mono mt-0.5 text-sm font-medium text-ink-primary">
+                      {detail.match_score !== null
+                        ? formatScore(detail.match_score)
+                        : "—"}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] uppercase tracking-wider text-ink-muted">
+                    <div className="text-[10px] font-medium uppercase tracking-wider text-ink-muted">
                       ATS Score
                     </div>
-                    <div className="tabular-nums-mono mt-0.5 font-semibold text-violet-300">
-                      {detail.ats_score !== null ? detail.ats_score : "—"}
+                    <div className="tabular-nums-mono mt-0.5 text-sm font-medium text-accent">
+                      {detail.ats_score !== null
+                        ? formatScore(detail.ats_score)
+                        : "—"}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] uppercase tracking-wider text-ink-muted">
+                    <div className="text-[10px] font-medium uppercase tracking-wider text-ink-muted">
                       Atualizada em
                     </div>
                     <div className="tabular-nums-mono mt-0.5 text-ink-secondary">
@@ -561,7 +794,7 @@ export function JobsPage({
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] uppercase tracking-wider text-ink-muted">
+                    <div className="text-[10px] font-medium uppercase tracking-wider text-ink-muted">
                       Aplicada em
                     </div>
                     <div className="tabular-nums-mono mt-0.5 text-ink-secondary">
@@ -570,7 +803,7 @@ export function JobsPage({
                   </div>
                 </div>
 
-                <div className="mt-3 flex flex-col gap-1.5">
+                <div className="mt-3.5 flex flex-col gap-1.5">
                   <CopyableText label="URL" value={detail.canonical_url} />
                   <CopyableText label="ID" value={detail.id} />
                 </div>
@@ -578,13 +811,13 @@ export function JobsPage({
 
               {/* Alerts: HITL reason & Last error */}
               {detail.hitl_reason && (
-                <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/12 p-3.5 text-xs text-amber-200">
-                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-                  <div>
-                    <div className="font-semibold text-amber-300">
+                <div className="flex items-start gap-2.5 rounded-[var(--radius-card)] border border-status-warn/35 bg-status-warn/10 p-4 text-xs text-ink-primary">
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-status-warn" />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium text-status-warn">
                       Motivo HITL
                     </div>
-                    <p className="mt-0.5 whitespace-pre-wrap text-amber-100/90">
+                    <p className="editorial-prose mt-1 whitespace-pre-wrap text-[13px] text-ink-primary">
                       {detail.hitl_reason}
                     </p>
                   </div>
@@ -592,41 +825,26 @@ export function JobsPage({
               )}
 
               {detail.last_error && (
-                <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/12 p-3.5 text-xs text-rose-200">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                <div className="flex items-start gap-2.5 rounded-[var(--radius-card)] border border-status-err/35 bg-status-err/10 p-4 text-xs text-ink-primary">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-status-err" />
                   <div className="min-w-0 flex-1">
-                    <div className="font-semibold text-rose-300">
+                    <div className="font-medium text-status-err">
                       Último Erro
                     </div>
-                    <pre className="mt-1 overflow-x-auto whitespace-pre-wrap font-mono text-[11px] text-rose-200/90">
+                    <pre className="editorial-prose mt-1 overflow-x-auto whitespace-pre-wrap font-mono text-[11.5px] text-ink-primary">
                       {detail.last_error}
                     </pre>
                   </div>
                 </div>
               )}
 
-              {/* Quick status transition panel */}
-              <div className="panel-surface rounded-xl p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-secondary">
-                    Alterar Status Manualmente
-                  </h3>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {QUICK_STATUS_ACTIONS.map((st) => (
-                      <button
-                        key={st}
-                        type="button"
-                        disabled={updatingStatus || detail.status === st}
-                        onClick={() => void handleStatusUpdate(st)}
-                        className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${JOB_STATUS_META[st].badgeClass} hover:brightness-110`}
-                      >
-                        {JOB_STATUS_META[st].label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+              {/* Unified status control */}
+              <div className="panel-surface rounded-[var(--radius-card)] p-4">
+                <h3 className="text-[11px] font-medium uppercase tracking-wider text-ink-secondary">
+                  Atualizar Status
+                </h3>
 
-                <div className="mt-3 flex flex-wrap items-center gap-2">
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
                   <Select
                     value={statusDraft}
                     onChange={(e) =>
@@ -634,7 +852,7 @@ export function JobsPage({
                     }
                     disabled={updatingStatus}
                     aria-label="Selecionar novo status"
-                    className="min-w-[235px] rounded-lg border border-border bg-base px-2.5 py-1.5 text-xs text-ink focus:border-accent-blue focus:outline-none"
+                    className="min-w-[225px] rounded-[var(--radius-control)] border border-hairline-strong bg-canvas px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
                   >
                     {JOB_STATUSES.map((st) => (
                       <option key={st} value={st}>
@@ -647,30 +865,31 @@ export function JobsPage({
                     type="text"
                     value={statusNotes}
                     onChange={(e) => setStatusNotes(e.target.value)}
-                    placeholder="Notas opcionais da alteração..."
+                    placeholder="Nota opcional..."
                     disabled={updatingStatus}
-                    className="min-w-[180px] flex-1 rounded-lg border border-border bg-base px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-muted focus:border-accent-blue focus:outline-none"
+                    className="min-w-[180px] flex-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                   />
 
                   <button
                     type="button"
-                    disabled={updatingStatus}
+                    disabled={!canSaveStatus}
                     onClick={() => void handleStatusUpdate(statusDraft)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-accent-blue px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-500 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3.5 py-1.5 text-xs font-medium text-canvas transition-colors hover:bg-ink-primary/90 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     {updatingStatus && (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     )}
-                    <span>Aplicar Status</span>
+                    <span>Salvar</span>
                   </button>
                 </div>
 
                 {actionFeedback && (
                   <p
-                    className={`mt-2 text-xs ${actionFeedback.kind === "ok"
-                      ? "text-emerald-300"
-                      : "text-rose-300"
-                      }`}
+                    className={`mt-2 text-xs ${
+                      actionFeedback.kind === "ok"
+                        ? "text-status-ok"
+                        : "text-status-err"
+                    }`}
                   >
                     {actionFeedback.text}
                   </p>
@@ -679,17 +898,17 @@ export function JobsPage({
 
               {/* Inline PDF preview when toggled */}
               {showInlinePdf && detail.has_pdf && (
-                <div className="panel-surface overflow-hidden rounded-xl">
-                  <div className="flex items-center justify-between border-b border-border px-3.5 py-2">
-                    <span className="text-xs font-medium text-ink">
+                <div className="panel-surface overflow-hidden rounded-[var(--radius-card)]">
+                  <div className="flex items-center justify-between border-b border-hairline bg-surface-1 px-4 py-2.5">
+                    <span className="text-xs font-medium text-ink-primary">
                       Preview do Currículo (PDF)
                     </span>
                     <button
                       type="button"
                       onClick={() => void onLaunchBrowser(getJobPdfUrl(detail.id))}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/12 px-2.5 py-1 text-xs font-medium text-cyan-200 transition-colors hover:bg-cyan-500/20"
+                      className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink-primary transition-colors hover:bg-surface-3"
                     >
-                      <Globe className="h-3.5 w-3.5" />
+                      <Globe className="h-3.5 w-3.5 text-accent" />
                       <span>Abrir no Chromium</span>
                     </button>
                   </div>
@@ -700,59 +919,140 @@ export function JobsPage({
               {/* Triage reasoning & Missing requirements */}
               {(detail.triage_reasoning ||
                 detail.missing_requirements.length > 0) && (
-                  <div className="panel-surface space-y-3 rounded-xl p-4">
-                    {detail.triage_reasoning && (
-                      <div>
-                        <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-secondary">
-                          Análise da Triagem
-                        </h3>
-                        <p className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-ink">
-                          {detail.triage_reasoning}
-                        </p>
-                      </div>
-                    )}
+                <div className="panel-surface space-y-4 rounded-[var(--radius-card)] p-5">
+                  {detail.triage_reasoning && (
+                    <div>
+                      <h3 className="text-[11px] font-medium uppercase tracking-wider text-ink-secondary">
+                        Análise da Triagem
+                      </h3>
+                      <p className="editorial-prose mt-2 whitespace-pre-wrap text-[13px] text-ink-primary">
+                        {detail.triage_reasoning}
+                      </p>
+                    </div>
+                  )}
 
-                    {detail.missing_requirements.length > 0 && (
-                      <div>
-                        <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-secondary">
-                          Requisitos Ausentes ({detail.missing_requirements.length})
-                        </h3>
-                        <div className="mt-1.5 flex flex-wrap gap-1.5">
-                          {detail.missing_requirements.map((req, idx) => (
-                            <span
-                              key={`${req}-${idx}`}
-                              className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-200"
-                            >
-                              {req}
-                            </span>
-                          ))}
-                        </div>
+                  {detail.missing_requirements.length > 0 && (
+                    <div>
+                      <h3 className="text-[11px] font-medium uppercase tracking-wider text-ink-secondary">
+                        Requisitos Ausentes ({detail.missing_requirements.length})
+                      </h3>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {detail.missing_requirements.map((req, idx) => (
+                          <span
+                            key={`${req}-${idx}`}
+                            className="rounded-[var(--radius-control)] border border-status-warn/30 bg-status-warn/10 px-2 py-0.5 text-[11px] text-status-warn"
+                          >
+                            {req}
+                          </span>
+                        ))}
                       </div>
-                    )}
-                  </div>
-                )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* ATS Details */}
               {detail.ats_details &&
                 Object.keys(detail.ats_details).length > 0 && (
-                  <div className="panel-surface rounded-xl p-4">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-secondary">
-                      Detalhes ATS
-                    </h3>
-                    <pre className="mt-2 max-h-60 overflow-auto rounded-lg border border-border bg-base p-3 font-mono text-[11px] leading-relaxed text-ink-secondary">
-                      {JSON.stringify(detail.ats_details, null, 2)}
-                    </pre>
+                  <div className="panel-surface rounded-[var(--radius-card)] p-5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-baseline gap-2.5">
+                        <h3 className="text-[11px] font-medium uppercase tracking-wider text-ink-secondary">
+                          Detalhes ATS
+                        </h3>
+                        {parsedAts.overallScore !== null && (
+                          <span className="tabular-data text-xs font-medium text-accent">
+                            {formatScore(parsedAts.overallScore)}/100
+                          </span>
+                        )}
+                      </div>
+
+                      {hasVisualAts && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAtsJson((v) => !v)}
+                          className={`inline-flex items-center gap-1 rounded-[var(--radius-control)] border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                            showAtsJson
+                              ? "border-accent/50 bg-accent-subtle text-accent"
+                              : "border-hairline bg-surface-2 text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
+                          }`}
+                        >
+                          <Code2 className="h-3 w-3" />
+                          <span>JSON</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {showAtsJson || !hasVisualAts ? (
+                      <div className="mt-3">
+                        <EditorialJsonView
+                          data={detail.ats_details}
+                          className="max-h-72 overflow-y-auto"
+                        />
+                      </div>
+                    ) : (
+                      <div className="mt-3.5 space-y-4">
+                        {parsedAts.subScores.length > 0 && (
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            {parsedAts.subScores.map((item) => {
+                              const barColor =
+                                item.pct >= 75
+                                  ? "bg-status-ok"
+                                  : item.pct >= 50
+                                    ? "bg-accent"
+                                    : "bg-status-warn";
+                              return (
+                                <div key={item.key} className="space-y-1.5">
+                                  <div className="flex items-baseline justify-between gap-2 text-xs">
+                                    <span className="truncate text-ink-secondary">
+                                      {item.label}
+                                    </span>
+                                    <span className="tabular-data shrink-0 font-medium text-ink-primary">
+                                      {formatScore(item.value)}%
+                                    </span>
+                                  </div>
+                                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-3">
+                                    <div
+                                      className={`h-full rounded-full transition-all ${barColor}`}
+                                      style={{ width: `${item.pct}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {parsedAts.missingKeywords.length > 0 && (
+                          <div className="border-t border-hairline pt-3.5">
+                            <div className="text-[11px] font-medium uppercase tracking-wider text-ink-muted">
+                              Keywords Ausentes ({parsedAts.missingKeywords.length})
+                            </div>
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {parsedAts.missingKeywords.map((kw, idx) => (
+                                <span
+                                  key={`${kw}-${idx}`}
+                                  className="rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[11px] text-ink-secondary"
+                                >
+                                  {kw}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
               {/* Full raw_jd */}
-              <div className="panel-surface rounded-xl p-4">
-                <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="panel-surface rounded-[var(--radius-card)] p-5">
+                <div className="mb-3 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-secondary">
+                    <h3 className="text-[11px] font-medium uppercase tracking-wider text-ink-secondary">
                       Descrição da Vaga (JD)
                     </h3>
-                    <span className="tabular-nums-mono text-[10.5px] text-ink-muted">
+                    <span className="tabular-nums-mono text-[10.5px] text-ink-meta">
                       {detail.raw_jd_length} caracteres
                     </span>
                   </div>
@@ -760,12 +1060,12 @@ export function JobsPage({
                     <button
                       type="button"
                       onClick={() => void handleCopyJd()}
-                      className="inline-flex items-center gap-1 rounded-md border border-border bg-elevated px-2 py-1 text-[11px] text-ink-secondary transition-colors hover:bg-hover hover:text-ink"
+                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1 text-[11px] text-ink-secondary transition-colors hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary"
                     >
                       {copiedJd ? (
                         <>
-                          <Check className="h-3 w-3 text-accent-emerald" />
-                          <span>Copiado</span>
+                          <Check className="h-3 w-3 text-status-ok" />
+                          <span className="text-status-ok">Copiado</span>
                         </>
                       ) : (
                         <>
@@ -778,11 +1078,13 @@ export function JobsPage({
                 </div>
 
                 {detail.raw_jd ? (
-                  <div className="max-h-[480px] overflow-y-auto rounded-lg border border-border bg-base p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-ink">
-                    {detail.raw_jd}
+                  <div className="max-h-[520px] overflow-y-auto rounded-[var(--radius-control)] border border-hairline bg-canvas p-4">
+                    <div className="editorial-prose whitespace-pre-wrap text-[13px] text-ink-primary">
+                      {detail.raw_jd}
+                    </div>
                   </div>
                 ) : (
-                  <div className="rounded-lg border border-dashed border-border bg-base/40 p-4 text-center text-xs text-ink-muted">
+                  <div className="rounded-[var(--radius-control)] border border-dashed border-hairline bg-canvas/60 p-4 text-center text-xs text-ink-muted">
                     Descrição da vaga ainda não coletada.
                   </div>
                 )}

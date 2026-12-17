@@ -38,15 +38,15 @@ const STATUS_BADGE: Record<
 > = {
   PENDING: {
     label: "Pendente",
-    className: "border-cyan-500/35 bg-cyan-500/15 text-cyan-300",
+    className: "border-status-info/35 bg-status-info/14 text-[#9bb8d4]",
   },
   ANSWERED: {
     label: "Respondida",
-    className: "border-emerald-500/35 bg-emerald-500/15 text-emerald-300",
+    className: "border-status-ok/35 bg-status-ok/14 text-[#86bd99]",
   },
   IGNORED: {
     label: "Ignorada",
-    className: "border-border-strong bg-elevated text-ink-muted",
+    className: "border-hairline bg-surface-2 text-ink-muted",
   },
 };
 
@@ -310,9 +310,9 @@ export function QuestionsPage({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Header toolbar */}
-      <div className="shrink-0 space-y-3 border-b border-border bg-surface/60 px-5 py-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
+      <div className="shrink-0 space-y-3 border-b border-hairline bg-surface-1/60 px-5 pt-3 pb-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-4 border-b border-hairline">
             {STATUS_TABS.map((tab) => {
               const active = statusFilter === tab.id;
               const badgeCount =
@@ -322,14 +322,14 @@ export function QuestionsPage({
                   key={tab.id}
                   type="button"
                   onClick={() => setStatusFilter(tab.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1.5 border-b-2 pb-2 text-xs font-medium transition-colors -mb-px ${
                     active
-                      ? "border-blue-500/40 bg-blue-500/15 text-blue-200"
-                      : "border-border bg-elevated/60 text-ink-secondary hover:bg-hover hover:text-ink"
+                      ? "border-accent text-ink-primary"
+                      : "border-transparent text-ink-secondary hover:text-ink-primary"
                   }`}
                 >
                   <span>{tab.label}</span>
-                  <span className="tabular-nums-mono rounded bg-base/70 px-1.5 py-0.5 text-[10px]">
+                  <span className="tabular-data text-[11px] text-ink-muted">
                     {badgeCount}
                   </span>
                 </button>
@@ -345,14 +345,14 @@ export function QuestionsPage({
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder="Buscar pergunta ou resposta (FTS5)..."
-                className="w-64 rounded-lg border border-border-strong bg-base py-1.5 pl-8 pr-3 text-xs text-ink placeholder:text-ink-muted focus:border-accent-blue focus:outline-none"
+                className="w-64 rounded-[var(--radius-control)] border border-hairline bg-canvas py-1.5 pl-8 pr-3 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
               />
             </div>
 
             <button
               type="button"
               onClick={() => setShowCreate((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-accent-blue px-2.5 py-1.5 text-xs font-medium text-white hover:bg-blue-500"
+              className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3 py-1.5 text-xs font-medium text-canvas transition-opacity hover:opacity-90"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>Nova pergunta</span>
@@ -363,14 +363,14 @@ export function QuestionsPage({
               onClick={() => void fetchQuestions()}
               disabled={loading}
               title="Recarregar"
-              className="inline-flex items-center justify-center rounded-lg border border-border-strong bg-elevated p-1.5 text-ink-secondary hover:bg-hover hover:text-ink disabled:opacity-50"
+              className="inline-flex items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-surface-2 p-1.5 text-ink-secondary hover:border-hairline-strong hover:text-ink-primary disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             </button>
           </div>
         </div>
 
-        <p className="text-[11px] text-ink-muted">
+        <p className="editorial-prose text-[11.5px] text-ink-muted">
           Perguntas abertas capturadas automaticamente pelo agente durante candidaturas.
           Respostas salvas aqui complementam <code className="font-mono text-ink-secondary">open_questions</code> do{" "}
           <code className="font-mono text-ink-secondary">perfil.json</code> e são reutilizadas em perguntas iguais ou similares.
@@ -378,10 +378,10 @@ export function QuestionsPage({
 
         {feedback && (
           <div
-            className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
+            className={`flex items-center gap-2 rounded-[var(--radius-control)] border px-3 py-2 text-xs ${
               feedback.kind === "ok"
-                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
-                : "border-rose-500/35 bg-rose-500/10 text-rose-200"
+                ? "border-status-ok/35 bg-status-ok/12 text-[#86bd99]"
+                : "border-status-err/35 bg-status-err/12 text-[#e49691]"
             }`}
           >
             {feedback.kind === "ok" ? (
@@ -394,8 +394,8 @@ export function QuestionsPage({
         )}
 
         {showCreate && (
-          <div className="space-y-2.5 rounded-xl border border-blue-500/30 bg-elevated/80 p-3.5">
-            <div className="text-xs font-semibold text-ink">
+          <div className="space-y-2.5 rounded-[var(--radius-card)] border border-hairline-strong bg-surface-2 p-4">
+            <div className="text-xs font-medium text-ink-primary">
               Adicionar pergunta &amp; resposta manualmente
             </div>
             <input
@@ -403,14 +403,14 @@ export function QuestionsPage({
               value={newQuestion}
               onChange={(e) => setNewQuestion(e.target.value)}
               placeholder="Ex.: Why do you want to work remotely with an international team?"
-              className="w-full rounded-lg border border-border-strong bg-base px-3 py-1.5 text-xs text-ink placeholder:text-ink-muted focus:border-accent-blue focus:outline-none"
+              className="w-full rounded-[var(--radius-control)] border border-hairline bg-canvas px-3 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
             />
             <textarea
               rows={3}
               value={newAnswer}
               onChange={(e) => setNewAnswer(e.target.value)}
               placeholder="Resposta aprovada (deixe em branco para salvar como Pendente)..."
-              className="w-full rounded-lg border border-border-strong bg-base px-3 py-1.5 text-xs text-ink placeholder:text-ink-muted focus:border-accent-blue focus:outline-none"
+              className="w-full rounded-[var(--radius-control)] border border-hairline bg-canvas px-3 py-1.5 text-xs leading-[1.65] text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -419,21 +419,21 @@ export function QuestionsPage({
                   value={newCategory}
                   onChange={(e) => setNewCategory(e.target.value)}
                   placeholder="Categoria (ex.: motivacao, tecnico)"
-                  className="w-48 rounded-lg border border-border-strong bg-base px-2.5 py-1 text-xs text-ink placeholder:text-ink-muted focus:border-accent-blue focus:outline-none"
+                  className="w-48 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                 />
                 <input
                   type="text"
                   value={newLanguage}
                   onChange={(e) => setNewLanguage(e.target.value)}
                   placeholder="Idioma (pt-BR / en)"
-                  className="w-28 rounded-lg border border-border-strong bg-base px-2.5 py-1 text-xs text-ink placeholder:text-ink-muted focus:border-accent-blue focus:outline-none"
+                  className="w-28 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                 />
               </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setShowCreate(false)}
-                  className="rounded-lg border border-border-strong bg-base px-2.5 py-1 text-xs text-ink-secondary hover:text-ink"
+                  className="rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1 text-xs text-ink-secondary hover:text-ink-primary"
                 >
                   Cancelar
                 </button>
@@ -441,7 +441,7 @@ export function QuestionsPage({
                   type="button"
                   disabled={creating || !newQuestion.trim()}
                   onClick={() => void handleCreate()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-accent-blue px-3 py-1 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3 py-1 text-xs font-medium text-canvas hover:opacity-90 disabled:opacity-50"
                 >
                   {creating ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -457,150 +457,152 @@ export function QuestionsPage({
       </div>
 
       {/* Content */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-5">
-        {error ? (
-          <div className="flex items-center gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 p-4 text-xs text-rose-200">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-        ) : loading && items.length === 0 ? (
-          <div className="flex h-40 items-center justify-center gap-2 text-xs text-ink-muted">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            <span>Carregando perguntas...</span>
-          </div>
-        ) : items.length === 0 ? (
-          <div className="flex h-52 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border-strong bg-surface/40 p-6 text-center">
-            <MessageSquareText className="h-7 w-7 text-ink-muted" />
-            <div className="text-sm font-medium text-ink">
-              Nenhuma pergunta encontrada neste filtro
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+        <div className="mx-auto max-w-4xl">
+          {error ? (
+            <div className="flex items-center gap-2 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 p-4 text-xs text-[#e49691]">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{error}</span>
             </div>
-            <p className="max-w-md text-xs text-ink-muted">
-              Quando o agente encontrar perguntas abertas em formulários durante o{" "}
-              <code className="font-mono text-ink-secondary">apply</code>, elas aparecerão
-              automaticamente aqui ordenadas por recorrência.
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {items.map((item) => {
-              const draft = getDraft(item);
-              const badge = STATUS_BADGE[item.status];
-              const isBusy = busyId === item.id;
-              return (
-                <div
-                  key={item.id}
-                  className="rounded-xl border border-border bg-surface p-4 shadow-xs"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium text-ink">
-                        {item.question_text}
-                      </p>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${badge.className}`}
-                        >
-                          {badge.label}
-                        </span>
-                        <span className="tabular-nums-mono rounded-full border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 text-[10px] font-semibold text-blue-200">
-                          Vista {item.times_seen}x
-                        </span>
-                        {item.last_company && (
-                          <span className="rounded border border-border bg-elevated px-1.5 py-0.5 text-[10px] text-ink-secondary">
-                            Última empresa: {item.last_company}
+          ) : loading && items.length === 0 ? (
+            <div className="flex h-40 items-center justify-center gap-2 text-xs text-ink-muted">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              <span>Carregando perguntas...</span>
+            </div>
+          ) : items.length === 0 ? (
+            <div className="flex h-52 flex-col items-center justify-center gap-2 rounded-[var(--radius-card)] border border-dashed border-hairline bg-surface-1/40 p-6 text-center">
+              <MessageSquareText className="h-6 w-6 text-ink-muted" />
+              <div className="text-sm font-medium text-ink-primary">
+                Nenhuma pergunta encontrada neste filtro
+              </div>
+              <p className="editorial-prose text-xs text-ink-muted">
+                Quando o agente encontrar perguntas abertas em formulários durante o{" "}
+                <code className="font-mono text-ink-secondary">apply</code>, elas aparecerão
+                automaticamente aqui ordenadas por recorrência.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-hairline border-y border-hairline">
+              {items.map((item) => {
+                const draft = getDraft(item);
+                const badge = STATUS_BADGE[item.status];
+                const isBusy = busyId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    className="py-5"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="editorial-prose text-sm font-medium text-ink-primary">
+                          {item.question_text}
+                        </p>
+                        <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
+                          <span
+                            className={`rounded-[var(--radius-control)] border px-2 py-0.5 text-[10px] font-medium ${badge.className}`}
+                          >
+                            {badge.label}
                           </span>
-                        )}
-                        <span>Última vez: {formatDateTime(item.last_seen_at)}</span>
+                          <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[10px] text-ink-secondary">
+                            Vista {item.times_seen}x
+                          </span>
+                          {item.last_company && (
+                            <span className="rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-1.5 py-0.5 text-[10px] text-ink-secondary">
+                              Última empresa: {item.last_company}
+                            </span>
+                          )}
+                          <span>Última vez: {formatDateTime(item.last_seen_at)}</span>
+                        </div>
                       </div>
-                    </div>
 
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {item.status !== "IGNORED" ? (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleSetStatus(item, "IGNORED")}
-                          title="Ignorar pergunta"
-                          className="inline-flex items-center gap-1 rounded-lg border border-border-strong bg-elevated px-2 py-1 text-[11px] text-ink-secondary hover:bg-hover hover:text-ink disabled:opacity-50"
-                        >
-                          <EyeOff className="h-3 w-3" />
-                          <span>Ignorar</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleSetStatus(item, "PENDING")}
-                          title="Reabrir como pendente"
-                          className="inline-flex items-center gap-1 rounded-lg border border-border-strong bg-elevated px-2 py-1 text-[11px] text-ink-secondary hover:bg-hover hover:text-ink disabled:opacity-50"
-                        >
-                          <RotateCcw className="h-3 w-3" />
-                          <span>Reabrir</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleDelete(item)}
-                        title="Excluir pergunta"
-                        className="inline-flex items-center justify-center rounded-lg border border-rose-500/30 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="mt-3 space-y-2">
-                    <textarea
-                      rows={3}
-                      value={draft.answer}
-                      onChange={(e) =>
-                        patchDraft(item, { answer: e.target.value })
-                      }
-                      placeholder="Escreva sua resposta aprovada (o agente poderá reutilizar ou adaptar veridicamente em perguntas iguais ou similares)..."
-                      className="w-full rounded-lg border border-border-strong bg-base px-3 py-2 text-xs text-ink placeholder:text-ink-muted focus:border-accent-blue focus:outline-none"
-                    />
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          value={draft.category}
-                          onChange={(e) =>
-                            patchDraft(item, { category: e.target.value })
-                          }
-                          placeholder="Categoria"
-                          className="w-36 rounded-lg border border-border-strong bg-base px-2.5 py-1 text-[11px] text-ink placeholder:text-ink-muted focus:border-accent-blue focus:outline-none"
-                        />
-                        <input
-                          type="text"
-                          value={draft.language}
-                          onChange={(e) =>
-                            patchDraft(item, { language: e.target.value })
-                          }
-                          placeholder="Idioma"
-                          className="w-24 rounded-lg border border-border-strong bg-base px-2.5 py-1 text-[11px] text-ink placeholder:text-ink-muted focus:border-accent-blue focus:outline-none"
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleSaveAnswer(item)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-600/90 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-                      >
-                        {isBusy ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {item.status !== "IGNORED" ? (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleSetStatus(item, "IGNORED")}
+                            title="Ignorar pergunta"
+                            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-1 text-[11px] text-ink-secondary hover:border-hairline-strong hover:text-ink-primary disabled:opacity-50"
+                          >
+                            <EyeOff className="h-3 w-3" />
+                            <span>Ignorar</span>
+                          </button>
                         ) : (
-                          <Save className="h-3.5 w-3.5" />
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleSetStatus(item, "PENDING")}
+                            title="Reabrir como pendente"
+                            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-1 text-[11px] text-ink-secondary hover:border-hairline-strong hover:text-ink-primary disabled:opacity-50"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>Reabrir</span>
+                          </button>
                         )}
-                        <span>Salvar resposta</span>
-                      </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleDelete(item)}
+                          title="Excluir pergunta"
+                          className="inline-flex items-center justify-center rounded-[var(--radius-control)] border border-status-err/30 bg-status-err/10 p-1.5 text-[#e49691] hover:bg-status-err/20 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 max-w-[65ch] space-y-2.5">
+                      <textarea
+                        rows={3}
+                        value={draft.answer}
+                        onChange={(e) =>
+                          patchDraft(item, { answer: e.target.value })
+                        }
+                        placeholder="Escreva sua resposta aprovada (o agente poderá reutilizar ou adaptar veridicamente em perguntas iguais ou similares)..."
+                        className="w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-2 text-[13px] leading-[1.65] text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={draft.category}
+                            onChange={(e) =>
+                              patchDraft(item, { category: e.target.value })
+                            }
+                            placeholder="Categoria"
+                            className="w-36 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1 text-[11px] text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+                          />
+                          <input
+                            type="text"
+                            value={draft.language}
+                            onChange={(e) =>
+                              patchDraft(item, { language: e.target.value })
+                            }
+                            placeholder="Idioma"
+                            className="w-24 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1 text-[11px] text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleSaveAnswer(item)}
+                          className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3 py-1.5 text-xs font-medium text-canvas hover:opacity-90 disabled:opacity-50"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Save className="h-3.5 w-3.5" />
+                          )}
+                          <span>Salvar resposta</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
