@@ -506,6 +506,18 @@ export default function App() {
     setActiveView("sessions");
   }, []);
 
+  // Global keyboard shortcut: Ctrl+` toggles LiveLogDrawer
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === "`" || e.code === "Backquote")) {
+        e.preventDefault();
+        setLogDrawerOpen((open) => !open);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const hitlCount = summary?.counts.HITL_PENDING ?? 0;
   const pendingQuestionsCount = summary?.pending_questions ?? 0;
   const totalJobs = summary?.total_jobs ?? 0;
@@ -513,7 +525,7 @@ export default function App() {
     selectedSessionId ?? pipeline?.active?.session_id ?? null;
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-base text-ink">
+    <div className="flex h-full w-full overflow-hidden bg-canvas text-ink-primary">
       <Sidebar
         activeView={activeView}
         onSelectView={setActiveView}
@@ -525,7 +537,9 @@ export default function App() {
         inTauri={inTauri}
         restartingBackend={restartingBackend}
         pipelineRunning={Boolean(pipeline?.running)}
+        launchingBrowser={launchingBrowser}
         onRestartBackend={() => void handleRestartBackend()}
+        onLaunchChromium={() => void handleLaunchBrowser().catch(() => {})}
       />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -561,6 +575,7 @@ export default function App() {
           {activeView === "jobs" && (
             <JobsPage
               initialStatus={jobsInitialStatus}
+              summary={summary}
               refreshSignal={refreshSignal}
               onLaunchBrowser={(url) => handleLaunchBrowser(url)}
               onSummaryChanged={handleSummaryChanged}
@@ -598,30 +613,30 @@ export default function App() {
           {toast && (
             <div
               role="status"
-              className={`panel-elevated absolute bottom-4 right-4 z-30 flex max-w-sm items-start gap-2.5 rounded-xl p-3 shadow-2xl ${
+              className={`panel-elevated absolute bottom-4 right-4 z-30 flex max-w-sm items-start gap-2.5 rounded-[var(--radius-card)] p-3.5 shadow-2xl shadow-black/60 ${
                 toast.kind === "error"
-                  ? "border-rose-500/45"
+                  ? "border-status-err/45"
                   : toast.kind === "warning"
-                    ? "border-amber-500/45"
+                    ? "border-status-warn/45"
                     : toast.kind === "success"
-                      ? "border-emerald-500/45"
-                      : "border-blue-500/40"
+                      ? "border-status-ok/45"
+                      : "border-hairline-strong"
               }`}
             >
               {toast.kind === "error" ? (
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-accent-rose" />
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-status-err" />
               ) : toast.kind === "warning" ? (
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-accent-amber" />
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-status-warn" />
               ) : toast.kind === "success" ? (
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent-emerald" />
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-status-ok" />
               ) : (
-                <Info className="mt-0.5 h-4 w-4 shrink-0 text-accent-blue" />
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
               )}
 
               <div className="min-w-0 flex-1 text-xs">
-                <div className="font-semibold text-ink">{toast.title}</div>
+                <div className="font-medium text-ink-primary">{toast.title}</div>
                 {toast.body && (
-                  <p className="mt-0.5 line-clamp-2 text-[11px] text-ink-secondary">
+                  <p className="mt-0.5 line-clamp-2 text-[11.5px] text-ink-secondary">
                     {toast.body}
                   </p>
                 )}
@@ -632,7 +647,7 @@ export default function App() {
                       toast.onAction?.();
                       setToast(null);
                     }}
-                    className="mt-1.5 rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25"
+                    className="mt-2 rounded-[var(--radius-control)] border border-status-warn/40 bg-status-warn/15 px-2 py-0.5 text-[11px] font-medium text-[#deb16a] hover:bg-status-warn/25"
                   >
                     {toast.actionLabel}
                   </button>
@@ -643,7 +658,7 @@ export default function App() {
                 type="button"
                 onClick={() => setToast(null)}
                 aria-label="Fechar notificação"
-                className="shrink-0 text-ink-muted hover:text-ink"
+                className="shrink-0 text-ink-muted hover:text-ink-primary"
               >
                 <X className="h-3.5 w-3.5" />
               </button>

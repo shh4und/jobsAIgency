@@ -1,53 +1,75 @@
 @import "tailwindcss";
 
 @theme {
-  /* Core dark IDE-inspired surfaces */
-  --color-base: #0c0f14;
-  --color-surface: #131720;
-  --color-elevated: #1b2130;
-  --color-hover: #222a3d;
-  --color-border: #232b3b;
-  --color-border-strong: #323e56;
+  /* Superfícies Dark Editorial */
+  --color-canvas: #0d0d0c;
+  --color-surface-1: #151513;
+  --color-surface-2: #1e1d1a;
+  --color-surface-3: #272622;
 
-  /* Ink hierarchy */
-  --color-ink: #e6edf7;
-  --color-ink-secondary: #98a4bc;
-  --color-ink-muted: #64718a;
+  /* Bordas */
+  --color-hairline: rgba(236, 234, 228, 0.08);
+  --color-hairline-strong: rgba(236, 234, 228, 0.16);
 
-  /* Status & accent tokens */
-  --color-accent-blue: #3b82f6;
-  --color-accent-emerald: #10b981;
-  --color-accent-amber: #f59e0b;
-  --color-accent-rose: #f43f5e;
-  --color-accent-violet: #8b5cf6;
-  --color-accent-cyan: #06b6d4;
+  /* Tipografia */
+  --color-ink-primary: #eceae4;
+  --color-ink-secondary: #9e9a91;
+  --color-ink-muted: #6e6a63;
+  --color-ink-meta: #8a867e;
 
-  /* Typography */
-  --font-sans: "Inter", "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  /* Acento e Semântica dessaturada */
+  --color-accent: #d4824a;
+  --color-accent-subtle: rgba(212, 130, 74, 0.12);
+  --color-status-ok: #5e9e76;
+  --color-status-warn: #c99543;
+  --color-status-err: #c75d57;
+  --color-status-info: #6b8cae;
+
+  /* Aliases legados mapeados para Dark Editorial durante transição */
+  --color-base: #0d0d0c;
+  --color-surface: #151513;
+  --color-elevated: #1e1d1a;
+  --color-hover: #272622;
+  --color-border: rgba(236, 234, 228, 0.08);
+  --color-border-strong: rgba(236, 234, 228, 0.16);
+  --color-ink: #eceae4;
+  --color-accent-blue: #d4824a;
+  --color-accent-emerald: #5e9e76;
+  --color-accent-amber: #c99543;
+  --color-accent-rose: #c75d57;
+  --color-accent-violet: #8b7ba8;
+  --color-accent-cyan: #6b8cae;
+
+  /* Famílias de Fonte */
+  --font-editorial: "Newsreader Variable", "Newsreader", "Source Serif 4", Georgia, serif;
+  --font-sans: "Inter Variable", "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", "IBM Plex Mono", ui-monospace, monospace;
+
+  /* Raios contidos */
+  --radius-card: 6px;
+  --radius-control: 4px;
 }
 
 :root {
   color-scheme: dark;
 
-  --bg-base: #0c0f14;
-  --bg-surface: #131720;
-  --bg-elevated: #1b2130;
-  --bg-hover: #222a3d;
+  --bg-canvas: #0d0d0c;
+  --bg-surface-1: #151513;
+  --bg-surface-2: #1e1d1a;
+  --bg-surface-3: #272622;
 
-  --border-hairline: #232b3b;
-  --border-strong: #323e56;
+  --border-hairline: rgba(236, 234, 228, 0.08);
+  --border-strong: rgba(236, 234, 228, 0.16);
 
-  --text-primary: #e6edf7;
-  --text-secondary: #98a4bc;
-  --text-muted: #64718a;
+  --text-primary: #eceae4;
+  --text-secondary: #9e9a91;
+  --text-muted: #6e6a63;
 
-  --accent-blue: #3b82f6;
-  --accent-emerald: #10b981;
-  --accent-amber: #f59e0b;
-  --accent-rose: #f43f5e;
-  --accent-violet: #8b5cf6;
-  --accent-cyan: #06b6d4;
+  --accent-editorial: #d4824a;
+  --status-ok: #5e9e76;
+  --status-warn: #c99543;
+  --status-err: #c75d57;
+  --status-info: #6b8cae;
 }
 
 @layer base {
@@ -57,15 +79,16 @@
     height: 100%;
     margin: 0;
     padding: 0;
-    background-color: var(--bg-base);
-    color: var(--text-primary);
+    background-color: var(--color-canvas);
+    color: var(--color-ink-primary);
     font-family: var(--font-sans);
+    text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
   * {
-    border-color: var(--border-hairline);
+    border-color: var(--color-hairline);
   }
 
   code,
@@ -76,14 +99,13 @@
   }
 
   :focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--accent-blue) 75%, transparent);
+    outline: 1.5px solid color-mix(in srgb, var(--color-accent) 85%, transparent);
     outline-offset: 1px;
   }
 }
 
 /* ---------- Form controls (global, theme-consistent) ---------- */
 @layer base {
-  /* Number inputs: remove tiny spinner arrows (easy to misclick) */
   input[type="number"]::-webkit-outer-spin-button,
   input[type="number"]::-webkit-inner-spin-button {
     -webkit-appearance: none;
@@ -94,7 +116,6 @@
     appearance: textfield;
   }
 
-  /* Checkboxes */
   input[type="checkbox"] {
     -webkit-appearance: none;
     appearance: none;
@@ -104,47 +125,46 @@
     margin: 0;
     display: inline-grid;
     place-content: center;
-    border: 1.5px solid var(--border-strong);
-    border-radius: 0.3rem;
-    background-color: var(--bg-base);
+    border: 1.5px solid var(--color-hairline-strong);
+    border-radius: var(--radius-control);
+    background-color: var(--color-canvas);
     cursor: pointer;
     transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
   }
   input[type="checkbox"]::before {
     content: "";
-    width: 0.6rem;
-    height: 0.6rem;
+    width: 0.58rem;
+    height: 0.58rem;
     transform: scale(0);
     transition: transform 120ms ease;
-    background-color: #fff;
+    background-color: var(--color-canvas);
     clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
   }
   input[type="checkbox"]:hover:not(:disabled) {
-    border-color: var(--accent-blue);
+    border-color: var(--color-accent);
   }
   input[type="checkbox"]:checked {
-    background-color: var(--accent-blue);
-    border-color: var(--accent-blue);
+    background-color: var(--color-accent);
+    border-color: var(--color-accent);
   }
   input[type="checkbox"]:checked::before {
     transform: scale(1);
   }
   input[type="checkbox"]:focus-visible {
     outline: none;
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-blue) 35%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 40%, transparent);
   }
   input[type="checkbox"]:disabled {
     cursor: not-allowed;
     opacity: 0.5;
   }
 
-  /* Selects */
   select {
     -webkit-appearance: none;
     appearance: none;
-    background-color: var(--bg-base);
-    color: var(--text-primary);
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2398a4bc' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+    background-color: var(--color-canvas);
+    color: var(--color-ink-primary);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239e9a91' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 0.6rem center;
     background-size: 0.75rem;
@@ -156,16 +176,16 @@
   }
   select option,
   select optgroup {
-    background-color: var(--bg-elevated);
-    color: var(--text-primary);
+    background-color: var(--color-surface-2);
+    color: var(--color-ink-primary);
   }
   select option:checked {
-    background-color: var(--bg-hover);
-    color: var(--text-primary);
+    background-color: var(--color-surface-3);
+    color: var(--color-ink-primary);
   }
 }
 
-/* Crisp dark scrollbars */
+/* Warm charcoal scrollbars */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -176,30 +196,41 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #263042;
+  background: #2c2a26;
   border-radius: 9999px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #384660;
+  background: #423f39;
   border: 2px solid transparent;
   background-clip: content-box;
 }
 
-/* Utility classes for logs, scores, and IDs */
+/* Utility classes for logs, scores, and editorial prose */
+.tabular-data {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1, "cv05" 1;
+}
+
 .tabular-nums-mono {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1, "cv05" 1;
+}
+
+.editorial-prose {
+  max-width: 65ch;
+  line-height: 1.65;
 }
 
 .panel-surface {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
+  background-color: var(--color-surface-1);
+  border: 1px solid var(--color-hairline);
 }
 
 .panel-elevated {
-  background-color: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
+  background-color: var(--color-surface-2);
+  border: 1px solid var(--color-hairline-strong);
 }
