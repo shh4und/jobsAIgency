@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Self
@@ -30,7 +30,7 @@ from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlun
 import httpx
 from bs4 import BeautifulSoup
 
-from src.config import Settings, SourcePlatform
+from src.config import Settings, SourcePlatform, match_excluded_title, matches_included_title
 
 logger = logging.getLogger(__name__)
 
@@ -49,8 +49,10 @@ _BLOCKED_HOSTS: tuple[str, ...] = (
     "facebook.com", "fb.com", "fb.me", "instagram.com", "twitter.com", "x.com",
     "t.co", "youtube.com", "youtu.be", "tiktok.com", "pinterest.com", "threads.net",
     "whatsapp.com", "wa.me", "t.me", "discord.gg", "apps.apple.com",
-    "itunes.apple.com", "play.google.com", "support.google.com",
-    "accounts.google.com", "policies.google.com",
+    "itunes.apple.com", "play.google.com", "apps.microsoft.com",
+    "support.google.com", "accounts.google.com", "policies.google.com",
+    "mercadopago.com.br", "mercadolivre.com.br", "mercadolivre.com",
+    "pulses.com.br", "cts.indeed.com",
 )
 
 # Regex preventivo para paths genéricos de busca/listagem, alertas e área logada.
@@ -62,6 +64,8 @@ _DISCARD_PATH_RE = re.compile(
     r"|/vagas-"
     r"|/member(?:/|$)"
     r"|/vaga/[^?#]*-srch_"
+    r"|/indeedapply/confirmemail/"
+    r"|/cmp(?:/|$)"
     r")",
     re.IGNORECASE,
 )
@@ -247,6 +251,10 @@ def should_discard_url(url: str) -> bool:
     if _host_is(host, "linkedin.com") and "/jobs/" not in path.lower():
         return True
 
+    # No Indeed, descarta raiz vazia (ex.: https://www.indeed.com sem query).
+    if platform is SourcePlatform.INDEED and path in ("", "/") and not parts.query:
+        return True
+
     return False
 
 
@@ -323,7 +331,38 @@ def _is_blocked_anchor(text: str) -> bool:
     return any(phrase in lowered for phrase in _BLOCKED_ANCHOR_PHRASES)
 
 
-def extract_links(html: str) -> list[ExtractedLink]:
+_GENERIC_CTA_ANCHORS: frozenset[str] = frozenset({
+    "ver vaga", "ver vagas", "ver todas as vagas", "ver mais vagas", "ver detalhes",
+    "ver mais", "saiba mais", "candidatar-se", "candidatar-se agora",
+    "candidatura rápida", "candidatura simplificada", "aplicar", "aplicar agora",
+    "apply", "apply now", "easy apply", "quick apply", "view job", "view jobs",
+    "view all jobs", "see job", "see more jobs", "see more", "read more",
+    "learn more", "show more", "click here", "clique aqui", "open", "abrir",
+    "visualizar", "detalhes", "acessar vaga", "ir para a vaga",
+})
+
+
+def _looks_like_job_title_anchor(text: str) -> bool:
+    """Retorna ``True`` quando ``anchor_text`` parece um título de vaga (não um CTA genérico)."""
+    cleaned = " ".join((text or "").split()).strip()
+    if len(cleaned) < 4:
+        return False
+    low = cleaned.casefold()
+    if low.startswith(("http://", "https://", "www.")):
+        return False
+    if low in _GENERIC_CTA_ANCHORS:
+        return False
+    if low.startswith(("ver mais", "ver vaga", "view all", "see all", "see more", "apply ", "candidatar")):
+        return False
+    return any(ch.isalpha() for ch in cleaned)
+
+
+def extract_links(
+    html: str,
+    *,
+    include_patterns: Sequence[str] | None = None,
+    exclude_patterns: Sequence[str] | None = None,
+) -> list[ExtractedLink]:
     """Extrai links http(s) relevantes do HTML (ordem preservada, sem duplicatas)."""
     soup = BeautifulSoup(html, "lxml")
     seen: dict[str, ExtractedLink] = {}
@@ -333,6 +372,14 @@ def extract_links(html: str) -> list[ExtractedLink]:
             continue  # mailto:, tel:, âncoras internas, javascript:
         text = " ".join(anchor.get_text(" ", strip=True).split())
         if _is_blocked_anchor(text) or should_discard_url(href):
+            continue
+        if exclude_patterns and text and match_excluded_title(text, exclude_patterns) is not None:
+            continue
+        if (
+            include_patterns
+            and _looks_like_job_title_anchor(text)
+            and not matches_included_title(text, include_patterns)
+        ):
             continue
         if href not in seen:
             seen[href] = ExtractedLink(url=href, anchor_text=text)
@@ -375,6 +422,8 @@ class LinkResolver:
         max_retries: int = 2,
         skip_network_for_known_jobs: bool = True,
         client: httpx.AsyncClient | None = None,
+        title_include_patterns: Sequence[str] | None = None,
+        title_exclude_patterns: Sequence[str] | None = None,
     ) -> None:
         self._timeout = httpx.Timeout(timeout, connect=connect_timeout)
         self._max_redirects = max_redirects
@@ -384,6 +433,8 @@ class LinkResolver:
         self._external_client = client
         self._client: httpx.AsyncClient | None = client
         self._cache: dict[str, ResolvedLink] = {}
+        self._title_include_patterns = list(title_include_patterns) if title_include_patterns is not None else None
+        self._title_exclude_patterns = list(title_exclude_patterns) if title_exclude_patterns is not None else None
 
     @classmethod
     def from_settings(cls, settings: Settings) -> Self:
@@ -393,6 +444,8 @@ class LinkResolver:
             max_redirects=settings.HTTP_MAX_REDIRECTS,
             max_concurrency=settings.HTTP_MAX_CONCURRENCY,
             max_retries=settings.HTTP_MAX_RETRIES,
+            title_include_patterns=settings.TITLE_INCLUDE_PATTERNS,
+            title_exclude_patterns=settings.TITLE_EXCLUDE_PATTERNS,
         )
 
     async def __aenter__(self) -> Self:
@@ -424,7 +477,11 @@ class LinkResolver:
     # ------------------------------------------------------------------ #
     async def resolve_html(self, html: str) -> HtmlResolutionResult:
         """Extrai e resolve todos os links de um e-mail, deduplicando por canonical_url."""
-        links = extract_links(html)
+        links = extract_links(
+            html,
+            include_patterns=self._title_include_patterns,
+            exclude_patterns=self._title_exclude_patterns,
+        )
         result = HtmlResolutionResult(extracted=len(links))
         resolved = await asyncio.gather(*(self.resolve(link.url) for link in links))
         seen_canonical: set[str] = set()

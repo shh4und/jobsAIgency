@@ -26,6 +26,28 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parent.parent
 
+DEFAULT_TITLE_INCLUDE_PATTERNS: tuple[str, ...] = (
+    r"\bdesenvolvedor(?:a|es)?\b",
+    r"\bdesarrollador(?:a|es)?\b",
+    r"\bdeveloper\b",
+    r"\bdev\b",
+    r"\bprogramador(?:a|es)?\b",
+    r"\bprogrammer\b",
+    r"\bcoding\b",
+    r"\bsoftware\b",
+    r"\b(?:back[\s-]*end|front[\s-]*end|full[\s-]*stack)\b",
+    r"\b(?:forward\s+deployed|graduate)\s+engineer\b",
+    r"\bengenheir[oa](?:\(a\))?\s+de\s+(?:software|dados|ia|ai|cloud|devops|plataforma|sistemas)\b",
+    r"\b(?:ai|ia|ml|machine\s+learning|genai|data|cloud|platform|systems)\s+engineer\b",
+    r"\banalista\s+de\s+(?:sistemas|desenvolvimento|ti|dados|software|qa|testes|automa[cç][aã]o|vibe\s+coding)\b",
+    r"\bcientista\s+(?:de|da)\s+(?:dados|computa[cç][aã]o)\b",
+    r"\b(?:data|computer|research)\s+scientist\b",
+    r"\b(?:devops|sre|site\s+reliability|qa|quality\s+assurance)\b",
+    r"\bgo\s*lang\b",
+    r"\bgo\s+(?:j[uú]nior|jr\.?|pleno|pl\.?)\b",
+    r"\b(?:python|java|javascript|typescript|node\.?js|react|angular|vue|django|fastapi|flask|rust|php|ruby|\.net|c#|sql|aws|cloud|kubernetes)\b",
+)
+
 DEFAULT_TITLE_EXCLUDE_PATTERNS: tuple[str, ...] = (
     r"\bs[eê]nior\b",
     r"\bsr\b\.?",
@@ -37,6 +59,20 @@ DEFAULT_TITLE_EXCLUDE_PATTERNS: tuple[str, ...] = (
     r"\bestagi[aá]ri[oa]s?\b",
     r"\bsuporte\b",
 )
+
+
+def matches_included_title(
+    title: str | None,
+    patterns: Sequence[str] = DEFAULT_TITLE_INCLUDE_PATTERNS,
+) -> bool:
+    """Indica se ``title`` pertence à área configurada em ``TITLE_INCLUDE_PATTERNS``.
+
+    Retorna ``True`` quando ``patterns`` está vazio (filtro desativado) ou quando
+    ``title`` está vazio (fail-open para links sem título conhecido).
+    """
+    if not patterns or not title or not title.strip():
+        return True
+    return any(re.search(pattern, title, flags=re.IGNORECASE) for pattern in patterns)
 
 
 def match_excluded_title(
@@ -99,7 +135,10 @@ class Settings(BaseSettings):
     SCRAPER_MAX_DELAY_SECONDS: float = Field(default=8.0, ge=0.0, le=120.0)
     SCRAPER_NAV_TIMEOUT_MS: int = Field(default=45_000, ge=5_000, le=180_000)
 
-    # Filtro preventivo de títulos (descarta antes do LLM) e corte de triagem
+    # Filtro preventivo de títulos (allowlist da área + exclusões) e corte de triagem
+    TITLE_INCLUDE_PATTERNS: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: list(DEFAULT_TITLE_INCLUDE_PATTERNS)
+    )
     TITLE_EXCLUDE_PATTERNS: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: list(DEFAULT_TITLE_EXCLUDE_PATTERNS)
     )
@@ -157,7 +196,7 @@ class Settings(BaseSettings):
     HTTP_MAX_CONCURRENCY: int = Field(default=8, ge=1, le=64)
     HTTP_MAX_RETRIES: int = Field(default=2, ge=0, le=5)
 
-    @field_validator("TITLE_EXCLUDE_PATTERNS", mode="before")
+    @field_validator("TITLE_INCLUDE_PATTERNS", "TITLE_EXCLUDE_PATTERNS", mode="before")
     @classmethod
     def _parse_title_patterns(cls, value: Any) -> list[str]:
         if isinstance(value, str):
@@ -167,14 +206,14 @@ class Settings(BaseSettings):
             if raw.startswith("["):
                 parsed = json.loads(raw)
                 if not isinstance(parsed, list):
-                    raise ValueError("TITLE_EXCLUDE_PATTERNS JSON deve ser uma lista")
+                    raise ValueError("TITLE_*_PATTERNS JSON deve ser uma lista")
                 items = [str(item).strip() for item in parsed if str(item).strip()]
             else:
                 items = [part.strip() for part in raw.split(",") if part.strip()]
         elif isinstance(value, (list, tuple, set)):
             items = [str(item).strip() for item in value if str(item).strip()]
         else:
-            raise ValueError("TITLE_EXCLUDE_PATTERNS inválido")
+            raise ValueError("TITLE_*_PATTERNS inválido")
 
         for pat in items:
             re.compile(pat, flags=re.IGNORECASE)

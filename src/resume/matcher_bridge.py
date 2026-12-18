@@ -72,7 +72,8 @@ _HEADLINE_PREFIX_RE = re.compile(
 )
 _HEADLINE_PAREN_META_RE = re.compile(
     r"\s*[\(\[]"
-    r"(?:100%\s*)?(?:remoto|remote|h[íi]brido|hibrido|hybrid|presencial|onsite|on-site|"
+    r"(?:100%\s*)?(?:remoto|remote(?:\s+work)?|trabalho\s+remoto|work\s+from\s+home|wfh|"
+    r"h[íi]brido|hibrido|hybrid|presencial|onsite|on-site|"
     r"home\s*office|pj|clt|pcd|afirmativ[ao][^)\]]*|vaga\s+afirmativa[^)\]]*)"
     r"[\)\]]",
     re.IGNORECASE,
@@ -85,7 +86,9 @@ _HEADLINE_TRAILING_LOC_RE = re.compile(
 )
 _HEADLINE_META_SEGMENT_RE = re.compile(
     r"^(?:"
-    r"(?:100%\s*)?(?:remoto|remote|h[íi]brido|hibrido|hybrid|presencial|onsite|on-site|home\s*office|anywhere)"
+    r"(?:100%\s*)?(?:remoto|remote(?:\s+work)?|full(?:y)?\s+remote|trabalho\s+remoto|"
+    r"work\s+from\s+home|wfh|h[íi]brido|hibrido|hybrid|presencial|onsite|on-site|"
+    r"home\s*office|anywhere)"
     r"|pj|clt|clt/pj|pj/clt|freelancer|contractor|b2b|tempor[áa]rio"
     r"|brasil|brazil|latam|am[ée]rica\s+latina"
     r"|s[ãa]o\s+paulo|rio\s+de\s+janeiro|belo\s+horizonte|curitiba|porto\s+alegre|campinas"
@@ -96,6 +99,51 @@ _HEADLINE_META_SEGMENT_RE = re.compile(
     r")$",
     re.IGNORECASE,
 )
+_HEADLINE_NON_COMPANY_TOKENS: frozenset[str] = frozenset(
+    {
+        "python", "go", "golang", "java", "node", "nodejs", "react", "typescript",
+        "javascript", "aws", "gcp", "azure", "sql", "postgres", "postgresql",
+        "mysql", "docker", "kubernetes", "k8s", "linux", "php", "ruby", "rails",
+        "rust", "c#", "dotnet", "angular", "vue", "django", "fastapi", "flask",
+        "spring", "backend", "back-end", "frontend", "front-end", "fullstack",
+        "full-stack", "devops", "sre", "cloud", "data", "dados", "ai", "ia", "ml",
+        "qa", "mobile", "web", "api", "erp", "sap", "crm", "agro",
+        "junior", "júnior", "jr", "pleno", "pl", "mid", "senior", "sênior", "sr",
+        "staff", "lead", "principal", "intern", "estágio", "estagio", "trainee",
+        "dev", "developer", "engineer", "engenheiro", "engenheira", "desenvolvedor",
+        "desenvolvedora", "analista", "arquiteto", "software", "systems", "sistemas",
+        "remoto", "remote", "híbrido", "hibrido", "hybrid", "presencial",
+    }
+)
+
+
+def _norm_company_key(value: str | None) -> str:
+    if not value:
+        return ""
+    cleaned = re.sub(r"[^a-z0-9à-ÿ\s]+", " ", value.casefold())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _is_company_suffix_segment(
+    segment: str,
+    *,
+    company: str | None = None,
+    from_pipe: bool = False,
+) -> bool:
+    seg_norm = _norm_company_key(segment)
+    if not seg_norm:
+        return False
+    comp_norm = _norm_company_key(company)
+    if comp_norm and len(seg_norm) >= 2:
+        if seg_norm == comp_norm:
+            return True
+        if len(seg_norm) >= 3 and (comp_norm.startswith(seg_norm) or seg_norm.startswith(comp_norm)):
+            return True
+    if from_pipe:
+        words = seg_norm.split()
+        if 1 <= len(words) <= 4 and not any(w in _HEADLINE_NON_COMPANY_TOKENS for w in words):
+            return True
+    return False
 _HEADLINE_INVALID_CONTENT_RE = re.compile(
     r"(?:https?://|www\.|@|r\$|\$|€|[!?]|\d{4,})",
     re.IGNORECASE,
@@ -291,6 +339,7 @@ class ResumeBuildReport:
     cvs_built: int = 0
     jobs_failed: int = 0
     jobs_skipped_expired: int = 0
+    jobs_skipped_duplicate: int = 0
     proxy_spawned: bool = False
     backend_spawned: bool = False
     frontend_spawned: bool = False
@@ -522,12 +571,13 @@ def detect_job_language(title: str | None, raw_jd: str | None) -> Literal["pt", 
 def sanitize_headline_title(
     raw_title: str | None,
     *,
+    company: str | None = None,
     exclude_patterns: Sequence[str] = DEFAULT_TITLE_EXCLUDE_PATTERNS,
 ) -> str | None:
     """Higieniza um título de vaga para uso seguro como ``personalInfo.title``.
 
-    Remove metadados de modalidade/localidade/salário/prefixos de portal e rejeita
-    títulos sujos, longos demais (frases promocionais) ou de senioridade/área excluída.
+    Remove metadados de modalidade/localidade/salário/prefixos de portal/nome da empresa
+    e rejeita títulos sujos, longos demais (frases promocionais) ou de senioridade/área excluída.
     """
     if not raw_title or not raw_title.strip():
         return None
@@ -536,11 +586,25 @@ def sanitize_headline_title(
     candidate = _HEADLINE_PREFIX_RE.sub("", candidate).strip()
     candidate = _HEADLINE_PAREN_META_RE.sub("", candidate).strip()
 
-    # Remove sufixos separados por ' | ', ' - ', ' – ', ' — ' que sejam metadados.
-    parts = re.split(r"\s+(?:\||[-–—])\s+", candidate)
-    while len(parts) > 1 and _HEADLINE_META_SEGMENT_RE.match(parts[-1].strip()):
-        parts.pop()
-    candidate = " - ".join(parts).strip()
+    # Remove sufixos separados por ' | ', ' - ', ' – ', ' — ' que sejam metadados ou empresa.
+    tokens = re.split(r"(\s+(?:\||[-–—])\s+)", candidate)
+    parts: list[str] = [tokens[0]]
+    seps: list[str] = []
+    for idx in range(1, len(tokens), 2):
+        seps.append(tokens[idx])
+        parts.append(tokens[idx + 1] if idx + 1 < len(tokens) else "")
+
+    while len(parts) > 1:
+        tail = parts[-1].strip()
+        from_pipe = "|" in seps[-1]
+        if _HEADLINE_META_SEGMENT_RE.match(tail) or _is_company_suffix_segment(
+            tail, company=company, from_pipe=from_pipe
+        ):
+            parts.pop()
+            seps.pop()
+            continue
+        break
+    candidate = " - ".join(p.strip() for p in parts if p.strip()).strip()
 
     # Remove localização final após vírgula (ex.: ", Brazil", ", SP").
     while True:
@@ -1721,6 +1785,7 @@ class ResumeMatcherBridge:
         extracted_role: str | None = None
         if not sanitize_headline_title(
             job.title,
+            company=job.company,
             exclude_patterns=self._settings.TITLE_EXCLUDE_PATTERNS,
         ):
             extracted_role = await self._try_fetch_job_role(rm_job_id)
@@ -1730,6 +1795,7 @@ class ResumeMatcherBridge:
             resume_preview=resume_preview,
             extracted_role=extracted_role,
             fallback_title=job.title,
+            company=job.company,
         )
 
         if tailored_resume_id and (headline_applied is not None or raw_ats is None):
@@ -1829,6 +1895,7 @@ class ResumeMatcherBridge:
         resume_preview: Any,
         extracted_role: str | None,
         fallback_title: str | None,
+        company: str | None = None,
     ) -> str | None:
         if not tailored_resume_id or not isinstance(resume_payload, dict):
             return None
@@ -1837,6 +1904,7 @@ class ResumeMatcherBridge:
         for candidate in (fallback_title, extracted_role):
             cleaned = sanitize_headline_title(
                 candidate,
+                company=company,
                 exclude_patterns=self._settings.TITLE_EXCLUDE_PATTERNS,
             )
             if cleaned:
@@ -2038,7 +2106,52 @@ class ResumeMatcherBridge:
         await self.ensure_llm_configured()
         master_resume_id = await self.resolve_master_resume_id()
 
+        existing_processed = repository.list_by_status(
+            JobStatus.CV_READY,
+            JobStatus.HITL_PENDING,
+            JobStatus.APPLIED,
+        )
+        seen_title_company: set[tuple[str, str]] = set()
+        for existing_job in existing_processed:
+            t_key = _norm_company_key(
+                sanitize_headline_title(
+                    existing_job.title,
+                    company=existing_job.company,
+                    exclude_patterns=(),
+                )
+                or existing_job.title
+            )
+            c_key = _norm_company_key(existing_job.company)
+            if t_key and c_key:
+                seen_title_company.add((t_key, c_key))
+
         for job in jobs:
+            t_key = _norm_company_key(
+                sanitize_headline_title(
+                    job.title,
+                    company=job.company,
+                    exclude_patterns=(),
+                )
+                or job.title
+            )
+            c_key = _norm_company_key(job.company)
+            if t_key and c_key and (t_key, c_key) in seen_title_company:
+                report.jobs_skipped_duplicate += 1
+                repository.update_status(
+                    job.id,
+                    JobStatus.TRIAGED_OUT,
+                    error=f"duplicate_build_cv: vaga equivalente já possui CV/candidatura ({job.title} | {job.company})"[:500],
+                )
+                logger.info(
+                    "build-cv pulado: vaga duplicada por título+empresa",
+                    extra={
+                        "job_id": job.id,
+                        "title": job.title,
+                        "company": job.company,
+                    },
+                )
+                continue
+
             if getattr(self._settings, "BUILD_CV_PRECHECK_EXPIRED", True):
                 expired_reason = await _precheck_job_expired(job)
                 if expired_reason is not None:
@@ -2088,6 +2201,8 @@ class ResumeMatcherBridge:
                 ats_score=res.ats_score,
                 ats_details=res.ats_details,
             )
+            if t_key and c_key:
+                seen_title_company.add((t_key, c_key))
             report.cvs_built += 1
             if res.used_backend_pdf:
                 report.exported_via_backend_pdf += 1

@@ -45,6 +45,7 @@ from src.config import (
     Settings,
     SourcePlatform,
     match_excluded_title,
+    matches_included_title,
 )
 from src.db import JobRepository
 from src.logging_utils import save_session_artifact
@@ -516,7 +517,8 @@ def extract_job_content_from_html(
     if platform is SourcePlatform.LINKEDIN:
         cleaned_jd = clean_linkedin_jd_text(cleaned_jd)
 
-    return cleaned_jd, _clean_meta(title), _clean_company(company)
+    cleaned_title, cleaned_company = _clean_title_and_company(title, company)
+    return cleaned_jd, cleaned_title, cleaned_company
 
 
 def _extract_json_ld_job(soup: BeautifulSoup) -> tuple[str | None, str | None, str | None]:
@@ -606,6 +608,78 @@ def _clean_meta(value: str | None) -> str | None:
         return None
     cleaned = " ".join(value.split()).strip()
     return cleaned[:240] if cleaned else None
+
+
+_TITLE_WORK_MODE_SUFFIX_RE = re.compile(
+    r"(?:\s*(?:[-–—|]\s*|\(\s*|\[\s*)"
+    r"(?:100%\s*)?(?:remote\s+work|trabalho\s+remoto|work\s+from\s+home|full(?:y)?\s+remote)"
+    r"\s*[\)\]]?)+$",
+    re.IGNORECASE,
+)
+
+_TITLE_NON_COMPANY_TOKENS: frozenset[str] = frozenset(
+    {
+        "python", "go", "golang", "java", "node", "nodejs", "react", "typescript",
+        "javascript", "aws", "gcp", "azure", "sql", "docker", "kubernetes", "php",
+        "ruby", "rust", "angular", "vue", "django", "fastapi", "flask", "spring",
+        "backend", "back-end", "frontend", "front-end", "fullstack", "full-stack",
+        "devops", "sre", "cloud", "data", "dados", "ai", "ia", "ml", "qa",
+        "mobile", "web", "api", "erp", "sap", "crm", "agro",
+        "junior", "júnior", "jr", "pleno", "pl", "mid", "senior", "sênior", "sr",
+        "staff", "lead", "intern", "estágio", "estagio", "trainee",
+        "dev", "developer", "engineer", "engenheiro", "desenvolvedor", "analista",
+        "software", "systems", "sistemas", "remoto", "remote", "híbrido", "hybrid",
+        "presencial",
+    }
+)
+
+
+def _norm_simple(value: str | None) -> str:
+    if not value:
+        return ""
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9à-ÿ\s]+", " ", value.casefold())).strip()
+
+
+def _clean_title_and_company(
+    raw_title: str | None,
+    raw_company: str | None,
+) -> tuple[str | None, str | None]:
+    """Higieniza título e empresa extraídos, removendo tags de modalidade e '| Empresa'."""
+    title = _clean_meta(raw_title)
+    company = _clean_company(raw_company)
+    if not title:
+        return None, company
+
+    title = _TITLE_WORK_MODE_SUFFIX_RE.sub("", title).strip(" \t-–—|")
+
+    # Trata padrão "Cargo | Empresa" (comum no LinkedIn/Gupy)
+    if " | " in title:
+        head, tail = title.rsplit(" | ", 1)
+        head_clean = head.strip()
+        tail_clean = tail.strip()
+        tail_norm = _norm_simple(tail_clean)
+        comp_norm = _norm_simple(company)
+        if head_clean and tail_norm:
+            matches_company = bool(
+                comp_norm
+                and (
+                    tail_norm == comp_norm
+                    or (len(tail_norm) >= 3 and (comp_norm.startswith(tail_norm) or tail_norm.startswith(comp_norm)))
+                )
+            )
+            words = tail_norm.split()
+            looks_like_company = (
+                company is None
+                and 1 <= len(words) <= 4
+                and not any(w in _TITLE_NON_COMPANY_TOKENS for w in words)
+            )
+            if matches_company:
+                title = head_clean
+            elif looks_like_company:
+                title = head_clean
+                company = _clean_company(tail_clean)
+
+    return _clean_meta(title), company
 
 
 def _clean_company(value: str | None) -> str | None:
@@ -806,12 +880,25 @@ class JDExtractor:
             excluded = match_excluded_title(
                 effective_title, self._settings.TITLE_EXCLUDE_PATTERNS
             )
-            if excluded is not None:
-                matched_term, matched_pattern = excluded
-                note = (
-                    f"Descarte automático por título na extração: termo {matched_term!r} "
-                    f"(regex: {matched_pattern})"
+            not_included = bool(
+                effective_title
+                and not matches_included_title(
+                    effective_title, self._settings.TITLE_INCLUDE_PATTERNS
                 )
+            )
+            if excluded is not None or not_included:
+                if excluded is not None:
+                    matched_term, matched_pattern = excluded
+                    note = (
+                        f"Descarte automático por título na extração: termo {matched_term!r} "
+                        f"(regex: {matched_pattern})"
+                    )
+                else:
+                    matched_term = "OUT_OF_AREA"
+                    note = (
+                        f"Descarte automático por título fora da área (TITLE_INCLUDE_PATTERNS): "
+                        f"{effective_title!r}"
+                    )
                 repository.save_extracted_jd(
                     job.id,
                     raw_jd=extracted.raw_jd,

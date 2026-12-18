@@ -43,6 +43,7 @@ from src.config import (
     Settings,
     load_profile,
     match_excluded_title,
+    matches_included_title,
 )
 from src.db import JobRepository
 from src.llm.jev_client import JevClient
@@ -398,12 +399,18 @@ def check_hard_disqualifiers(
     profile: CandidateProfile,
     *,
     raw_jd: str | None = None,
+    include_patterns: Sequence[str] = (),
     exclude_patterns: Sequence[str] = DEFAULT_TITLE_EXCLUDE_PATTERNS,
     max_required_years: int = 4,
 ) -> str | None:
     """Retorna motivo de rejeição imediata baseado em título/JD e perfil, ou ``None``."""
     if title and title.strip():
         clean_title = title.strip()
+
+        if include_patterns and not matches_included_title(clean_title, include_patterns):
+            return (
+                f"Título fora da área configurada em TITLE_INCLUDE_PATTERNS ({clean_title!r})."
+            )
 
         matched = match_excluded_title(clean_title, exclude_patterns)
         if matched is not None:
@@ -725,6 +732,7 @@ class JobTriageClassifier:
             job.title,
             self._profile,
             raw_jd=job.raw_jd,
+            include_patterns=self._settings.TITLE_INCLUDE_PATTERNS,
             exclude_patterns=self._settings.TITLE_EXCLUDE_PATTERNS,
             max_required_years=self._settings.TRIAGE_MAX_REQUIRED_YEARS,
         )
@@ -859,6 +867,7 @@ class JobTriageClassifier:
             result.title,
             self._profile,
             raw_jd=job.raw_jd,
+            include_patterns=self._settings.TITLE_INCLUDE_PATTERNS,
             exclude_patterns=patterns,
             max_required_years=max_years,
         )
