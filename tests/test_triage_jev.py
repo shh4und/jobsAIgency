@@ -815,7 +815,7 @@ class TestTwoStageTriageWithJev(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(recorded_payloads), 4)
                     sample_q = recorded_payloads[0]["questions"]["decision"]  # type: ignore[index]
                     self.assertEqual(sample_q["type"], "score")
-                    self.assertEqual(len(sample_q["criteria"]), 5)
+                    self.assertEqual(len(sample_q["criteria"]), 6)
 
                     saved_rej = repo.get_job(j_rej.id)
                     saved_border = repo.get_job(j_border.id)
