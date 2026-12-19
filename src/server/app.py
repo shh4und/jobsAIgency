@@ -154,6 +154,11 @@ def create_app(
             media_type="application/pdf",
             filename=pdf_path.name,
             content_disposition_type="inline",
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                "Pragma": "no-cache",
+                "Expires": "0",
+            },
         )
 
     async def pipeline_status(_request: Request) -> JSONResponse:

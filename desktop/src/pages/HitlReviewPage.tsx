@@ -12,7 +12,7 @@ import {
   ShieldAlert,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { PlatformBadge, StatusBadge } from "../components/StatusBadge";
 import { ApiError, api, getJobPdfUrl } from "../lib/api";
 import { PdfViewer } from "../components/PdfViewer";
@@ -52,6 +52,9 @@ export function HitlReviewPage({
     text: string;
   } | null>(null);
   const [copiedJd, setCopiedJd] = useState(false);
+  const [pdfRefreshNonce, setPdfRefreshNonce] = useState(0);
+  const prevDetailRef = useRef<{ id: string; updatedAt: string } | null>(null);
+  const lastRefreshSignalRef = useRef(refreshSignal);
 
   const fetchQueue = useCallback(
     async (signal?: AbortSignal) => {
@@ -97,12 +100,26 @@ export function HitlReviewPage({
   }, [fetchQueue, refreshSignal]);
 
   const fetchDetail = useCallback(
-    async (jobId: string, signal?: AbortSignal) => {
+    async (
+      jobId: string,
+      signal?: AbortSignal,
+      options?: { forcePdfReload?: boolean },
+    ) => {
       setLoadingDetail(true);
       setDetailError(null);
       try {
         const d = await api.getJobDetail(jobId, signal);
+        const prev = prevDetailRef.current;
+        prevDetailRef.current = { id: d.id, updatedAt: d.updated_at };
         setDetail(d);
+        if (
+          options?.forcePdfReload &&
+          prev &&
+          prev.id === d.id &&
+          prev.updatedAt === d.updated_at
+        ) {
+          setPdfRefreshNonce((n) => n + 1);
+        }
       } catch (err) {
         if ((err as Error).name === "AbortError") return;
         setDetailError(
@@ -120,15 +137,21 @@ export function HitlReviewPage({
   useEffect(() => {
     setNotes("");
     setFeedback(null);
+    setPdfRefreshNonce(0);
   }, [selectedJobId]);
 
   useEffect(() => {
+    const isRefreshBump = refreshSignal !== lastRefreshSignalRef.current;
+    lastRefreshSignalRef.current = refreshSignal;
     if (!selectedJobId) {
+      prevDetailRef.current = null;
       setDetail(null);
       return;
     }
     const controller = new AbortController();
-    void fetchDetail(selectedJobId, controller.signal);
+    void fetchDetail(selectedJobId, controller.signal, {
+      forcePdfReload: isRefreshBump,
+    });
     return () => controller.abort();
   }, [selectedJobId, fetchDetail, refreshSignal]);
 
@@ -225,6 +248,12 @@ export function HitlReviewPage({
   }
 
   const hitlCount = queue.filter((j) => j.status === "HITL_PENDING").length;
+  const pdfCacheKey = detail
+    ? pdfRefreshNonce > 0
+      ? `${detail.updated_at}-${pdfRefreshNonce}`
+      : detail.updated_at
+    : undefined;
+  const pdfUrl = detail ? getJobPdfUrl(detail.id, { cacheKey: pdfCacheKey }) : "";
 
   return (
     <div className="flex h-full min-h-0 overflow-hidden">
@@ -244,7 +273,14 @@ export function HitlReviewPage({
             <button
               type="button"
               disabled={loadingQueue}
-              onClick={() => void fetchQueue()}
+              onClick={() => {
+                void fetchQueue();
+                if (selectedJobId) {
+                  void fetchDetail(selectedJobId, undefined, {
+                    forcePdfReload: true,
+                  });
+                }
+              }}
               title="Atualizar fila"
               className="rounded-[var(--radius-control)] border border-hairline bg-surface-2 p-1 text-ink-secondary transition-colors hover:border-hairline-strong hover:text-ink-primary disabled:opacity-50"
             >
@@ -611,9 +647,7 @@ export function HitlReviewPage({
                   {detail.has_pdf && (
                     <button
                       type="button"
-                      onClick={() =>
-                        void onLaunchBrowser(getJobPdfUrl(detail.id))
-                      }
+                      onClick={() => void onLaunchBrowser(pdfUrl)}
                       className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[10.5px] text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
                     >
                       <Globe className="h-3 w-3" />
@@ -624,16 +658,14 @@ export function HitlReviewPage({
 
                 {detail.has_pdf ? (
                   <div className="relative flex min-h-0 flex-1 flex-col bg-canvas">
-                    <PdfViewer key={detail.id} url={getJobPdfUrl(detail.id)} className="min-h-0 flex-1" fill />
+                    <PdfViewer key={detail.id} url={pdfUrl} className="min-h-0 flex-1" fill />
                     <div className="flex shrink-0 items-center justify-between border-t border-hairline bg-surface-1 px-3.5 py-1.5 text-[10.5px] text-ink-muted">
                       <span className="truncate font-mono">
                         {detail.pdf_path ?? `curriculo_${detail.id}.pdf`}
                       </span>
                       <button
                         type="button"
-                        onClick={() =>
-                          void onLaunchBrowser(getJobPdfUrl(detail.id))
-                        }
+                        onClick={() => void onLaunchBrowser(pdfUrl)}
                         className="shrink-0 text-accent hover:underline"
                       >
                         Abrir no Navegador

@@ -22,6 +22,7 @@ interface PdfViewerProps {
  */
 export function PdfViewer({ url, className = "h-[560px]", fill = false }: PdfViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [doc, setDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
   const [pageCount, setPageCount] = useState(0);
@@ -29,18 +30,74 @@ export function PdfViewer({ url, className = "h-[560px]", fill = false }: PdfVie
 
   useEffect(() => {
     let cancelled = false;
-    const container = containerRef.current;
-    if (!container) return;
+    const abortController = new AbortController();
+    let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
+
+    if (containerRef.current) {
+      containerRef.current.innerHTML = "";
+    }
+    setDoc(null);
+    setPageCount(0);
     setStatus("loading");
     setError(null);
 
-    const task = pdfjsLib.getDocument({ url });
     (async () => {
       try {
-        const doc = await task.promise;
+        const response = await fetch(url, {
+          method: "GET",
+          cache: "no-store",
+          headers: {
+            Accept: "application/pdf",
+            "Cache-Control": "no-cache",
+            Pragma: "no-cache",
+          },
+          signal: abortController.signal,
+        });
+        if (!response.ok) {
+          throw new Error(`Falha ao carregar o PDF (HTTP ${response.status}).`);
+        }
+        const buffer = await response.arrayBuffer();
         if (cancelled) return;
-        setPageCount(doc.numPages);
-        container.innerHTML = "";
+
+        loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
+        const loadedDoc = await loadingTask.promise;
+        if (cancelled) {
+          void loadingTask.destroy();
+          return;
+        }
+        setPageCount(loadedDoc.numPages);
+        setDoc(loadedDoc);
+      } catch (err) {
+        if (cancelled || (err instanceof Error && err.name === "AbortError")) {
+          return;
+        }
+        setStatus("error");
+        setError(err instanceof Error ? err.message : "Falha ao carregar o PDF.");
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      abortController.abort();
+      if (loadingTask) {
+        void loadingTask.destroy();
+      }
+      if (containerRef.current) {
+        containerRef.current.innerHTML = "";
+      }
+    };
+  }, [url]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!doc || !container) return;
+
+    let cancelled = false;
+    let activeRenderTask: pdfjsLib.RenderTask | null = null;
+    container.innerHTML = "";
+
+    (async () => {
+      try {
         const ratio = window.devicePixelRatio || 1;
         for (let n = 1; n <= doc.numPages; n += 1) {
           const page = await doc.getPage(n);
@@ -55,15 +112,24 @@ export function PdfViewer({ url, className = "h-[560px]", fill = false }: PdfVie
           container.appendChild(canvas);
           const ctx = canvas.getContext("2d");
           if (!ctx) continue;
-          await page.render({
+          const renderTask = page.render({
             canvasContext: ctx,
             viewport,
             transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined,
-          }).promise;
+          });
+          activeRenderTask = renderTask;
+          await renderTask.promise;
+          activeRenderTask = null;
+          if (cancelled) return;
         }
         if (!cancelled) setStatus("ready");
       } catch (err) {
-        if (cancelled) return;
+        if (
+          cancelled ||
+          (err instanceof Error && err.name === "RenderingCancelledException")
+        ) {
+          return;
+        }
         setStatus("error");
         setError(err instanceof Error ? err.message : "Falha ao carregar o PDF.");
       }
@@ -71,9 +137,10 @@ export function PdfViewer({ url, className = "h-[560px]", fill = false }: PdfVie
 
     return () => {
       cancelled = true;
-      void task.destroy();
+      activeRenderTask?.cancel?.();
+      container.innerHTML = "";
     };
-  }, [url, scale]);
+  }, [doc, scale]);
 
   return (
     <div

@@ -188,20 +188,47 @@ export function updateJobStatus(
   );
 }
 
+export interface JobPdfUrlOptions {
+  baseUrl?: string;
+  cacheKey?: string | number | null;
+}
+
 export function getJobPdfUrl(
   jobId: string,
-  baseUrl: string = API_BASE_URL,
+  baseUrlOrOptions: string | JobPdfUrlOptions = API_BASE_URL,
+  cacheKey?: string | number | null,
 ): string {
-  return buildUrl(`/api/jobs/${encodeURIComponent(jobId)}/pdf`, undefined, baseUrl);
+  const baseUrl =
+    typeof baseUrlOrOptions === "string"
+      ? baseUrlOrOptions
+      : (baseUrlOrOptions.baseUrl ?? API_BASE_URL);
+  const version =
+    typeof baseUrlOrOptions === "string"
+      ? cacheKey
+      : (baseUrlOrOptions.cacheKey ?? cacheKey);
+
+  return buildUrl(
+    `/api/jobs/${encodeURIComponent(jobId)}/pdf`,
+    version !== undefined && version !== null && version !== ""
+      ? { v: version }
+      : undefined,
+    baseUrl,
+  );
 }
 
 export async function fetchJobPdfBlob(
   jobId: string,
   signal?: AbortSignal,
+  cacheKey?: string | number | null,
 ): Promise<Blob> {
-  const response = await fetch(getJobPdfUrl(jobId), {
+  const response = await fetch(getJobPdfUrl(jobId, { cacheKey }), {
     method: "GET",
-    headers: { Accept: "application/pdf" },
+    cache: "no-store",
+    headers: {
+      Accept: "application/pdf",
+      "Cache-Control": "no-cache",
+      Pragma: "no-cache",
+    },
     signal,
   });
   if (!response.ok) {

@@ -3,6 +3,7 @@ import {
   API_BASE_URL,
   ApiError,
   apiRequest,
+  fetchJobPdfBlob,
   getJobPdfUrl,
   listJobs,
   patchSettings,
@@ -115,12 +116,50 @@ describe("api client", () => {
     expect(secondUrl.searchParams.get("limit")).toBe("10");
   });
 
-  it("builds encoded getJobPdfUrl for default and custom base URLs", () => {
+  it("builds encoded getJobPdfUrl for default, custom base URLs, and optional cacheKey", () => {
     expect(getJobPdfUrl("job-123")).toBe(
       `${API_BASE_URL}/api/jobs/job-123/pdf`,
     );
     expect(getJobPdfUrl("id/with spaces?", "http://127.0.0.1:9999/")).toBe(
       "http://127.0.0.1:9999/api/jobs/id%2Fwith%20spaces%3F/pdf",
+    );
+    expect(getJobPdfUrl("job-123", { cacheKey: "2026-12-12T00:30:00Z" })).toBe(
+      `${API_BASE_URL}/api/jobs/job-123/pdf?v=2026-12-12T00%3A30%3A00Z`,
+    );
+    expect(
+      getJobPdfUrl("job-123", {
+        baseUrl: "http://127.0.0.1:9999/",
+        cacheKey: 42,
+      }),
+    ).toBe("http://127.0.0.1:9999/api/jobs/job-123/pdf?v=42");
+    expect(getJobPdfUrl("job-123", { cacheKey: null })).toBe(
+      `${API_BASE_URL}/api/jobs/job-123/pdf`,
+    );
+    expect(getJobPdfUrl("job-123", { cacheKey: "" })).toBe(
+      `${API_BASE_URL}/api/jobs/job-123/pdf`,
+    );
+  });
+
+  it("fetches PDF blobs with cache no-store and optional cacheKey", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46]), {
+        status: 200,
+        headers: { "Content-Type": "application/pdf" },
+      }),
+    );
+
+    const blob = await fetchJobPdfBlob("job-123", undefined, "rev-2");
+    expect(blob.size).toBe(4);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `${API_BASE_URL}/api/jobs/job-123/pdf?v=rev-2`,
+      expect.objectContaining({
+        method: "GET",
+        cache: "no-store",
+        headers: expect.objectContaining({
+          Accept: "application/pdf",
+          "Cache-Control": "no-cache",
+        }),
+      }),
     );
   });
 

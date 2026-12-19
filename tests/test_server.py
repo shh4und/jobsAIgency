@@ -168,6 +168,21 @@ class TestLocalServerAPI(unittest.TestCase):
                 pdf_ok = client.get(f"/api/jobs/{j1.id}/pdf")
                 self.assertEqual(pdf_ok.status_code, 200)
                 self.assertEqual(pdf_ok.headers["content-type"], "application/pdf")
+                self.assertEqual(pdf_ok.content, b"%PDF-1.4\n%ok\n")
+                self.assertIn("no-store", pdf_ok.headers.get("cache-control", ""))
+                self.assertIn("no-cache", pdf_ok.headers.get("cache-control", ""))
+                self.assertIn("must-revalidate", pdf_ok.headers.get("cache-control", ""))
+                self.assertIn("max-age=0", pdf_ok.headers.get("cache-control", ""))
+                self.assertEqual(pdf_ok.headers.get("pragma"), "no-cache")
+                self.assertEqual(pdf_ok.headers.get("expires"), "0")
+
+                # Sobrescrever o PDF no disco deve devolver imediatamente os bytes novos
+                updated_pdf_bytes = b"%PDF-1.4\n%regenerated-cv-v2\n"
+                valid_pdf.write_bytes(updated_pdf_bytes)
+                pdf_regenerated = client.get(f"/api/jobs/{j1.id}/pdf", params={"v": "2026-12-19T01:00:00Z"})
+                self.assertEqual(pdf_regenerated.status_code, 200)
+                self.assertEqual(pdf_regenerated.content, updated_pdf_bytes)
+                self.assertIn("no-store", pdf_regenerated.headers.get("cache-control", ""))
 
                 pdf_blocked = client.get(f"/api/jobs/{j2.id}/pdf")
                 self.assertEqual(pdf_blocked.status_code, 404)

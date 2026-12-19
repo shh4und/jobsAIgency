@@ -195,10 +195,13 @@ export function JobsPage({
   } | null>(null);
 
   const [showInlinePdf, setShowInlinePdf] = useState(false);
+  const [pdfRefreshNonce, setPdfRefreshNonce] = useState(0);
   const [showAtsJson, setShowAtsJson] = useState(false);
   const [copiedJd, setCopiedJd] = useState(false);
 
   const itemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const prevDetailRef = useRef<{ id: string; updatedAt: string } | null>(null);
+  const lastRefreshSignalRef = useRef(refreshSignal);
 
   // Sync external initialStatus navigation (e.g., from Dashboard funnel click)
   useEffect(() => {
@@ -259,13 +262,30 @@ export function JobsPage({
   }, [fetchList, refreshSignal]);
 
   const fetchDetail = useCallback(
-    async (jobId: string, signal?: AbortSignal) => {
+    async (
+      jobId: string,
+      signal?: AbortSignal,
+      options?: { forcePdfReload?: boolean },
+    ) => {
       setLoadingDetail(true);
       setDetailError(null);
       try {
         const jobDetail = await api.getJobDetail(jobId, signal);
+        const prev = prevDetailRef.current;
+        prevDetailRef.current = {
+          id: jobDetail.id,
+          updatedAt: jobDetail.updated_at,
+        };
         setDetail(jobDetail);
         setStatusDraft(jobDetail.status);
+        if (
+          options?.forcePdfReload &&
+          prev &&
+          prev.id === jobDetail.id &&
+          prev.updatedAt === jobDetail.updated_at
+        ) {
+          setPdfRefreshNonce((n) => n + 1);
+        }
       } catch (err) {
         if ((err as Error).name === "AbortError") return;
         setDetailError(
@@ -282,18 +302,24 @@ export function JobsPage({
 
   useEffect(() => {
     setShowInlinePdf(false);
+    setPdfRefreshNonce(0);
     setShowAtsJson(false);
     setActionFeedback(null);
     setStatusNotes("");
   }, [selectedJobId]);
 
   useEffect(() => {
+    const isRefreshBump = refreshSignal !== lastRefreshSignalRef.current;
+    lastRefreshSignalRef.current = refreshSignal;
     if (!selectedJobId) {
+      prevDetailRef.current = null;
       setDetail(null);
       return;
     }
     const controller = new AbortController();
-    void fetchDetail(selectedJobId, controller.signal);
+    void fetchDetail(selectedJobId, controller.signal, {
+      forcePdfReload: isRefreshBump,
+    });
     return () => controller.abort();
   }, [selectedJobId, fetchDetail, refreshSignal]);
 
@@ -414,6 +440,13 @@ export function JobsPage({
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
 
+  const pdfCacheKey = detail
+    ? pdfRefreshNonce > 0
+      ? `${detail.updated_at}-${pdfRefreshNonce}`
+      : detail.updated_at
+    : undefined;
+  const pdfUrl = detail ? getJobPdfUrl(detail.id, { cacheKey: pdfCacheKey }) : "";
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-canvas text-ink-primary">
       {/* Filter bar + typographic status tabs */}
@@ -464,7 +497,14 @@ export function JobsPage({
 
           <button
             type="button"
-            onClick={() => void fetchList()}
+            onClick={() => {
+              void fetchList();
+              if (selectedJobId) {
+                void fetchDetail(selectedJobId, undefined, {
+                  forcePdfReload: true,
+                });
+              }
+            }}
             disabled={loadingList}
             className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary disabled:opacity-50"
           >
@@ -905,14 +945,14 @@ export function JobsPage({
                     </span>
                     <button
                       type="button"
-                      onClick={() => void onLaunchBrowser(getJobPdfUrl(detail.id))}
+                      onClick={() => void onLaunchBrowser(pdfUrl)}
                       className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink-primary transition-colors hover:bg-surface-3"
                     >
                       <Globe className="h-3.5 w-3.5 text-accent" />
                       <span>Abrir no Chromium</span>
                     </button>
                   </div>
-                  <PdfViewer url={getJobPdfUrl(detail.id)} className="h-[600px]" />
+                  <PdfViewer url={pdfUrl} className="h-[600px]" />
                 </div>
               )}
 

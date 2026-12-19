@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type {
   AccountsStatus,
   CandidateProfile,
@@ -275,8 +275,25 @@ const apiMock = vi.hoisted(() => ({
   getJobDetail: vi.fn(),
   updateJobStatus: vi.fn(),
   getJobPdfUrl: vi.fn(
-    (jobId: string) =>
-      `http://127.0.0.1:8788/api/jobs/${encodeURIComponent(jobId)}/pdf`,
+    (
+      jobId: string,
+      baseUrlOrOptions?: string | { baseUrl?: string; cacheKey?: string | number | null },
+      cacheKey?: string | number | null,
+    ) => {
+      const baseUrl =
+        typeof baseUrlOrOptions === "string"
+          ? baseUrlOrOptions.replace(/\/+$/, "")
+          : (baseUrlOrOptions?.baseUrl ?? "http://127.0.0.1:8788").replace(/\/+$/, "");
+      const version =
+        typeof baseUrlOrOptions === "string"
+          ? cacheKey
+          : (baseUrlOrOptions?.cacheKey ?? cacheKey);
+      const url = new URL(`${baseUrl}/api/jobs/${encodeURIComponent(jobId)}/pdf`);
+      if (version !== undefined && version !== null && version !== "") {
+        url.searchParams.set("v", String(version));
+      }
+      return url.toString();
+    },
   ),
   fetchJobPdfBlob: vi.fn(),
   getPipelineStatus: vi.fn(),
@@ -346,18 +363,22 @@ vi.mock("../lib/ws", () => ({
   }),
 }));
 
-vi.mock("pdfjs-dist", () => ({
-  GlobalWorkerOptions: { workerSrc: "" },
-  getDocument: vi.fn(() => ({
+const pdfjsMock = vi.hoisted(() => ({
+  getDocument: vi.fn((_src?: unknown) => ({
     promise: Promise.resolve({
       numPages: 1,
       getPage: vi.fn(async () => ({
         getViewport: () => ({ width: 595, height: 842 }),
-        render: () => ({ promise: Promise.resolve() }),
+        render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
       })),
     }),
     destroy: vi.fn(async () => undefined),
   })),
+}));
+
+vi.mock("pdfjs-dist", () => ({
+  GlobalWorkerOptions: { workerSrc: "" },
+  getDocument: pdfjsMock.getDocument,
 }));
 
 const tauriMock = vi.hoisted(() => ({
@@ -381,9 +402,18 @@ import { SessionsPage } from "../pages/SessionsPage";
 import { SettingsPage } from "../pages/SettingsPage";
 
 describe("Desktop UI rendering smoke tests", () => {
+  let fetchSpy: MockInstance<typeof globalThis.fetch>;
+
   beforeEach(() => {
     vi.clearAllMocks();
     wsControl.reset();
+
+    fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31]), {
+        status: 200,
+        headers: { "Content-Type": "application/pdf" },
+      });
+    });
 
     apiMock.getSummary.mockResolvedValue(mockSummary);
     apiMock.getPipelineStatus.mockResolvedValue(mockPipeline);
@@ -441,6 +471,7 @@ describe("Desktop UI rendering smoke tests", () => {
   });
 
   afterEach(() => {
+    fetchSpy.mockRestore();
     cleanup();
   });
 
@@ -516,11 +547,20 @@ describe("Desktop UI rendering smoke tests", () => {
 
     const viewer = screen.getByTestId("pdf-viewer");
     expect(viewer.getAttribute("data-pdf-url")).toBe(
-      "http://127.0.0.1:8788/api/jobs/job-hitl-1/pdf",
+      "http://127.0.0.1:8788/api/jobs/job-hitl-1/pdf?v=2026-12-12T00%3A30%3A00Z",
     );
     await waitFor(() => {
       expect(screen.getByText("1 página")).toBeTruthy();
     });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "http://127.0.0.1:8788/api/jobs/job-hitl-1/pdf?v=2026-12-12T00%3A30%3A00Z",
+      expect.objectContaining({
+        cache: "no-store",
+        headers: expect.objectContaining({
+          "Cache-Control": "no-cache",
+        }),
+      }),
+    );
 
     fireEvent.click(screen.getByText("Marcar APPLIED"));
     await waitFor(() => {
@@ -663,8 +703,11 @@ describe("Desktop UI rendering smoke tests", () => {
     fireEvent.click(screen.getByText("Preview PDF"));
     const viewer = screen.getByTestId("pdf-viewer");
     expect(viewer.getAttribute("data-pdf-url")).toBe(
-      "http://127.0.0.1:8788/api/jobs/job-hitl-1/pdf",
+      "http://127.0.0.1:8788/api/jobs/job-hitl-1/pdf?v=2026-12-12T00%3A30%3A00Z",
     );
+    await waitFor(() => {
+      expect(screen.getByText("1 página")).toBeTruthy();
+    });
 
     // Visual ATS Details + JSON toggle
     expect(screen.getByText("Correspondência de Keywords")).toBeTruthy();
@@ -681,6 +724,135 @@ describe("Desktop UI rendering smoke tests", () => {
         status: "APPLIED",
         notes: undefined,
       });
+    });
+  });
+
+  it("reloads PdfViewer with fresh bytes and cache-busted URL when updated_at changes after build-cv", async () => {
+    const regeneratedDetail: JobDetail = {
+      ...mockHitlJobDetail,
+      status: "CV_READY",
+      updated_at: "2026-12-12T01:45:00Z",
+    };
+
+    const { rerender } = render(
+      <JobsPage
+        initialStatus="ALL"
+        refreshSignal={0}
+        onLaunchBrowser={vi.fn(async () => undefined)}
+        onSummaryChanged={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Strong Python & FastAPI match.")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByText("Preview PDF"));
+    await waitFor(() => {
+      expect(screen.getByText("1 página")).toBeTruthy();
+    });
+
+    const initialUrl =
+      "http://127.0.0.1:8788/api/jobs/job-hitl-1/pdf?v=2026-12-12T00%3A30%3A00Z";
+    expect(screen.getByTestId("pdf-viewer").getAttribute("data-pdf-url")).toBe(
+      initialUrl,
+    );
+    expect(pdfjsMock.getDocument).toHaveBeenCalledTimes(1);
+
+    // Simulate build-cv finishing: backend updates job updated_at and App increments refreshSignal
+    apiMock.getJobDetail.mockResolvedValueOnce(regeneratedDetail);
+    fetchSpy.mockResolvedValueOnce(
+      new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x32]), {
+        status: 200,
+        headers: { "Content-Type": "application/pdf" },
+      }),
+    );
+
+    rerender(
+      <JobsPage
+        initialStatus="ALL"
+        refreshSignal={1}
+        onLaunchBrowser={vi.fn(async () => undefined)}
+        onSummaryChanged={vi.fn()}
+      />,
+    );
+
+    const updatedUrl =
+      "http://127.0.0.1:8788/api/jobs/job-hitl-1/pdf?v=2026-12-12T01%3A45%3A00Z";
+    await waitFor(() => {
+      expect(screen.getByTestId("pdf-viewer").getAttribute("data-pdf-url")).toBe(
+        updatedUrl,
+      );
+      expect(fetchSpy).toHaveBeenCalledWith(
+        updatedUrl,
+        expect.objectContaining({ cache: "no-store" }),
+      );
+      expect(pdfjsMock.getDocument).toHaveBeenCalledTimes(2);
+    });
+
+    const lastDocArg = pdfjsMock.getDocument.mock.calls.at(-1)?.[0] as
+      | { data?: Uint8Array }
+      | undefined;
+    expect(lastDocArg?.data).toBeInstanceOf(Uint8Array);
+    expect(Array.from(lastDocArg?.data ?? [])).toEqual([
+      0x25, 0x50, 0x44, 0x46, 0x2d, 0x32,
+    ]);
+
+    // Manual "Atualizar" also refetches detail and busts the PDF URL even when updated_at is unchanged
+    apiMock.getJobDetail.mockResolvedValueOnce(regeneratedDetail);
+    fireEvent.click(screen.getByRole("button", { name: /Atualizar/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("pdf-viewer").getAttribute("data-pdf-url")).toBe(
+        "http://127.0.0.1:8788/api/jobs/job-hitl-1/pdf?v=2026-12-12T01%3A45%3A00Z-1",
+      );
+    });
+  });
+
+  it("reloads PdfViewer in HitlReviewPage when refreshSignal updates job detail", async () => {
+    const regeneratedDetail: JobDetail = {
+      ...mockHitlJobDetail,
+      updated_at: "2026-12-12T02:15:00Z",
+    };
+
+    const { rerender } = render(
+      <HitlReviewPage
+        refreshSignal={0}
+        pipelineRunning={false}
+        onLaunchBrowser={vi.fn(async () => undefined)}
+        onRunApplyRetryHitl={vi.fn(async () => undefined)}
+        onSummaryChanged={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("1 página")).toBeTruthy();
+    });
+    expect(screen.getByTestId("pdf-viewer").getAttribute("data-pdf-url")).toBe(
+      "http://127.0.0.1:8788/api/jobs/job-hitl-1/pdf?v=2026-12-12T00%3A30%3A00Z",
+    );
+
+    apiMock.getJobDetail.mockResolvedValueOnce(regeneratedDetail);
+    rerender(
+      <HitlReviewPage
+        refreshSignal={1}
+        pipelineRunning={false}
+        onLaunchBrowser={vi.fn(async () => undefined)}
+        onRunApplyRetryHitl={vi.fn(async () => undefined)}
+        onSummaryChanged={vi.fn()}
+      />,
+    );
+
+    const expectedUrl =
+      "http://127.0.0.1:8788/api/jobs/job-hitl-1/pdf?v=2026-12-12T02%3A15%3A00Z";
+    await waitFor(() => {
+      expect(screen.getByTestId("pdf-viewer").getAttribute("data-pdf-url")).toBe(
+        expectedUrl,
+      );
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expectedUrl,
+        expect.objectContaining({ cache: "no-store" }),
+      );
     });
   });
 });
