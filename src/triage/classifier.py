@@ -282,8 +282,12 @@ def _strip_accents(text: str) -> str:
     )
 
 
+_MAX_LOCATION_JD_CHARS = 16_000
+_LOCATION_JD_HEAD_CHARS = 10_000
+_LOCATION_JD_TAIL_CHARS = 6_000
+
 _REMOTE_WORK_RE = re.compile(
-    r"\b(?:remoto|remote|home\s*office|trabalho\s+remoto|100%\s*remoto|anywhere)\b",
+    r"\b(?:remot[oa]|remote|home\s*office|trabalho\s+remoto|100%\s*remot[oa]|anywhere)\b",
     re.IGNORECASE,
 )
 _HYBRID_WORK_RE = re.compile(r"\b(?:hibrid[oa]|hybrid)\b", re.IGNORECASE)
@@ -291,7 +295,203 @@ _ONSITE_WORK_RE = re.compile(
     r"\b(?:presencial|on[\s-]*site|in[\s-]*office)\b",
     re.IGNORECASE,
 )
+
+# Menções de home office / remoto que NÃO representam trabalho 100% remoto
+# (benefícios, escalas parciais/híbridas ou termos técnicos).
+_NON_FULL_REMOTE_STRIP_RE = re.compile(
+    r"(?:"
+    r"\b(?:auxilio|ajuda\s+de\s+custo|bonus|beneficio|kit|vale|reembolso|subsidio|verba|estrutura|equipamentos?)"
+    r"\s+(?:de\s+|para\s+|no\s+)?(?:home\s*office|trabalho\s+remoto|remot[oa])\b"
+    r"|\b(?:home\s*office|remote\s*work)\s+(?:allowance|stipend|budget|benefit|reimbursement|aid|kit)\b"
+    r"|\b(?:\d+|um|uma|dois|duas|tres|quatro|alguns|parte\s+dos)\s*(?:dias?|x|vezes?)"
+    r"\s*(?:(?:por|na)\s+semana\s+)?(?:de\s+|em\s+)?(?:home\s*office|trabalho\s+remoto|remot[oa]s?|remote|wfh)\b"
+    r"|\b(?:home\s*office|trabalho\s+remoto|remot[oa]s?|remote|wfh)\s*(?:de\s+|por\s+)?"
+    r"(?:\d+|um|uma|dois|duas|tres|quatro)\s*(?:dias?|x|vezes?)\b"
+    r"|\b(?:home\s*office|trabalho\s+remoto|remot[oa]|remote)\s+(?:parcial|eventual|esporadic[oa]|por\s+escala|em\s+alguns\s+dias)\b"
+    r"|\b(?:parcialmente|eventualmente)\s+(?:em\s+)?(?:home\s*office|remot[oa]|remote)\b"
+    r"|\b(?:acesso|suporte|atendimento|controle|servidor(?:es)?|repositorio(?:s)?|monitoramento|diagnostico"
+    r"|times?|equipes?|clientes?|unidades?|escritorios?|branch(?:es)?|desktop|area\s+de\s+trabalho)\s+remot[oa]s?\b"
+    r"|\bremote\s+(?:access|support|control|servers?|repositor(?:y|ies)|monitoring|teams?|clients?|desktop"
+    r"|procedure|execution|debugging|management)\b"
+    r")",
+    re.IGNORECASE,
+)
+_NEGATED_REMOTE_PREFIX_RE = re.compile(
+    r"\b(?:nao|sem|not|no|nenhum[a]?|indisponivel|exceto)\b(?:\s+\w+){0,3}\s*$",
+    re.IGNORECASE,
+)
+_EXPLICIT_FULL_REMOTE_RE = re.compile(
+    r"\b(?:"
+    r"(?:100\s*%|full[\s-]*|fully\s+|totalmente\s+|integralmente\s+|exclusivamente\s+)(?:remot[oa]|remote|home\s*office)"
+    r"|remote[\s-]*first|work\s+from\s+anywhere|anywhere\s+office"
+    r")\b",
+    re.IGNORECASE,
+)
+_REMOTE_OR_ALTERNATIVE_RE = re.compile(
+    r"\b(?:"
+    r"(?:100\s*%\s*)?(?:remot[oa]|remote|trabalho\s+remoto|home\s*office)\s+(?:ou|or)\s+(?:hibrid[oa]|hybrid|presencial|on[\s-]*site)"
+    r"|(?:hibrid[oa]|hybrid|presencial|on[\s-]*site)\s+(?:ou|or)\s+(?:100\s*%\s*)?(?:remot[oa]|remote|trabalho\s+remoto|home\s*office)"
+    r"|(?:remot[oa]|remote)\s*/\s*(?:hibrid[oa]|hybrid)"
+    r"|(?:hibrid[oa]|hybrid)\s*/\s*(?:remot[oa]|remote)"
+    r")\b",
+    re.IGNORECASE,
+)
+_JOB_LEVEL_REMOTE_DECL_RE = re.compile(
+    r"\b(?:"
+    r"vaga\s+remot[oa]|atuacao\s+remot[oa]|regime\s+remot[oa]"
+    r"|modelo\s+(?:de\s+trabalho\s+)?remot[oa]|modalidade\s*(?:de\s+trabalho\s*)?:?\s*remot[oa]"
+    r"|remote\s+position|remote\s+role"
+    r")\b",
+    re.IGNORECASE,
+)
+_HEADER_REMOTE_LOC_RE = re.compile(
+    r"^[ \t]*(?:localidade|localizacao|local|location|workplace|work\s*model|modalidade|modelo)"
+    r"(?:[ \t]+de[ \t]+trabalho)?[ \t]*:[^\n]*\b(?:100\s*%\s*)?(?:trabalho\s+)?(?:remot[oa]|remote|anywhere)\b",
+    re.IGNORECASE,
+)
+_HEADER_NON_REMOTE_LOC_RE = re.compile(
+    r"^[ \t]*(?:localidade|localizacao|local|location|workplace|work\s*model|modalidade|modelo|regime)"
+    r"(?:[ \t]+de[ \t]+trabalho)?[ \t]*:[^\n]*\b(?:hibrid[oa]|hybrid|presencial|on[\s-]*site|in[\s-]*office)\b",
+    re.IGNORECASE,
+)
+_STANDALONE_REMOTE_LINE_RE = re.compile(
+    r"^[ \t]*(?:100\s*%\s*)?(?:remot[oa]|remote|trabalho\s+remoto|remote\s+work"
+    r"|100\s*%\s*home\s*office|anywhere)(?:[ \t]*\([^)\n]*\))?[ \t]*$",
+    re.IGNORECASE,
+)
+_STANDALONE_NON_REMOTE_LINE_RE = re.compile(
+    r"^[ \t]*(?:hibrid[oa]|hybrid|presencial|on[\s-]*site|in[\s-]*office)"
+    r"(?:[ \t]*\([^)\n]*\))?[ \t]*$",
+    re.IGNORECASE,
+)
+_HEADER_SECTION_BREAK_RE = re.compile(
+    r"^[ \t]*(?:sobre\s+a\s+vaga|about\s+the\s+job|descri[cç][aã]o(?:\s+da\s+vaga)?"
+    r"|responsabilidades|requisitos|benef[ií]cios|informa[cç][oõ]es\s+adicionais)\b",
+    re.IGNORECASE,
+)
+_REMOTE_MODEL_DECL_RE = re.compile(
+    r"\b(?:trabalho\s+remoto|remote\s+work)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_NON_REMOTE_MODEL_DECL_RE = re.compile(
+    r"\b(?:modalidade|modelo\s+de\s+trabalho|regime\s+de\s+trabalho|regime|formato)"
+    r"\s*(?:de\s+trabalho\s*)?:?\s*(?:100\s*%\s*)?(?:hibrid[oa]|hybrid|presencial|on[\s-]*site)\b",
+    re.IGNORECASE,
+)
+_REMOTE_AND_ONSITE_SPLIT_RE = re.compile(
+    r"\b(?:"
+    r"(?:e|and|&|\+|com)\s+(?:presencial|on[\s-]*site|in[\s-]*office)"
+    r"|(?:presencial|on[\s-]*site)\s+(?:e|and|&|\+|/)\s+(?:trabalho\s+)?remot[oa]"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_BR_UF_TO_STATE: dict[str, str] = {
+    "AC": "acre",
+    "AL": "alagoas",
+    "AP": "amapa",
+    "AM": "amazonas",
+    "BA": "bahia",
+    "CE": "ceara",
+    "DF": "distrito federal",
+    "ES": "espirito santo",
+    "GO": "goias",
+    "MA": "maranhao",
+    "MT": "mato grosso",
+    "MS": "mato grosso do sul",
+    "MG": "minas gerais",
+    "PA": "para",
+    "PB": "paraiba",
+    "PR": "parana",
+    "PE": "pernambuco",
+    "PI": "piaui",
+    "RJ": "rio de janeiro",
+    "RN": "rio grande do norte",
+    "RS": "rio grande do sul",
+    "RO": "rondonia",
+    "RR": "roraima",
+    "SC": "santa catarina",
+    "SP": "sao paulo",
+    "SE": "sergipe",
+    "TO": "tocantins",
+}
+_BR_STATE_TO_UF: dict[str, str] = {state: uf for uf, state in _BR_UF_TO_STATE.items()}
+_BR_UF_PATTERN = "|".join(sorted(_BR_UF_TO_STATE.keys()))
+# Estados sem "para" (tratado separadamente para evitar colisão com a preposição "para").
+_BR_STATE_NAMES_NON_PARA = sorted(
+    (s for s in _BR_STATE_TO_UF if s != "para"),
+    key=len,
+    reverse=True,
+)
+_BR_STATE_NAME_PATTERN = "|".join(re.escape(s) for s in _BR_STATE_NAMES_NON_PARA)
+
+_CITY_UF_RE = re.compile(
+    r"(?<![A-Za-z0-9_])"
+    r"(?P<city>[A-Z][A-Za-z]{1,}(?:[ \t]+(?:(?:de|da|do|das|dos|e)[ \t]+)?[A-Z][A-Za-z]{1,}){0,4})"
+    r"(?:"
+    rf"(?:[ \t]*,[ \t]*|[ \t]*/[ \t]*|[ \t]+[-–—][ \t]*)(?P<uf1>{_BR_UF_PATTERN})(?![A-Za-z0-9_])"
+    rf"|[ \t]*\((?P<uf2>{_BR_UF_PATTERN})\)"
+    r")"
+)
+_CITY_STATE_NAME_RE = re.compile(
+    r"(?<![A-Za-z0-9_])"
+    r"(?P<city>[A-Z][A-Za-z]{1,}(?:[ \t]+(?:(?:de|da|do|das|dos|e)[ \t]+)?[A-Z][A-Za-z]{1,}){0,4})"
+    r"(?:[ \t]*,[ \t]*|[ \t]+[-–—][ \t]*|[ \t]*/[ \t]*)"
+    rf"(?i:(?P<state>{_BR_STATE_NAME_PATTERN}))\b"
+)
+_CITY_PARA_STATE_RE = re.compile(
+    r"(?<![A-Za-zÀ-ÿ0-9_])"
+    r"(?P<city>[A-ZÀ-Ý][A-Za-zÀ-ÿ]{1,}(?:[ \t]+(?:(?:de|da|do|das|dos|e)[ \t]+)?[A-ZÀ-Ý][A-Za-zÀ-ÿ]{1,}){0,4})"
+    r"(?:[ \t]*,[ \t]*|[ \t]+[-–—][ \t]*|[ \t]*/[ \t]*)"
+    r"(?:Pará|Para(?=[ \t]*,[ \t]*(?:Brasil|Brazil)\b|[ \t]*$|[ \t]*\n))"
+)
+_STANDALONE_STATE_LOC_RE = re.compile(
+    r"\b(?:presencial|hibrid[oa]|on[\s-]*site|in[\s-]*office|hybrid"
+    r"|local(?:idade|izacao)?|local\s+de\s+trabalho|base|atuacao|residir)"
+    r"\s*(?:em|na|no|para|:|[-–—]|\s)\s*(?:estado\s+d[eo]\s+)?"
+    rf"(?P<state>{_BR_STATE_NAME_PATTERN})\b",
+    re.IGNORECASE,
+)
+_STANDALONE_UF_LOC_RE = re.compile(
+    r"\b(?:[Pp]resencial|[Hh]ibrid[oa]|[Hh]ybrid|[Ll]ocal(?:idade|izacao)?|[Ee]stado|[Bb]ase)"
+    rf"\s*(?::|[-–—]|/)\s*(?P<uf>{_BR_UF_PATTERN})(?![A-Za-z0-9_])"
+)
+
+_NON_CITY_PREFIX_WORDS: frozenset[str] = frozenset({
+    "desenvolvedor", "desenvolvedora", "developer", "engenheiro", "engenheira", "engineer",
+    "analista", "programador", "programadora", "backend", "back-end", "frontend", "front-end",
+    "fullstack", "full-stack", "full stack", "software", "vaga", "vagas", "dev", "stack",
+    "linguagem", "conhecimento", "experiencia", "requisitos", "beneficios", "salario",
+    "git", "github", "gitlab", "code", "review", "code review", "pull", "request", "pull request",
+    "python", "java", "javascript", "typescript", "node", "react", "angular", "vue", "docker",
+    "aws", "gcp", "azure", "cloud", "api", "apis", "ci", "cd", "qa", "sre", "devops", "dados",
+    "pleno", "junior", "senior", "mid", "brasil", "brazil", "clt", "pj", "remoto", "remota",
+    "remote", "home office", "tempo integral", "full time", "modelo", "modalidade", "regime",
+    "presencial", "hibrido", "hibrida", "hybrid", "onsite", "on-site", "local", "localidade",
+    "cidade", "estado", "regiao", "sede", "escritorio", "universidade", "faculdade", "instituto",
+    "empresa", "atuacao", "trabalho", "oportunidade", "estagio", "suporte", "auxilio", "formacao",
+})
+_STRIPPABLE_LOCATION_PREFIX_WORDS: frozenset[str] = frozenset({
+    "local", "localidade", "cidade", "municipio", "regiao", "base", "sede",
+    "escritorio", "unidade", "filial", "presencial", "hibrido", "hibrida", "vaga",
+})
+_LOCATION_MODALITY_HINT_RE = re.compile(
+    r"\b(?:presencial|hibrid[oa]|on[\s-]*site|in[\s-]*office|hybrid"
+    r"|local(?:idade|izacao)?|local\s+de\s+trabalho|base\s+em|atuacao\s+(?:em|na|no)"
+    r"|residir\s+em|regiao\s+de|vaga\s+(?:em|para)|cidade\s*:|estado\s*:)\b",
+    re.IGNORECASE,
+)
+_COMPANY_HQ_CLAUSE_RE = re.compile(
+    r"\b(?:"
+    r"possui\s+escritorios?|com\s+escritorios?|escritorios?\s+(?:em|no|na|espalhados?|pelo)"
+    r"|matriz\s+em|sede\s+(?:em|localizada)|sediada\s+em|fundada\s+em"
+    r"|unidades?\s+em|filiais?\s+em|presente\s+em|atuamos\s+em|clientes?\s+em|operac(?:ao|oes)\s+em"
+    r")\b",
+    re.IGNORECASE,
+)
+
 _KNOWN_BR_CITIES: tuple[str, ...] = (
+    # Capitais e grandes polos originais
     "sao paulo",
     "rio de janeiro",
     "curitiba",
@@ -323,6 +523,7 @@ _KNOWN_BR_CITIES: tuple[str, ...] = (
     "guarulhos",
     "santo andre",
     "sao bernardo",
+    "sao bernardo do campo",
     "natal",
     "joao pessoa",
     "maceio",
@@ -330,17 +531,393 @@ _KNOWN_BR_CITIES: tuple[str, ...] = (
     "sao luis",
     "cuiaba",
     "campo grande",
+    "aracaju",
+    "palmas",
+    "porto velho",
+    "rio branco",
+    "macapa",
+    "boa vista",
+    # Cidades médias/polos regionais adicionais
+    "sao jose do rio preto",
+    "indaiatuba",
+    "pato branco",
+    "jundiai",
+    "bauru",
+    "piracicaba",
+    "sao carlos",
+    "caxias do sul",
+    "novo hamburgo",
+    "santos",
+    "contagem",
+    "betim",
+    "juiz de fora",
+    "vila velha",
+    "anapolis",
+    "feira de santana",
+    "olinda",
+    "sao caetano do sul",
+    "diadema",
+    "maua",
+    "mogi das cruzes",
+    "jaguariuna",
+    "valinhos",
+    "vinhedo",
+    "americana",
+    "araraquara",
+    "franca",
+    "taubate",
+    "jacarei",
+    "marilia",
+    "presidente prudente",
+    "limeira",
+    "sumare",
+    "hortolandia",
+    "atibaia",
+    "cotia",
+    "taboao da serra",
+    "santana de parnaiba",
+    "paulinia",
+    "praia grande",
+    "sao vicente",
+    "guaruja",
+    "botucatu",
+    "aracatuba",
+    "rio claro",
+    "braganca paulista",
+    "cascavel",
+    "ponta grossa",
+    "foz do iguacu",
+    "sao jose dos pinhais",
+    "toledo",
+    "guarapuava",
+    "apucarana",
+    "arapongas",
+    "francisco beltrao",
+    "canoas",
+    "pelotas",
+    "santa maria",
+    "gravatai",
+    "viamao",
+    "sao leopoldo",
+    "passo fundo",
+    "bento goncalves",
+    "lajeado",
+    "santa cruz do sul",
+    "chapeco",
+    "itajai",
+    "balneario camboriu",
+    "criciuma",
+    "jaragua do sul",
+    "palhoca",
+    "lages",
+    "brusque",
+    "tubarao",
+    "montes claros",
+    "uberaba",
+    "governador valadares",
+    "ipatinga",
+    "sete lagoas",
+    "divinopolis",
+    "pocos de caldas",
+    "patos de minas",
+    "pouso alegre",
+    "itajuba",
+    "nova lima",
+    "duque de caxias",
+    "nova iguacu",
+    "sao goncalo",
+    "campos dos goytacazes",
+    "petropolis",
+    "volta redonda",
+    "macae",
+    "resende",
+    "cabo frio",
+    "nova friburgo",
+    "cariacica",
+    "aparecida de goiania",
+    "rio verde",
+    "vitoria da conquista",
+    "camacari",
+    "itabuna",
+    "lauro de freitas",
+    "ilheus",
+    "jaboatao dos guararapes",
+    "caruaru",
+    "petrolina",
+    "caucaia",
+    "juazeiro do norte",
+    "sobral",
+    "mossoro",
+    "campina grande",
+    "arapiraca",
+    "imperatriz",
+    "santarem",
+    "ananindeua",
+    "varzea grande",
+    "rondonopolis",
+    "dourados",
 )
+_KNOWN_BR_CITIES_BY_LEN: tuple[str, ...] = tuple(
+    sorted(set(_KNOWN_BR_CITIES), key=len, reverse=True)
+)
+_AMBIGUOUS_BR_CITIES: frozenset[str] = frozenset({
+    "natal",
+    "contagem",
+    "vitoria",
+    "palmas",
+    "santos",
+    "fortaleza",
+})
+_AMBIGUOUS_CITY_FALSE_POS_RE: dict[str, re.Pattern[str]] = {
+    "natal": re.compile(
+        r"\b(?:cesta|festa|bonus|presente|brinde|recesso|epoca|periodo|feriado|almoco|jantar|ceia)\s+de\s+natal\b",
+        re.IGNORECASE,
+    ),
+    "contagem": re.compile(
+        r"\bcontagem\s+(?:de|dos|das|do|da|regressiva|manual|fisica|ciclica|estoque|inventario|pontos?)\b",
+        re.IGNORECASE,
+    ),
+    "santos": re.compile(
+        r"\b(?:dos|silva|souza|oliveira|pereira|costa|ferreira|rodrigues|almeida|lima|gomes|ribeiro|alves|carvalho|todos\s+os)\s+santos\b",
+        re.IGNORECASE,
+    ),
+    "vitoria": re.compile(
+        r"\b(?:cada|nossa|sua|grande|pequena|nova|primeira|ultima)\s+vitoria\b",
+        re.IGNORECASE,
+    ),
+    "palmas": re.compile(
+        r"\b(?:bater|batendo|salva\s+de)\s+palmas\b",
+        re.IGNORECASE,
+    ),
+}
 
 
 def _extract_allowed_city_tokens(cities: Sequence[str]) -> set[str]:
     tokens: set[str] = set()
     for entry in cities:
-        city_part = entry.split(",")[0].split("/")[0].strip()
+        city_part = re.split(r"[,/(]|(?:\s[-–—]\s)", entry, maxsplit=1)[0].strip()
         norm = _strip_accents(city_part).casefold()
         if norm:
             tokens.add(norm)
     return tokens
+
+
+def _extract_allowed_state_ufs(cities: Sequence[str]) -> set[str]:
+    ufs: set[str] = set()
+    for entry in cities:
+        norm = _strip_accents(entry).strip()
+        for part in re.split(r"[,/()–—-]+", norm)[1:]:
+            tok = part.strip()
+            if not tok:
+                continue
+            upper = tok.upper()
+            if upper in _BR_UF_TO_STATE:
+                ufs.add(upper)
+            elif tok.casefold() in _BR_STATE_TO_UF:
+                ufs.add(_BR_STATE_TO_UF[tok.casefold()])
+    return ufs
+
+
+def _prepare_location_jd_window(raw_jd: str | None) -> str:
+    if not raw_jd:
+        return ""
+    cleaned = re.sub(r"[ \t]+", " ", raw_jd.strip())
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    if len(cleaned) <= _MAX_LOCATION_JD_CHARS:
+        return cleaned
+    return (
+        f"{cleaned[:_LOCATION_JD_HEAD_CHARS].rstrip()}\n\n"
+        f"{cleaned[-_LOCATION_JD_TAIL_CHARS:].lstrip()}"
+    )
+
+
+def _is_negated_before(text: str, start: int) -> bool:
+    prefix = text[max(0, start - 35) : start]
+    return bool(_NEGATED_REMOTE_PREFIX_RE.search(prefix))
+
+
+def _extract_jd_header_lines(jd_sanitized: str, *, max_lines: int = 8) -> list[str]:
+    """Extrai linhas curtas do bloco de cabeçalho/top-card da JD (antes do corpo)."""
+    lines: list[str] = []
+    started = False
+    for raw_line in jd_sanitized.splitlines():
+        line = raw_line.strip()
+        if not line:
+            if started:
+                break
+            continue
+        if _HEADER_SECTION_BREAK_RE.match(line):
+            break
+        if len(line) > 120:
+            if started:
+                break
+            continue
+        started = True
+        lines.append(line)
+        if len(lines) >= max_lines:
+            break
+    return lines
+
+
+def _has_genuine_remote_option(
+    title_norm: str,
+    jd_norm: str,
+    combined_norm: str,
+    *,
+    is_hybrid: bool,
+) -> bool:
+    """Retorna ``True`` apenas quando a vaga oferece opção genuína de atuação 100% remota."""
+    sanitized = _NON_FULL_REMOTE_STRIP_RE.sub(" ", combined_norm)
+    title_sanitized = _NON_FULL_REMOTE_STRIP_RE.sub(" ", title_norm)
+    jd_sanitized = _NON_FULL_REMOTE_STRIP_RE.sub(" ", jd_norm)
+
+    for m in _EXPLICIT_FULL_REMOTE_RE.finditer(sanitized):
+        if not _is_negated_before(sanitized, m.start()):
+            return True
+
+    for m in _REMOTE_OR_ALTERNATIVE_RE.finditer(sanitized):
+        if not _is_negated_before(sanitized, m.start()):
+            return True
+
+    if (
+        title_sanitized
+        and not _HYBRID_WORK_RE.search(title_norm)
+        and not _ONSITE_WORK_RE.search(title_norm)
+    ):
+        for m in _REMOTE_WORK_RE.finditer(title_sanitized):
+            if not _is_negated_before(title_sanitized, m.start()):
+                return True
+
+    # Cabeçalho / Top Card (ex.: LinkedIn "Remoto" ou Glassdoor "Localidade: Remote").
+    header_lines = _extract_jd_header_lines(jd_sanitized)
+    header_declares_non_remote = any(
+        _STANDALONE_NON_REMOTE_LINE_RE.match(line)
+        or _HEADER_NON_REMOTE_LOC_RE.match(line)
+        for line in header_lines
+    )
+    if not header_declares_non_remote:
+        for line in header_lines:
+            if _HYBRID_WORK_RE.search(line) or _ONSITE_WORK_RE.search(line):
+                continue
+            loc_match = _HEADER_REMOTE_LOC_RE.match(line)
+            if loc_match and not _is_negated_before(line, loc_match.end()):
+                return True
+            if _STANDALONE_REMOTE_LINE_RE.match(line):
+                return True
+
+    for m in _JOB_LEVEL_REMOTE_DECL_RE.finditer(sanitized):
+        if _is_negated_before(sanitized, m.start()):
+            continue
+        clause = _enclosing_clause(sanitized, m.start(), m.end())
+        if _HYBRID_WORK_RE.search(clause) or _ONSITE_WORK_RE.search(clause):
+            continue
+        return True
+
+    explicit_non_remote_model = bool(_EXPLICIT_NON_REMOTE_MODEL_DECL_RE.search(sanitized))
+    if not explicit_non_remote_model and not is_hybrid:
+        for m in _REMOTE_MODEL_DECL_RE.finditer(sanitized):
+            if _is_negated_before(sanitized, m.start()):
+                continue
+            clause = _enclosing_clause(sanitized, m.start(), m.end())
+            if _HYBRID_WORK_RE.search(clause) or _REMOTE_AND_ONSITE_SPLIT_RE.search(clause):
+                continue
+            return True
+
+    return False
+
+
+def _location_match_tier(
+    combined_norm: str,
+    start: int,
+    end: int,
+    *,
+    header_end: int,
+) -> int:
+    """Classifica confiança do match de localidade: 1=header/perto de modalidade, 2=corpo, 3=bio/sede."""
+    clause = _enclosing_clause(combined_norm, start, end)
+    is_hq_bio = bool(_COMPANY_HQ_CLAUSE_RE.search(clause))
+    if is_hq_bio:
+        return 3
+    if start < header_end:
+        return 1
+    window = combined_norm[max(0, start - 220) : min(len(combined_norm), end + 220)]
+    if _LOCATION_MODALITY_HINT_RE.search(window):
+        return 1
+    return 2
+
+
+def _clean_extracted_city_name(raw_city: str) -> str | None:
+    city_norm = re.sub(r"\s+", " ", raw_city).strip().casefold()
+    if not city_norm or city_norm in _NON_CITY_PREFIX_WORDS:
+        return None
+    parts = city_norm.split()
+    while len(parts) > 1 and parts[0] in _STRIPPABLE_LOCATION_PREFIX_WORDS:
+        parts.pop(0)
+    city_norm = " ".join(parts)
+    if not city_norm or city_norm in _NON_CITY_PREFIX_WORDS or parts[0] in _NON_CITY_PREFIX_WORDS:
+        return None
+    return city_norm
+
+
+def _extract_city_state_mentions(
+    text_orig_case: str,
+    text_orig_accented: str,
+) -> list[tuple[str, str, int, int]]:
+    """Extrai pares ``(city_norm, uf, start, end)`` de padrões brasileiros cidade/estado."""
+    mentions: list[tuple[str, str, int, int]] = []
+    text_norm_lower = text_orig_case.casefold()
+
+    for m in _CITY_UF_RE.finditer(text_orig_case):
+        city_norm = _clean_extracted_city_name(m.group("city"))
+        uf = m.group("uf1") or m.group("uf2")
+        if not uf or not city_norm:
+            continue
+        mentions.append((city_norm, uf, m.start(), m.end()))
+
+    for m in _CITY_STATE_NAME_RE.finditer(text_orig_case):
+        city_norm = _clean_extracted_city_name(m.group("city"))
+        state_norm = re.sub(r"\s+", " ", m.group("state")).strip().casefold()
+        uf = _BR_STATE_TO_UF.get(state_norm)
+        if not uf or not city_norm:
+            continue
+        mentions.append((city_norm, uf, m.start(), m.end()))
+
+    nfc_text = unicodedata.normalize("NFC", text_orig_accented)
+    for m in _CITY_PARA_STATE_RE.finditer(nfc_text):
+        city_norm = _clean_extracted_city_name(_strip_accents(m.group("city")))
+        if not city_norm:
+            continue
+        needle = _strip_accents(m.group(0)).casefold()
+        pos = text_norm_lower.find(needle)
+        start = pos if pos != -1 else min(m.start(), len(text_norm_lower))
+        end = min(start + len(needle), len(text_norm_lower))
+        mentions.append((city_norm, "PA", start, end))
+
+    return mentions
+
+
+def _is_valid_ambiguous_city_match(
+    city: str,
+    combined_norm: str,
+    combined_orig_case: str,
+    start: int,
+    end: int,
+) -> bool:
+    false_pos_re = _AMBIGUOUS_CITY_FALSE_POS_RE.get(city)
+    if false_pos_re is not None:
+        snippet = combined_norm[max(0, start - 30) : min(len(combined_norm), end + 30)]
+        if false_pos_re.search(snippet):
+            return False
+    raw_token = combined_orig_case[start:end]
+    if raw_token and raw_token[0].isupper():
+        return True
+    before = combined_norm[max(0, start - 20) : start]
+    after = combined_norm[end : min(len(combined_norm), end + 15)]
+    if re.search(r"\b(?:em|para|base|local|cidade)\s*(?::|[-–—])?\s*$", before):
+        return True
+    if re.match(r"^\s*(?:,|/|[-–—]|\()\s*[a-z]{2}\b", after):
+        return True
+    return False
 
 
 def detect_location_work_model_violation(
@@ -352,29 +929,50 @@ def detect_location_work_model_violation(
     if profile.location.willing_to_relocate:
         return None
 
-    combined = _strip_accents(f"{title or ''}\n{(raw_jd or '')[:3500]}").casefold()
-    if not combined.strip():
+    title_str = (title or "").strip()
+    jd_window = _prepare_location_jd_window(raw_jd)
+    combined_raw = f"{title_str}\n{jd_window}"
+    if not combined_raw.strip():
         return None
 
-    if _REMOTE_WORK_RE.search(combined):
-        return None
+    combined_orig_case = _strip_accents(combined_raw)
+    combined = combined_orig_case.casefold()
+    title_norm = _strip_accents(title_str).casefold()
+    jd_norm = _strip_accents(jd_window).casefold()
+    header_end = len(title_str) + 1 + 600
 
     is_hybrid = bool(_HYBRID_WORK_RE.search(combined))
     is_onsite = bool(_ONSITE_WORK_RE.search(combined))
     if not (is_hybrid or is_onsite):
         return None
 
+    if _has_genuine_remote_option(title_norm, jd_norm, combined, is_hybrid=is_hybrid):
+        return None
+
     work_models = set(profile.location.work_models)
+    if is_onsite and is_hybrid and "onsite" not in work_models and "hybrid" not in work_models:
+        return "Vaga híbrida/presencial incompatível com work_models do perfil."
     if is_onsite and not is_hybrid and "onsite" not in work_models:
         return "Vaga presencial incompatível com work_models do perfil."
     if is_hybrid and not is_onsite and "hybrid" not in work_models:
         return "Vaga híbrida incompatível com work_models do perfil."
 
     allowed = set()
-    if is_hybrid:
+    allowed_entries: list[str] = []
+    if is_hybrid and "hybrid" in work_models:
         allowed |= _extract_allowed_city_tokens(profile.location.hybrid_cities)
-    if is_onsite:
+        allowed_entries.extend(profile.location.hybrid_cities)
+    if is_onsite and "onsite" in work_models:
         allowed |= _extract_allowed_city_tokens(profile.location.onsite_cities)
+        allowed_entries.extend(profile.location.onsite_cities)
+    # Fallback se apenas uma lista estiver preenchida apesar de ambas flags aparecerem no texto.
+    if not allowed:
+        if is_hybrid:
+            allowed |= _extract_allowed_city_tokens(profile.location.hybrid_cities)
+            allowed_entries.extend(profile.location.hybrid_cities)
+        if is_onsite:
+            allowed |= _extract_allowed_city_tokens(profile.location.onsite_cities)
+            allowed_entries.extend(profile.location.onsite_cities)
 
     if not allowed:
         return None
@@ -382,16 +980,71 @@ def detect_location_work_model_violation(
     if any(re.search(rf"\b{re.escape(city)}\b", combined) for city in allowed):
         return None
 
-    for other_city in _KNOWN_BR_CITIES:
+    allowed_ufs = _extract_allowed_state_ufs(allowed_entries)
+    allowed_state_names = {_BR_UF_TO_STATE[uf] for uf in allowed_ufs if uf in _BR_UF_TO_STATE}
+
+    # Coleta menções de localidade incompatível classificadas por confiança (tier 1 < 2 < 3).
+    candidates: list[tuple[int, int, str]] = []
+    has_allowed_state_in_loc_context = False
+
+    for city_norm, uf, start, end in _extract_city_state_mentions(combined_orig_case, combined_raw):
+        tier = _location_match_tier(combined, start, end, header_end=header_end)
+        if city_norm in allowed:
+            return None
+        if allowed_ufs and uf in allowed_ufs:
+            if tier == 1:
+                has_allowed_state_in_loc_context = True
+            continue
+        candidates.append((tier, start, f"{city_norm.title()}, {uf}"))
+
+    for other_city in _KNOWN_BR_CITIES_BY_LEN:
         if other_city in allowed:
             continue
-        if re.search(rf"\b{re.escape(other_city)}\b", combined):
-            modality = "híbrida" if is_hybrid else "presencial"
-            return (
-                f"Vaga {modality} em {other_city.title()} fora das cidades aceitas "
-                f"({sorted(allowed)}) e willing_to_relocate=False."
-            )
-    return None
+        for m in re.finditer(rf"\b{re.escape(other_city)}\b", combined):
+            if other_city in _AMBIGUOUS_BR_CITIES and not _is_valid_ambiguous_city_match(
+                other_city, combined, combined_orig_case, m.start(), m.end()
+            ):
+                continue
+            tier = _location_match_tier(combined, m.start(), m.end(), header_end=header_end)
+            candidates.append((tier, m.start(), other_city.title()))
+            break
+
+    if allowed_ufs:
+        for state_name in allowed_state_names:
+            for m in re.finditer(rf"\b{re.escape(state_name)}\b", combined):
+                if _location_match_tier(combined, m.start(), m.end(), header_end=header_end) == 1:
+                    has_allowed_state_in_loc_context = True
+                    break
+
+        for m in _STANDALONE_STATE_LOC_RE.finditer(combined):
+            state_norm = re.sub(r"\s+", " ", m.group("state")).strip().casefold()
+            uf = _BR_STATE_TO_UF.get(state_norm)
+            if uf and uf not in allowed_ufs:
+                tier = _location_match_tier(combined, m.start(), m.end(), header_end=header_end)
+                candidates.append((tier, m.start(), f"{state_norm.title()} ({uf})"))
+
+        for m in _STANDALONE_UF_LOC_RE.finditer(combined_orig_case):
+            uf = m.group("uf")
+            if uf and uf not in allowed_ufs:
+                tier = _location_match_tier(combined, m.start(), m.end(), header_end=header_end)
+                candidates.append((tier, m.start(), uf))
+
+    if not candidates:
+        return None
+
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    best_tier, _, best_label = candidates[0]
+
+    # Se a única menção fora das cidades aceitas veio de bio/sede da empresa (tier 3)
+    # e o estado permitido aparece em contexto de localidade/modalidade, evita falso positivo.
+    if best_tier == 3 and has_allowed_state_in_loc_context:
+        return None
+
+    modality = "híbrida" if is_hybrid else "presencial"
+    return (
+        f"Vaga {modality} em {best_label} fora das cidades aceitas "
+        f"({sorted(allowed)}) e willing_to_relocate=False."
+    )
 
 
 def check_hard_disqualifiers(

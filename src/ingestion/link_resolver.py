@@ -53,6 +53,7 @@ _BLOCKED_HOSTS: tuple[str, ...] = (
     "support.google.com", "accounts.google.com", "policies.google.com",
     "mercadopago.com.br", "mercadolivre.com.br", "mercadolivre.com",
     "pulses.com.br", "cts.indeed.com",
+    "github.com", "zendesk.com",
 )
 
 # Regex preventivo para paths genéricos de busca/listagem, alertas e área logada.
@@ -66,6 +67,7 @@ _DISCARD_PATH_RE = re.compile(
     r"|/vaga/[^?#]*-srch_"
     r"|/indeedapply/confirmemail/"
     r"|/cmp(?:/|$)"
+    r"|/candidates(?:/|$)"
     r")",
     re.IGNORECASE,
 )
@@ -76,6 +78,7 @@ _BLOCKED_PATH_TOKENS: frozenset[str] = frozenset({
     "preferences", "preferencias", "psettings", "settings", "configuracoes",
     "privacy", "privacidade", "legal", "terms", "termos", "cookies", "cookie-policy",
     "email-settings", "alert-settings", "manage-alerts", "jobalerts", "savedsearches",
+    "applyconfirmation", "apply-confirmation",
 })
 
 # Frases no texto âncora (multi-palavra para não descartar vagas como "Analista de Suporte").
@@ -116,6 +119,8 @@ _PLATFORM_QUERY_ALLOWLIST: dict[SourcePlatform, frozenset[str]] = {
 
 _LINKEDIN_JOB_ID_RE = re.compile(r"/jobs/view/(?:[^/?#]*?-)?(\d{6,})(?=/|$)")
 _GUPY_JOB_RE = re.compile(r"^/jobs?/[^/]+")
+_WORKABLE_JOB_PATH_RE = re.compile(r"(?:^|/[^/]+)/j/[^/]+", re.IGNORECASE)
+_INHIRE_CAREERS_LISTING_RE = re.compile(r"/carreiras(?:/[^/]+(?:/vagas)?)?", re.IGNORECASE)
 _META_REFRESH_RE = re.compile(
     rb"""<meta[^>]+http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*["']?\s*\d+\s*;\s*url\s*=\s*([^"'>\s]+)""",
     re.IGNORECASE,
@@ -254,6 +259,16 @@ def should_discard_url(url: str) -> bool:
     # No Indeed, descarta raiz vazia (ex.: https://www.indeed.com sem query).
     if platform is SourcePlatform.INDEED and path in ("", "/") and not parts.query:
         return True
+
+    # No apply.workable.com, exige caminho de vaga específica (/j/<shortcode>).
+    if host == "apply.workable.com" and not _WORKABLE_JOB_PATH_RE.search(path):
+        return True
+
+    # No InHire, descarta listagem genérica de carreiras sem slug de vaga após a empresa.
+    if _host_is(host, "inhire.com.br"):
+        clean_path = path.rstrip("/")
+        if not clean_path or _INHIRE_CAREERS_LISTING_RE.fullmatch(clean_path):
+            return True
 
     return False
 
