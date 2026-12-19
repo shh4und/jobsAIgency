@@ -127,19 +127,37 @@ _AUTH_BLOCK_TEXT_MARKERS: tuple[str, ...] = (
 _EXPIRED_PHRASES: tuple[str, ...] = (
     "no longer accepting applications",
     "vaga encerrada",
+    "vaga expirada",
+    "expired job",
     "esta vaga foi encerrada",
     "oportunidade encerrada",
     "esta vaga não está mais disponível",
     "esta vaga nao esta mais disponivel",
+    "não está mais disponível para candidaturas",
+    "nao esta mais disponivel para candidaturas",
+    "no longer available for applications",
     "esta vaga não aceita mais candidaturas",
     "não aceita mais candidaturas",
     "candidaturas encerradas",
     "inscrições encerradas",
     "processo seletivo encerrado",
+    "o anúncio de vaga foi removido",
+    "o anuncio de vaga foi removido",
     "this job has expired",
     "this job is no longer available",
     "this position has been filled",
     "job is no longer available",
+)
+
+_EXPIRED_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"esta\s+vaga.{0,50}?n[aã]o\s+est[aá]\s+mais\s+dispon[ií]vel",
+        re.IGNORECASE | re.DOTALL,
+    ),
+    re.compile(
+        r"this\s+job.{0,50}?no\s+longer\s+available",
+        re.IGNORECASE | re.DOTALL,
+    ),
 )
 
 # Seletores de "Ver mais" para expandir descrições colapsadas antes da leitura.
@@ -261,26 +279,103 @@ _LINKEDIN_HEADER_NOISE_RE = re.compile(
     r"|\d+\s+notifications?"
     r"|compartilhada\s+há\b"
     r"|anunciada\s+há\b"
-    r"|há\s+\d+\s+(?:minuto|hora|dia|semana|mês|meses)"
+    r"|(?:re)?publicada\s+h[aá]\b"
+    r"|há\s+\d+\s+(?:minuto|hora|dia|semana|mês|meses|ano)"
+    r"|\d+\s+(?:minute|hour|day|week|month|year)s?\s+ago\b"
     r"|(?:re)?posted\s+(?:\d+|on)\b"
-    r"|(?:mais de\s+)?\d+\s+(?:pessoas?\s+clicaram|candidaturas?|applicants?)"
+    r"|(?:mais de\s+)?\d+\s+(?:pessoas?\s+clicaram|candidaturas?|candidatos?|applicants?)"
     r"|over\s+\d+\s+applicants?"
     r"|be\s+an\s+early\s+applicant"
-    r"|promovida\s+por\b"
+    r"|seja\s+um\s+dos\s+primeiros\b"
+    r"|promovida\s+(?:por|pel[oa])\b"
     r"|promoted\s+by\b"
     r")",
     re.IGNORECASE,
 )
 
-_NOISE_SELECTORS = (
-    "script, style, noscript, svg, canvas, iframe, nav, footer, header, aside, "
-    "[role='navigation'], [role='contentinfo'], [role='banner'], [aria-hidden='true'], "
+_LINKEDIN_TOP_CARD_NOISE_RE = re.compile(
+    r"(?:"
+    r"\b(?:ex-alun\w*|alumni)\b"
+    r"|\bconex(?:ão|ões)\s+trabalha"
+    r"|\bconnections?\s+work"
+    r"|veja\s+como\s+(?:você|sua\s+candidatura)\s+se\s+compara"
+    r"|see\s+how\s+you\s+compare"
+    r"|\d+\s+(?:de|of)\s+\d+\s+(?:compet[eê]ncias|skills)"
+    r"|corresponde\s+ao\s+seu\s+perfil"
+    r"|matches\s+your\s+profile"
+    r"|use\s+(?:a\s+)?ia\s+para"
+    r"|use\s+ai\s+to"
+    r"|clic(?:aram|ou)\s+em\s+candidate-se"
+    r"|clicked\s+apply"
+    r"|pessoas?\s+da\s+sua\s+rede"
+    r"|people\s+in\s+your\s+network"
+    r")",
+    re.IGNORECASE,
+)
+
+_LINKEDIN_TOP_CARD_SELECTORS: tuple[str, ...] = (
+    ".job-details-jobs-unified-top-card__primary-description-container",
+    ".job-details-jobs-unified-top-card__tertiary-description-container",
+    ".job-details-jobs-unified-top-card__job-insight",
+    ".job-details-fit-level-preferences",
+    ".topcard__flavor--bullet",
+    ".top-card-layout__first-subline",
+)
+
+_GLASSDOOR_HEADER_SELECTORS: tuple[str, ...] = (
+    "[class*='JobDetails_jobDetailsHeader']",
+    "[data-test='job-details-header']",
+)
+
+_GLASSDOOR_PAGE_TITLE_SUFFIX_RE = re.compile(
+    r"\s+[|\-–—]\s+Glassdoor(?:\.[a-z.]+)?\s*$",
+    re.IGNORECASE,
+)
+_GLASSDOOR_PAGE_TITLE_BODY_RE = re.compile(
+    r"^(?P<company>.+?)\s+(?:(?:est[aá]\s+)?contratando|(?:is\s+)?hiring)\s+(?P<rest>.+?)$",
+    re.IGNORECASE,
+)
+_GLASSDOOR_TRAILING_PAREN_RE = re.compile(r"^(?P<title>.+?)\s+\((?P<loc>[^()]{2,})\)$")
+_GLASSDOOR_NON_LOCATION_PARENS: frozenset[str] = frozenset(
+    {
+        "a", "o", "as", "os", "e", "es", "x", "a/o", "o/a",
+        "jr", "pl", "sr", "pcd", "clt", "pj",
+    }
+)
+
+_LINKEDIN_PAGE_TITLE_SUFFIX_RE = re.compile(
+    r"\s+[|\-–—]\s+LinkedIn\s*$",
+    re.IGNORECASE,
+)
+_PLATFORM_TITLE_SUFFIX_RE = re.compile(
+    r"\s+[|\-–—]\s+(?:LinkedIn|Glassdoor|Indeed|Gupy)\s*$",
+    re.IGNORECASE,
+)
+_LEADING_NOTIF_COUNT_RE = re.compile(r"^\(\d+\)\s*")
+
+_EMPLOYMENT_TYPE_LABELS: dict[str, str] = {
+    "full_time": "Tempo integral",
+    "full-time": "Tempo integral",
+    "part_time": "Meio período",
+    "part-time": "Meio período",
+    "contract": "Contrato",
+    "contractor": "Contrato",
+    "temporary": "Temporário",
+    "intern": "Estágio",
+    "internship": "Estágio",
+}
+
+_STRUCTURAL_NOISE_SELECTORS = (
+    "script, style, noscript, svg, canvas, iframe, nav, footer, aside, "
+    "[role='navigation'], [role='contentinfo'], "
     "[id*='cookie' i], [class*='cookie-banner' i], [class*='onetrust' i]"
 )
+_POST_META_NOISE_SELECTORS = "header, [role='banner'], [aria-hidden='true']"
+_NOISE_SELECTORS = f"{_STRUCTURAL_NOISE_SELECTORS}, {_POST_META_NOISE_SELECTORS}"
 
 _WHITESPACE_LINES_RE = re.compile(r"\n{3,}")
 _INLINE_SPACE_RE = re.compile(r"[ \t\f\v]+")
-_GLASSDOOR_RATING_SUFFIX_RE = re.compile(r"\s+\d[,.]\d(?:\s*★)?$")
+_GLASSDOOR_RATING_SUFFIX_RE = re.compile(r"(?:\s*★)?\s+\d[,.]\d(?:\s*★)?$")
 
 
 class AuthBlockError(RuntimeError):
@@ -389,10 +484,14 @@ def detect_expired_job(
     if http_status in {404, 410}:
         return f"HTTP {http_status} (vaga removida)"
 
-    haystack = f"{banner_text}\n{visible_text[:6000]}".casefold()
+    haystack = " ".join(f"{banner_text} {visible_text[:6000]}".casefold().split())
     for phrase in _EXPIRED_PHRASES:
         if phrase in haystack:
             return phrase
+    for pattern in _EXPIRED_PATTERNS:
+        match = pattern.search(haystack)
+        if match is not None:
+            return " ".join(match.group(0).split())
     return None
 
 
@@ -470,15 +569,64 @@ def extract_job_content_from_html(
     """Extrai ``(raw_jd, title, company)`` de um documento HTML estático."""
     soup = BeautifulSoup(html, "lxml")
 
-    ld_title, ld_company, ld_desc = _extract_json_ld_job(soup)
+    raw_page_title = (
+        " ".join(soup.title.string.split())
+        if soup.title and soup.title.string
+        else ""
+    )
 
-    # Remove elementos não pertencentes ao conteúdo principal.
-    for tag in soup.select(_NOISE_SELECTORS):
+    ld_title, ld_company, ld_desc, ld_meta_lines = _extract_json_ld_job_details(soup)
+
+    # Remove ruído estrutural antes da leitura de metadados, preservando <header>
+    # (onde o Glassdoor exibe o título/empresa reais) e o Top Card do LinkedIn.
+    for tag in soup.select(_STRUCTURAL_NOISE_SELECTORS):
         tag.decompose()
 
     dom_title, dom_company = _extract_title_company_dom(soup, platform)
-    title = dom_title or ld_title or _fallback_page_title(soup)
-    company = dom_company or ld_company
+
+    gd_title: str | None = None
+    gd_company: str | None = None
+    gd_location: str | None = None
+    if platform is SourcePlatform.GLASSDOOR:
+        gd_title, gd_company, gd_location = _parse_glassdoor_page_title(raw_page_title)
+        if not gd_location:
+            gd_location = _extract_glassdoor_header_location(soup)
+
+    li_title: str | None = None
+    li_company: str | None = None
+    if platform is SourcePlatform.LINKEDIN:
+        li_title, li_company = _parse_linkedin_page_title(raw_page_title)
+
+    # Resolve título/empresa antes de descartar <header> e banners.
+    if platform is SourcePlatform.GLASSDOOR:
+        title, company = _resolve_glassdoor_title_company(
+            dom_title=dom_title,
+            dom_company=dom_company,
+            ld_title=ld_title,
+            ld_company=ld_company,
+            gd_title=gd_title,
+            gd_company=gd_company,
+            fallback_title=_fallback_page_title(soup),
+        )
+    elif platform is SourcePlatform.LINKEDIN:
+        title = dom_title or ld_title or li_title or _fallback_page_title(soup)
+        company = dom_company or ld_company or li_company
+    else:
+        title = dom_title or ld_title or _fallback_page_title(soup)
+        company = dom_company or ld_company
+
+    linkedin_top_card_lines: list[str] = []
+    if platform is SourcePlatform.LINKEDIN:
+        linkedin_top_card_lines = _extract_linkedin_top_card_metadata(
+            soup,
+            ld_meta_lines=ld_meta_lines,
+            title=title,
+            company=company,
+        )
+
+    # Agora remove <header>, banners e elementos ocultos antes de extrair o corpo da JD.
+    for tag in soup.select(_POST_META_NOISE_SELECTORS):
+        tag.decompose()
 
     # Procura container específico da descrição da vaga antes de JSON-LD ou fallbacks amplos.
     jd_text = ""
@@ -516,12 +664,25 @@ def extract_job_content_from_html(
     cleaned_jd = clean_jd_text(jd_text)
     if platform is SourcePlatform.LINKEDIN:
         cleaned_jd = clean_linkedin_jd_text(cleaned_jd)
+        if cleaned_jd and linkedin_top_card_lines:
+            cleaned_jd = _prepend_missing_lines(cleaned_jd, linkedin_top_card_lines)
+    elif platform is SourcePlatform.GLASSDOOR and gd_location and cleaned_jd:
+        loc_norm = _norm_simple(gd_location)
+        if loc_norm and loc_norm not in _norm_simple(cleaned_jd):
+            cleaned_jd = clean_jd_text(f"Localidade: {gd_location}\n\n{cleaned_jd}")
 
     cleaned_title, cleaned_company = _clean_title_and_company(title, company)
     return cleaned_jd, cleaned_title, cleaned_company
 
 
 def _extract_json_ld_job(soup: BeautifulSoup) -> tuple[str | None, str | None, str | None]:
+    title, company, desc, _ = _extract_json_ld_job_details(soup)
+    return title, company, desc
+
+
+def _extract_json_ld_job_details(
+    soup: BeautifulSoup,
+) -> tuple[str | None, str | None, str | None, list[str]]:
     for script in soup.find_all("script", attrs={"type": re.compile(r"ld\+json", re.I)}):
         raw = script.string or script.get_text()
         if not raw or not raw.strip():
@@ -543,8 +704,73 @@ def _extract_json_ld_job(soup: BeautifulSoup) -> tuple[str | None, str | None, s
             elif isinstance(org, str):
                 company = org
             desc = item.get("description") if isinstance(item.get("description"), str) else None
-            return title, company, desc
-    return None, None, None
+            meta_lines = _extract_json_ld_location_metadata(item)
+            return title, company, desc, meta_lines
+    return None, None, None, []
+
+
+def _extract_json_ld_location_metadata(item: dict[str, Any]) -> list[str]:
+    lines: list[str] = []
+    seen: set[str] = set()
+
+    def _add(value: str | None) -> None:
+        if not value:
+            return
+        cleaned = " ".join(value.split()).strip()
+        norm = _norm_simple(cleaned)
+        if cleaned and norm and norm not in seen:
+            seen.add(norm)
+            lines.append(cleaned)
+
+    raw_locations = item.get("jobLocation")
+    loc_items = raw_locations if isinstance(raw_locations, list) else ([raw_locations] if raw_locations else [])
+    for loc in loc_items:
+        if isinstance(loc, str):
+            _add(loc)
+            continue
+        if not isinstance(loc, dict):
+            continue
+        address = loc.get("address")
+        if isinstance(address, str):
+            _add(address)
+        elif isinstance(address, dict):
+            parts: list[str] = []
+            for key in ("addressLocality", "addressRegion", "addressCountry"):
+                val = address.get(key)
+                if isinstance(val, dict):
+                    val = val.get("name")
+                if isinstance(val, str):
+                    val_clean = " ".join(val.split()).strip()
+                    if val_clean and val_clean not in parts:
+                        parts.append(val_clean)
+            if parts:
+                _add(", ".join(parts))
+        elif isinstance(loc.get("name"), str):
+            _add(loc["name"])
+
+    loc_type = item.get("jobLocationType")
+    loc_types = loc_type if isinstance(loc_type, list) else ([loc_type] if loc_type else [])
+    for lt in loc_types:
+        if not isinstance(lt, str):
+            continue
+        lt_clean = " ".join(lt.split()).strip()
+        if lt_clean.casefold() == "telecommute":
+            _add("Remoto")
+        elif lt_clean:
+            _add(lt_clean)
+
+    emp_type = item.get("employmentType")
+    emp_types = emp_type if isinstance(emp_type, list) else ([emp_type] if emp_type else [])
+    for et in emp_types:
+        if not isinstance(et, str):
+            continue
+        et_clean = " ".join(et.split()).strip()
+        if not et_clean:
+            continue
+        mapped = _EMPLOYMENT_TYPE_LABELS.get(et_clean.casefold(), et_clean)
+        _add(mapped)
+
+    return lines
 
 
 def _iter_ld_objects(obj: Any) -> list[dict[str, Any]]:
@@ -560,12 +786,204 @@ def _iter_ld_objects(obj: Any) -> list[dict[str, Any]]:
     return found
 
 
+def _meta_matches(a: str | None, b: str | None) -> bool:
+    na = _norm_simple(a)
+    nb = _norm_simple(b)
+    if not na or not nb:
+        return False
+    return na == nb or (len(na) >= 3 and len(nb) >= 3 and (na in nb or nb in na))
+
+
+def _parse_glassdoor_page_title(
+    raw_page_title: str,
+) -> tuple[str | None, str | None, str | None]:
+    """Extrai ``(title, company, location)`` do ``<title>`` do Glassdoor.
+
+    Suporta padrões como:
+    - ``"<Company> contratando <Title> (<Location>) | Glassdoor"``
+    - ``"<Company> hiring <Title> (<Location>) | Glassdoor"``
+    - ``"<Company> contratando <Title> | Glassdoor"``
+    """
+    cleaned = " ".join(raw_page_title.split()).strip()
+    if not cleaned or not _GLASSDOOR_PAGE_TITLE_SUFFIX_RE.search(cleaned):
+        return None, None, None
+
+    core = _GLASSDOOR_PAGE_TITLE_SUFFIX_RE.sub("", cleaned).strip()
+    match = _GLASSDOOR_PAGE_TITLE_BODY_RE.match(core)
+    if match is None:
+        return None, None, None
+
+    company = _clean_company(match.group("company"))
+    rest = match.group("rest").strip()
+    if not company or not rest:
+        return None, None, None
+
+    location: str | None = None
+    title = rest
+    paren_match = _GLASSDOOR_TRAILING_PAREN_RE.match(rest)
+    if paren_match is not None:
+        candidate_loc = paren_match.group("loc").strip()
+        if candidate_loc.casefold() not in _GLASSDOOR_NON_LOCATION_PARENS:
+            title = paren_match.group("title").strip()
+            location = candidate_loc
+
+    return _clean_meta(title), company, _clean_meta(location)
+
+
+def _extract_glassdoor_header_location(soup: BeautifulSoup) -> str | None:
+    for header_sel in _GLASSDOOR_HEADER_SELECTORS:
+        header = soup.select_one(header_sel)
+        if header is None:
+            continue
+        loc = _first_text(header, ("[data-test='location']",))
+        if loc:
+            return loc
+    return None
+
+
+def _resolve_glassdoor_title_company(
+    *,
+    dom_title: str | None,
+    dom_company: str | None,
+    ld_title: str | None,
+    ld_company: str | None,
+    gd_title: str | None,
+    gd_company: str | None,
+    fallback_title: str | None,
+) -> tuple[str | None, str | None]:
+    dom_company_clean = _clean_company(dom_company)
+    title = dom_title or ld_title or gd_title or fallback_title
+    company = dom_company_clean or _clean_company(ld_company) or gd_company
+
+    # O <title> do Glassdoor ("Empresa contratando Cargo (...) | Glassdoor") é gerado
+    # pelo servidor para a vaga canônica; se o DOM divergir (ex.: card lateral), confia nele.
+    if gd_company and (not company or not _meta_matches(company, gd_company)):
+        company = gd_company
+        if gd_title:
+            title = gd_title
+    elif gd_title and (not title or not _meta_matches(title, gd_title)):
+        title = gd_title
+
+    return title, company
+
+
+def _parse_linkedin_page_title(raw_page_title: str) -> tuple[str | None, str | None]:
+    """Extrai ``(title, company)`` do ``<title>`` do LinkedIn (``Cargo | Empresa | LinkedIn``)."""
+    cleaned = _LEADING_NOTIF_COUNT_RE.sub("", " ".join(raw_page_title.split())).strip()
+    if not cleaned or not _LINKEDIN_PAGE_TITLE_SUFFIX_RE.search(cleaned):
+        return None, None
+
+    core = _LINKEDIN_PAGE_TITLE_SUFFIX_RE.sub("", cleaned).strip()
+    if not core:
+        return None, None
+
+    if " | " in core:
+        head, tail = core.rsplit(" | ", 1)
+        head_clean = head.strip()
+        tail_clean = tail.strip()
+        if head_clean and tail_clean and _tail_looks_like_company(tail_clean):
+            return _clean_meta(head_clean), _clean_company(tail_clean)
+
+    return _clean_meta(core), None
+
+
+def _extract_linkedin_top_card_metadata(
+    soup: BeautifulSoup,
+    *,
+    ld_meta_lines: list[str],
+    title: str | None = None,
+    company: str | None = None,
+) -> list[str]:
+    """Extrai cidade, modalidade e tipo de contrato do Top Card / JSON-LD do LinkedIn."""
+    collected: list[str] = []
+    seen_norms: set[str] = set()
+    title_norm = _norm_simple(title)
+    company_norm = _norm_simple(company)
+
+    def _try_add(segment: str) -> None:
+        cleaned = " ".join(segment.split()).strip(" ·•|-–—")
+        if len(cleaned) < 2:
+            return
+        low = cleaned.casefold()
+        if (
+            low in _LINKEDIN_HEADER_NOISE_EXACT
+            or _LINKEDIN_HEADER_NOISE_RE.search(cleaned)
+            or _LINKEDIN_TOP_CARD_NOISE_RE.search(cleaned)
+            or any(marker in low for marker in _LINKEDIN_POST_JD_MARKERS)
+            or any(low.startswith(prefix) for prefix in _LINKEDIN_CONTACT_HEADINGS)
+        ):
+            return
+        norm = _norm_simple(cleaned)
+        if not norm or norm in seen_norms:
+            return
+        if (company_norm and norm == company_norm) or (title_norm and norm == title_norm):
+            return
+        if any(norm in existing for existing in seen_norms):
+            return
+        seen_norms.add(norm)
+        collected.append(cleaned)
+
+    for selector in _LINKEDIN_TOP_CARD_SELECTORS:
+        for node in soup.select(selector):
+            raw_text = node.get_text("\n", strip=True)
+            for raw_line in raw_text.splitlines():
+                for part in re.split(r"\s*[·•|]\s*", raw_line):
+                    _try_add(part)
+
+    for ld_line in ld_meta_lines:
+        # Evita duplicar localidade do JSON-LD quando o Top Card já trouxe a cidade.
+        first_chunk = _norm_simple(ld_line.split(",", 1)[0])
+        if first_chunk and any(first_chunk in existing for existing in seen_norms):
+            continue
+        _try_add(ld_line)
+
+    return collected
+
+
+def _prepend_missing_lines(cleaned_jd: str, extra_lines: list[str]) -> str:
+    jd_norm = _norm_simple(cleaned_jd)
+    missing: list[str] = []
+    for line in extra_lines:
+        line_norm = _norm_simple(line)
+        if line_norm and line_norm not in jd_norm:
+            missing.append(line)
+    if not missing:
+        return cleaned_jd
+    return clean_jd_text("\n".join(missing) + "\n\n" + cleaned_jd)
+
+
 def _extract_title_company_dom(
     soup: BeautifulSoup, platform: SourcePlatform
 ) -> tuple[str | None, str | None]:
+    if platform is SourcePlatform.GLASSDOOR:
+        gd_title_selectors: tuple[str, ...] = (
+            "h1[id^='jd-job-title']",
+            "h1[data-test='job-title']",
+            "[data-test='job-title']",
+            "h1",
+        )
+        gd_company_selectors: tuple[str, ...] = (
+            "[data-test='employer-name']",
+            "[class*='EmployerProfile_employerName__']",
+            "[class*='EmployerProfile_employerName']",
+            "[class*='EmployerProfile_employerNameHeading']",
+        )
+        for header_sel in _GLASSDOOR_HEADER_SELECTORS:
+            header = soup.select_one(header_sel)
+            if header is not None:
+                title = _first_text(header, gd_title_selectors)
+                company = _first_text(header, gd_company_selectors)
+                if title or company:
+                    return title, company
+        title = _first_text(soup, gd_title_selectors, skip_banner=True)
+        company = _first_text(soup, gd_company_selectors, skip_banner=True)
+        return title, company
+
     title_selectors: tuple[str, ...] = (
         ".job-details-jobs-unified-top-card__job-title",
         "h1.top-card-layout__title",
+        "h1[id^='jd-job-title']",
+        "h1[data-test='job-title']",
         "[data-test='job-title']",
         "[data-testid='jobsearch-JobInfoHeader-title']",
         "h1[data-testid='job-name']",
@@ -576,20 +994,30 @@ def _extract_title_company_dom(
         "a.topcard__org-name-link",
         ".topcard__flavor",
         "[data-test='employer-name']",
+        "[class*='EmployerProfile_employerName__']",
         "[class*='EmployerProfile_employerName']",
         "[data-testid='inlineHeader-companyName']",
         "[data-company-name='true']",
         "[data-testid='company-name']",
     )
-    title = _first_text(soup, title_selectors)
-    company = _first_text(soup, company_selectors)
+    title = _first_text(soup, title_selectors, skip_banner=True)
+    company = _first_text(soup, company_selectors, skip_banner=True)
     return title, company
 
 
-def _first_text(soup: BeautifulSoup, selectors: tuple[str, ...]) -> str | None:
+def _first_text(
+    soup: Any,
+    selectors: tuple[str, ...],
+    *,
+    skip_banner: bool = False,
+) -> str | None:
     for sel in selectors:
-        node = soup.select_one(sel)
-        if node is not None:
+        nodes = soup.select(sel) if skip_banner else [soup.select_one(sel)]
+        for node in nodes:
+            if node is None:
+                continue
+            if skip_banner and node.find_parent(attrs={"role": "banner"}) is not None:
+                continue
             txt = " ".join(node.get_text(" ", strip=True).split())
             if txt:
                 return txt
@@ -634,10 +1062,34 @@ _TITLE_NON_COMPANY_TOKENS: frozenset[str] = frozenset(
 )
 
 
+_TITLE_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "a", "o", "e", "ou", "de", "da", "do", "das", "dos", "em", "na", "no",
+        "para", "com", "and", "or", "of", "the", "in", "for", "with",
+    }
+)
+
+
 def _norm_simple(value: str | None) -> str:
     if not value:
         return ""
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9à-ÿ\s]+", " ", value.casefold())).strip()
+
+
+def _tail_looks_like_company(tail_clean: str) -> bool:
+    tail_norm = _norm_simple(tail_clean)
+    if not tail_norm:
+        return False
+    words = tail_norm.split()
+    if not (1 <= len(words) <= 10):
+        return False
+    meaningful = [w for w in words if w not in _TITLE_STOPWORDS]
+    if not meaningful:
+        return False
+    alpha_words = [w for w in meaningful if not w.isdigit()]
+    if alpha_words and all(w in _TITLE_NON_COMPANY_TOKENS for w in alpha_words):
+        return False
+    return True
 
 
 def _clean_title_and_company(
@@ -650,6 +1102,8 @@ def _clean_title_and_company(
     if not title:
         return None, company
 
+    title = _LEADING_NOTIF_COUNT_RE.sub("", title).strip()
+    title = _PLATFORM_TITLE_SUFFIX_RE.sub("", title).strip()
     title = _TITLE_WORK_MODE_SUFFIX_RE.sub("", title).strip(" \t-–—|")
 
     # Trata padrão "Cargo | Empresa" (comum no LinkedIn/Gupy)
@@ -667,12 +1121,7 @@ def _clean_title_and_company(
                     or (len(tail_norm) >= 3 and (comp_norm.startswith(tail_norm) or tail_norm.startswith(comp_norm)))
                 )
             )
-            words = tail_norm.split()
-            looks_like_company = (
-                company is None
-                and 1 <= len(words) <= 4
-                and not any(w in _TITLE_NON_COMPANY_TOKENS for w in words)
-            )
+            looks_like_company = company is None and _tail_looks_like_company(tail_clean)
             if matches_company:
                 title = head_clean
             elif looks_like_company:
@@ -1164,7 +1613,8 @@ async def _probe_dom(page: Page) -> dict[str, Any]:
             const banners = Array.from(
                 document.querySelectorAll(
                     "[role='alert'], .artdeco-inline-feedback, " +
-                    ".jobs-details-top-card__apply-error, [data-test='expired-job-banner']"
+                    ".jobs-details-top-card__apply-error, [data-test='expired-job-banner'], " +
+                    "[data-test*='expired' i], [class*='ExpiredJob']"
                 )
             ).map(el => el.innerText || "").join("\\n");
 
