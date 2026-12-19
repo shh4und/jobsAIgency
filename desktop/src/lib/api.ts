@@ -24,6 +24,8 @@ import type {
   SummaryResponse,
   TaskRunState,
   UpdateFormQuestionRequest,
+  UpdateJobDetailsRequest,
+  UpdateJobDetailsResponse,
   UpdateJobStatusRequest,
   UpdateJobStatusResponse,
 } from "./types";
@@ -182,6 +184,21 @@ export function updateJobStatus(
     `/api/jobs/${encodeURIComponent(jobId)}/status`,
     {
       method: "POST",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export function updateJobDetails(
+  jobId: string,
+  payload: UpdateJobDetailsRequest,
+  signal?: AbortSignal,
+): Promise<UpdateJobDetailsResponse> {
+  return apiRequest<UpdateJobDetailsResponse>(
+    `/api/jobs/${encodeURIComponent(jobId)}`,
+    {
+      method: "PATCH",
       body: payload,
       signal,
     },
@@ -442,6 +459,7 @@ export const api = {
   getSummary,
   listJobs,
   getJobDetail,
+  updateJobDetails,
   updateJobStatus,
   getJobPdfUrl,
   fetchJobPdfBlob,

@@ -135,6 +135,16 @@ export interface UpdateJobStatusResponse {
   job: JobDetail | null;
 }
 
+export interface UpdateJobDetailsRequest {
+  title?: string;
+  company?: string | null;
+}
+
+export interface UpdateJobDetailsResponse {
+  updated: boolean;
+  job: JobDetail | null;
+}
+
 // ---------------------------------------------------------------------------
 // Pipeline Execution
 // ---------------------------------------------------------------------------

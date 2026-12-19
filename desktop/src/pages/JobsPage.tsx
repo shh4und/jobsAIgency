@@ -10,7 +10,9 @@ import {
   Filter,
   Globe,
   Loader2,
+  Pencil,
   RefreshCw,
+  Save,
   Search,
   ShieldAlert,
   X,
@@ -199,6 +201,11 @@ export function JobsPage({
   const [showAtsJson, setShowAtsJson] = useState(false);
   const [copiedJd, setCopiedJd] = useState(false);
 
+  const [editingMeta, setEditingMeta] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [companyDraft, setCompanyDraft] = useState("");
+  const [savingMeta, setSavingMeta] = useState(false);
+
   const itemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const prevDetailRef = useRef<{ id: string; updatedAt: string } | null>(null);
   const lastRefreshSignalRef = useRef(refreshSignal);
@@ -306,6 +313,7 @@ export function JobsPage({
     setShowAtsJson(false);
     setActionFeedback(null);
     setStatusNotes("");
+    setEditingMeta(false);
   }, [selectedJobId]);
 
   useEffect(() => {
@@ -378,6 +386,53 @@ export function JobsPage({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [jobs, detail, onLaunchBrowser]);
+
+  function startEditingMeta() {
+    if (!detail) return;
+    setTitleDraft(detail.title ?? "");
+    setCompanyDraft(detail.company ?? "");
+    setEditingMeta(true);
+    setActionFeedback(null);
+  }
+
+  async function handleSaveMeta() {
+    if (!detail) return;
+    const cleanedTitle = titleDraft.trim();
+    if (!cleanedTitle) {
+      setActionFeedback({
+        kind: "err",
+        text: "O título/cargo não pode ficar vazio.",
+      });
+      return;
+    }
+    setSavingMeta(true);
+    setActionFeedback(null);
+    try {
+      const res = await api.updateJobDetails(detail.id, {
+        title: cleanedTitle,
+        company: companyDraft.trim() || null,
+      });
+      if (res.job) {
+        setDetail(res.job);
+      }
+      setEditingMeta(false);
+      setActionFeedback({
+        kind: "ok",
+        text: "Título e empresa atualizados com sucesso.",
+      });
+      void fetchList();
+    } catch (err) {
+      setActionFeedback({
+        kind: "err",
+        text:
+          err instanceof ApiError
+            ? err.message
+            : "Não foi possível atualizar os dados da vaga.",
+      });
+    } finally {
+      setSavingMeta(false);
+    }
+  }
 
   async function handleStatusUpdate(nextStatus: JobStatus) {
     if (!detail) return;
@@ -750,12 +805,101 @@ export function JobsPage({
                   </span>
                 </div>
 
-                <h2 className="mt-3 break-words font-editorial text-2xl font-medium leading-tight text-ink-primary">
-                  {detail.title || "Vaga sem título"}
-                </h2>
-                <p className="mt-1 text-sm text-ink-secondary">
-                  {detail.company || "Empresa não informada"}
-                </p>
+                {editingMeta ? (
+                  <div className="mt-3 space-y-2 rounded-[var(--radius-control)] border border-accent/40 bg-canvas p-3">
+                    <div>
+                      <label className="mb-1 block text-[10px] font-medium uppercase tracking-wider text-ink-muted">
+                        Título / Cargo
+                      </label>
+                      <input
+                        type="text"
+                        value={titleDraft}
+                        onChange={(e) => setTitleDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void handleSaveMeta();
+                          } else if (e.key === "Escape") {
+                            setEditingMeta(false);
+                          }
+                        }}
+                        autoFocus
+                        placeholder="Ex.: Desenvolvedor Python Júnior"
+                        className="w-full rounded-[var(--radius-control)] border border-hairline-strong bg-surface-1 px-2.5 py-1.5 text-sm font-medium text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[10px] font-medium uppercase tracking-wider text-ink-muted">
+                        Empresa (opcional)
+                      </label>
+                      <input
+                        type="text"
+                        value={companyDraft}
+                        onChange={(e) => setCompanyDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void handleSaveMeta();
+                          } else if (e.key === "Escape") {
+                            setEditingMeta(false);
+                          }
+                        }}
+                        placeholder="Nome da empresa"
+                        className="w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] text-ink-muted">
+                        {detail.status === "TRIAGED_IN"
+                          ? "Esse título será usado como headline ao gerar o CV."
+                          : "Atualiza o título/empresa salvos no banco de dados."}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={savingMeta}
+                          onClick={() => setEditingMeta(false)}
+                          className="rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1 text-xs text-ink-secondary hover:text-ink-primary disabled:opacity-50"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingMeta || !titleDraft.trim()}
+                          onClick={() => void handleSaveMeta()}
+                          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/50 bg-accent-subtle px-3 py-1 text-xs font-medium text-accent hover:bg-accent/20 disabled:opacity-50"
+                        >
+                          {savingMeta ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Save className="h-3 w-3" />
+                          )}
+                          <span>Salvar</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="mt-3 flex items-start justify-between gap-2">
+                      <h2 className="min-w-0 break-words font-editorial text-2xl font-medium leading-tight text-ink-primary">
+                        {detail.title || "Vaga sem título"}
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={startEditingMeta}
+                        title="Editar título/cargo e empresa desta vaga"
+                        className="mt-1 inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-accent/50 hover:bg-surface-3 hover:text-ink-primary"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        <span>Editar título</span>
+                      </button>
+                    </div>
+                    <p className="mt-1 text-sm text-ink-secondary">
+                      {detail.company || "Empresa não informada"}
+                    </p>
+                  </>
+                )}
 
                 <div className="mt-4 flex flex-wrap items-center gap-2">
                   <button
