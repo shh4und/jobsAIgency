@@ -37,6 +37,7 @@ from src.server.services import (
     save_candidate_profile,
     serialize_job,
     start_local_service,
+    update_job_metadata,
     update_job_status,
 )
 
@@ -115,6 +116,32 @@ def create_app(
         if job is None:
             return _json_error(f"Vaga não encontrada: {job_id}", status_code=404)
         return JSONResponse(serialize_job(job, include_raw_jd=True))
+
+    async def patch_job_detail(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        job_id = request.path_params["job_id"]
+        try:
+            body = await _read_json_body(request)
+            with JobRepository(settings.DB_PATH) as repo:
+                result = update_job_metadata(
+                    repo,
+                    job_id,
+                    title=body.get("title"),
+                    company=body.get("company"),
+                    update_title="title" in body,
+                    update_company="company" in body,
+                )
+                db_summary = repo.get_pipeline_summary()
+        except KeyError:
+            return _json_error(f"Vaga não encontrada: {job_id}", status_code=404)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+        event_hub.publish(
+            "db_updated",
+            {"job_id": job_id, "summary": db_summary},
+        )
+        return JSONResponse(result)
 
     async def post_job_status(request: Request) -> JSONResponse:
         settings = settings_provider()
@@ -440,6 +467,7 @@ def create_app(
         Route("/api/summary", summary, methods=["GET"]),
         Route("/api/jobs", list_jobs, methods=["GET"]),
         Route("/api/jobs/{job_id:str}", get_job_detail, methods=["GET"]),
+        Route("/api/jobs/{job_id:str}", patch_job_detail, methods=["PATCH"]),
         Route("/api/jobs/{job_id:str}/status", post_job_status, methods=["POST"]),
         Route("/api/jobs/{job_id:str}/pdf", get_job_pdf, methods=["GET"]),
         Route("/api/pipeline/status", pipeline_status, methods=["GET"]),

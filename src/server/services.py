@@ -23,6 +23,7 @@ from src.config import (
     SourcePlatform,
     get_settings,
     load_candidate_profile,
+    utcnow,
 )
 from src.db import _COLUMNS, JobRepository, _row_to_job
 
@@ -169,6 +170,56 @@ def update_job_status(
     else:
         err = cleaned_notes if target_status == JobStatus.ERROR and cleaned_notes else None
         repo.update_status(job_id, target_status, error=err)
+
+    updated = repo.get_job(job_id)
+    return {
+        "updated": True,
+        "job": serialize_job(updated, include_raw_jd=True) if updated else None,
+    }
+
+
+def update_job_metadata(
+    repo: JobRepository,
+    job_id: str,
+    *,
+    title: str | None = None,
+    company: str | None = None,
+    update_title: bool = False,
+    update_company: bool = False,
+) -> dict[str, Any]:
+    """Atualiza manualmente título/cargo e/ou empresa de uma vaga."""
+    existing = repo.get_job(job_id)
+    if existing is None:
+        raise KeyError(job_id)
+
+    if not update_title and not update_company:
+        raise ValueError("Informe ao menos 'title' ou 'company' para atualizar.")
+
+    next_title = existing.title
+    if update_title:
+        cleaned_title = " ".join(str(title or "").split()).strip()
+        if not cleaned_title:
+            raise ValueError("Campo 'title' não pode ser vazio.")
+        if len(cleaned_title) > 240:
+            raise ValueError("Campo 'title' deve ter no máximo 240 caracteres.")
+        next_title = cleaned_title
+
+    next_company = existing.company
+    if update_company:
+        cleaned_company = " ".join(str(company or "").split()).strip()
+        next_company = cleaned_company[:240] if cleaned_company else None
+
+    with repo._transaction() as conn:
+        conn.execute(
+            """
+            UPDATE jobs
+               SET title      = ?,
+                   company    = ?,
+                   updated_at = ?
+             WHERE id = ?
+            """,
+            (next_title, next_company, utcnow().isoformat(), job_id),
+        )
 
     updated = repo.get_job(job_id)
     return {

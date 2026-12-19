@@ -12,13 +12,17 @@ from src.config import (
     CandidateProfile,
     JobPosting,
     JobStatus,
+    Settings,
     SourcePlatform,
     matches_included_title,
 )
+from src.db import JobRepository
 from src.ingestion.link_resolver import extract_links, should_discard_url
 from src.resume.matcher_bridge import sanitize_headline_title
 from src.scraper.jd_extractor import _clean_title_and_company
+from src.server.app import create_app
 from src.triage.classifier import check_hard_disqualifiers
+from starlette.testclient import TestClient
 
 
 class TestAuditFixes(unittest.TestCase):
@@ -178,6 +182,39 @@ class TestAuditFixes(unittest.TestCase):
         )
         self.assertIsNotNone(reason)
         self.assertIn("TITLE_INCLUDE_PATTERNS", reason or "")
+
+    def test_patch_job_title_and_company_endpoint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "jobs.db"
+            url = "https://www.linkedin.com/jobs/view/9999999999"
+            job = JobPosting(
+                canonical_url=url,
+                source_platform=SourcePlatform.LINKEDIN,
+                title="Desenvolvedor Python Júnior | Citz",
+                company=None,
+                status=JobStatus.TRIAGED_IN,
+            )
+            with JobRepository(db_path) as repo:
+                repo.insert_job(job)
+
+            settings = Settings(DB_PATH=db_path)
+            app = create_app(settings_provider=lambda: settings)
+            with TestClient(app) as client:
+                resp = client.patch(
+                    f"/api/jobs/{job.id}",
+                    json={"title": "Desenvolvedor Python Júnior", "company": "Citz"},
+                )
+                self.assertEqual(resp.status_code, 200)
+                body = resp.json()
+                self.assertTrue(body["updated"])
+                self.assertEqual(body["job"]["title"], "Desenvolvedor Python Júnior")
+                self.assertEqual(body["job"]["company"], "Citz")
+
+                bad = client.patch(f"/api/jobs/{job.id}", json={"title": "   "})
+                self.assertEqual(bad.status_code, 400)
+
+                missing = client.patch("/api/jobs/nao-existe", json={"title": "Dev"})
+                self.assertEqual(missing.status_code, 404)
 
 
 if __name__ == "__main__":
