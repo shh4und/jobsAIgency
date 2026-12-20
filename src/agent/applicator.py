@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import concurrent.futures
 import contextlib
 import inspect
 import json
 import logging
+import math
 import os
+import re
 import sys
 import threading
 import time
@@ -159,6 +162,442 @@ _SUBMISSION_CONFIRMATION_MARKERS: tuple[str, ...] = (
     "applied to this job",
 )
 
+_FRESH_SUBMISSION_MARKERS: tuple[str, ...] = (
+    "candidatura finalizada",
+    "candidatura enviada",
+    "enviada com sucesso",
+    "enviado com sucesso",
+    "sua candidatura foi enviada",
+    "sua candidatura foi registrada",
+    "candidatura recebida",
+    "candidatura concluída",
+    "candidatura concluida",
+    "candidatura realizada com sucesso",
+    "inscrição enviada",
+    "inscricao enviada",
+    "inscrição concluída",
+    "inscricao concluida",
+    "inscrição finalizada",
+    "inscricao finalizada",
+    "sua inscrição foi enviada",
+    "application submitted",
+    "application has been submitted",
+    "application was sent",
+    "application sent",
+    "application received",
+    "application complete",
+    "application completed",
+    "submitted successfully",
+    "successfully submitted",
+    "thank you for applying",
+    "obrigado por se candidatar",
+    "obrigada por se candidatar",
+)
+
+_FINAL_SUBMIT_BUTTON_RE = re.compile(
+    r"\b(?:"
+    r"(?:finalizar|enviar|concluir|confirmar|submeter)"
+    r"(?:\s+(?:e\s+enviar|(?:o\s+)?envio\s+d[ae]|a|o|minha|sua))?"
+    r"\s+(?:a\s+)?(?:minha\s+|sua\s+)?"
+    r"(?:candidatura|inscri[çc][aã]o)"
+    r"|(?:finalizar|confirmar)\s+e\s+enviar"
+    r"|(?:submit|send|complete|finish|confirm)\s+(?:my\s+|your\s+|this\s+)?application"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_GUPY_PERSONALIZE_BTN_RE = re.compile(
+    r"\bpersonalizar\s+(?:a\s+minha\s+)?candidatura\b",
+    re.IGNORECASE,
+)
+_GUPY_PERSONALIZE_HINT_RE = re.compile(
+    r"(?:personalizar\s+(?:a\s+minha\s+)?candidatura|apresente-se!?)",
+    re.IGNORECASE,
+)
+_FORM_PROGRESSION_BTN_RE = re.compile(
+    r"\b(?:"
+    r"continuar|salvar\s+e\s+continuar|pr[óo]ximo|avan[çc]ar|revisar|personalizar|"
+    r"finalizar|enviar|concluir|confirmar|submeter|"
+    r"next|continue|save\s+and\s+continue|review|submit|send|complete|finish"
+    r")\b",
+    re.IGNORECASE,
+)
+_INITIAL_ENTRY_BTN_RE = re.compile(
+    r"^\s*(?:candidatar-se(?:\s+agora)?|candidatura\s+(?:r[áa]pida|simplificada)|"
+    r"apply(?:\s+now)?|easy\s+apply|entrar|sign\s+in|log\s+in|"
+    r"aceitar(?:\s+cookies)?|fechar|close)\s*$",
+    re.IGNORECASE,
+)
+_FORM_INPUT_ROLES = frozenset(
+    {
+        "textbox",
+        "searchbox",
+        "combobox",
+        "select",
+        "listbox",
+        "option",
+        "checkbox",
+        "radio",
+        "switch",
+        "slider",
+        "spinbutton",
+        "file",
+    }
+)
+_NON_CLICKABLE_SUBMIT_ROLES = frozenset({"textbox", "searchbox", "textarea"})
+
+_AX_STATE_HEADER_RE = re.compile(r"\[state\]\s+.*?\|\s+(https?://\S+)", re.IGNORECASE)
+_AX_ELEMENT_LINE_RE = re.compile(
+    r"^\s*\*?\[(\d+)\]\s+([A-Za-z0-9_-]+)(?:\s+(?:\"((?:[^\"\\]|\\.)*)\"|'((?:[^'\\]|\\.)*)'))?(.*)$",
+    re.MULTILINE,
+)
+_CLICK_CALL_FALLBACK_RE = re.compile(
+    r"(?:\bbu\.)?\bclick\s*\(\s*(?:(?:id|node_id|backend_node_id)\s*=\s*)?(\d+)\b"
+)
+_JS_DIRECT_SUBMIT_RE = re.compile(r"\.\s*(?:requestSubmit|submit)\s*\(", re.IGNORECASE)
+_JS_CLICK_RE = re.compile(r"\.\s*click\s*\(", re.IGNORECASE)
+_JS_SUBMIT_SELECTOR_RE = re.compile(
+    r"""type\s*=\s*['"]?submit['"]?|input\[type\s*=\s*['"]?submit|button\[type\s*=\s*['"]?submit""",
+    re.IGNORECASE,
+)
+_JS_FORM_MUTATION_RE = re.compile(
+    r"(?:\.value\s*=|\.checked\s*=|dispatchEvent\s*\(\s*new\s+(?:Event|InputEvent)\s*\(\s*['\"](?:input|change)['\"]|setFileInputFiles)",
+    re.IGNORECASE,
+)
+
+
+def is_gupy_url(url: str | None) -> bool:
+    """Retorna True se ``url`` pertence a ``*.gupy.io``."""
+    host = (urlsplit(str(url or "")).hostname or "").strip().lower()
+    return host == "gupy.io" or host.endswith(".gupy.io")
+
+
+def is_fresh_submission_signal(reason: str, page_state_text: str = "") -> bool:
+    """Detecta se ``reason`` ou o estado recente da página indicam envio recém-realizado."""
+    combined = " ".join(f"{reason or ''} {(page_state_text or '')[:3000]}".split()).casefold()
+    if not combined:
+        return False
+    return any(marker in combined for marker in _FRESH_SUBMISSION_MARKERS)
+
+
+def _extract_text_from_tool_result(result: Any) -> str:
+    if isinstance(result, str):
+        return result
+    if isinstance(result, (list, tuple)):
+        parts: list[str] = []
+        for item in result:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        return "\n".join(parts)
+    if isinstance(result, dict):
+        for key in ("output", "text", "content", "extracted_content"):
+            val = result.get(key)
+            if isinstance(val, str):
+                return val
+    return ""
+
+
+def _parse_ax_state_snapshot(
+    state_text: str,
+) -> tuple[str | None, dict[int, tuple[str, str]]]:
+    """Extrai a URL mais recente e mapa ``{id: (role, label)}`` do output de ``bu.state``."""
+    if not state_text:
+        return None, {}
+
+    header_matches = list(_AX_STATE_HEADER_RE.finditer(state_text))
+    latest_url: str | None = None
+    parse_slice = state_text
+    if header_matches:
+        last_header = header_matches[-1]
+        latest_url = last_header.group(1).strip().rstrip(".,;)")
+        parse_slice = state_text[last_header.start() :]
+
+    elements: dict[int, tuple[str, str]] = {}
+    for match in _AX_ELEMENT_LINE_RE.finditer(parse_slice):
+        elem_id = int(match.group(1))
+        role = (match.group(2) or "").strip().lower()
+        label = match.group(3) if match.group(3) is not None else (match.group(4) or "")
+        label = label.strip()
+        if not label:
+            tail = (match.group(5) or "").strip()
+            if tail and not tail.startswith("="):
+                label = tail
+        elements[elem_id] = (role, label)
+    return latest_url, elements
+
+
+def _extract_python_code_actions(
+    code: str,
+) -> tuple[list[int], list[str], bool, bool]:
+    """Analisa ``code`` Python e retorna ``(clicked_ids, js_snippets, has_type_or_upload, has_click_at_xy)``."""
+    if not code or not isinstance(code, str):
+        return [], [], False, False
+
+    clicked_ids: list[int] = []
+    js_snippets: list[str] = []
+    has_type_or_upload = False
+    has_click_at_xy = False
+
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        clicked_ids = [int(m) for m in _CLICK_CALL_FALLBACK_RE.findall(code)]
+        has_type_or_upload = bool(
+            re.search(
+                r"(?:\bbu\.)?\btype\s*\(|\bupload_file\s*\(|DOM\.setFileInputFiles",
+                code,
+            )
+        )
+        has_click_at_xy = bool(re.search(r"\bclick_at_xy\s*\(", code))
+        if re.search(r"\bjs\s*\(|Runtime\.evaluate", code):
+            js_snippets.append(code)
+        return clicked_ids, js_snippets, has_type_or_upload, has_click_at_xy
+
+    int_vars: dict[str, int] = {}
+    str_vars: dict[str, str] = {}
+
+    def _resolve_int(node: ast.AST | None) -> int | None:
+        if node is None:
+            return None
+        if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
+            return int(node.value)
+        if isinstance(node, ast.Name) and node.id in int_vars:
+            return int_vars[node.id]
+        return None
+
+    def _resolve_str(node: ast.AST | None) -> str | None:
+        if node is None:
+            return None
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.Name) and node.id in str_vars:
+            return str_vars[node.id]
+        if isinstance(node, ast.JoinedStr):
+            parts: list[str] = []
+            for v in node.values:
+                if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                    parts.append(v.value)
+                elif isinstance(v, ast.FormattedValue):
+                    resolved = _resolve_str(v.value)
+                    if resolved is not None:
+                        parts.append(resolved)
+            return "".join(parts)
+        return None
+
+    def _call_name(node: ast.Call) -> tuple[str | None, str | None]:
+        func = node.func
+        if isinstance(func, ast.Name):
+            return None, func.id
+        if isinstance(func, ast.Attribute):
+            owner = func.value.id if isinstance(func.value, ast.Name) else None
+            return owner, func.attr
+        return None, None
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            var_name = node.targets[0].id
+            ival = _resolve_int(node.value)
+            if ival is not None:
+                int_vars[var_name] = ival
+            else:
+                sval = _resolve_str(node.value)
+                if sval is not None:
+                    str_vars[var_name] = sval
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        owner, name = _call_name(node)
+        if name == "click" and owner in (None, "bu"):
+            target_node: ast.AST | None = node.args[0] if node.args else None
+            if target_node is None:
+                for kw in node.keywords:
+                    if kw.arg in {"id", "node_id", "backend_node_id"}:
+                        target_node = kw.value
+                        break
+            resolved = _resolve_int(target_node)
+            if resolved is not None:
+                clicked_ids.append(resolved)
+        elif name == "type" and owner in (None, "bu"):
+            has_type_or_upload = True
+        elif name == "upload_file" and owner in (None, "bu"):
+            has_type_or_upload = True
+        elif name == "click_at_xy" and owner in (None, "bu"):
+            has_click_at_xy = True
+        elif name == "js" and owner in (None, "bu"):
+            expr_node = node.args[0] if node.args else None
+            if expr_node is None:
+                for kw in node.keywords:
+                    if kw.arg in {"expression", "code", "script"}:
+                        expr_node = kw.value
+                        break
+            js_str = _resolve_str(expr_node)
+            if js_str:
+                js_snippets.append(js_str)
+            else:
+                js_snippets.append(ast.unparse(node))
+        elif name == "cdp" and owner in (None, "bu"):
+            method_name = _resolve_str(node.args[0]) if node.args else None
+            if method_name == "DOM.setFileInputFiles":
+                has_type_or_upload = True
+            elif method_name == "Runtime.evaluate":
+                for kw in node.keywords:
+                    if kw.arg == "expression":
+                        expr_str = _resolve_str(kw.value)
+                        if expr_str:
+                            js_snippets.append(expr_str)
+                        else:
+                            js_snippets.append(ast.unparse(node))
+
+    return clicked_ids, js_snippets, has_type_or_upload, has_click_at_xy
+
+
+def _detect_js_final_submit(js_snippets: list[str], *, has_click_at_xy: bool = False) -> str | None:
+    """Retorna rótulo descritivo se algum trecho JS invoca envio final do formulário."""
+    for snippet in js_snippets:
+        if not snippet:
+            continue
+        if _JS_DIRECT_SUBMIT_RE.search(snippet):
+            return "form.submit() via JS"
+        if _JS_CLICK_RE.search(snippet):
+            final_match = _FINAL_SUBMIT_BUTTON_RE.search(snippet)
+            if final_match:
+                return final_match.group(0).strip()
+            if _JS_SUBMIT_SELECTOR_RE.search(snippet):
+                return "button[type=submit] via JS"
+        if has_click_at_xy:
+            final_match = _FINAL_SUBMIT_BUTTON_RE.search(snippet)
+            if final_match:
+                return final_match.group(0).strip()
+    return None
+
+
+def _code_interacts_with_form(
+    code: str,
+    elements_by_id: dict[int, tuple[str, str]],
+) -> bool:
+    """Indica se o trecho Python interage/preenche ou avança o formulário da candidatura."""
+    clicked_ids, js_snippets, has_type_or_upload, _ = _extract_python_code_actions(code)
+    if has_type_or_upload:
+        return True
+    for snippet in js_snippets:
+        if _JS_FORM_MUTATION_RE.search(snippet) or _JS_DIRECT_SUBMIT_RE.search(snippet):
+            return True
+        if _JS_CLICK_RE.search(snippet) and (
+            _JS_SUBMIT_SELECTOR_RE.search(snippet) or _FORM_PROGRESSION_BTN_RE.search(snippet)
+        ):
+            return True
+    for cid in clicked_ids:
+        role, label = elements_by_id.get(cid, ("", ""))
+        if role in _FORM_INPUT_ROLES:
+            return True
+        if label:
+            if _INITIAL_ENTRY_BTN_RE.match(label):
+                continue
+            if _FORM_PROGRESSION_BTN_RE.search(label):
+                return True
+    return False
+
+
+def _parse_float_cost(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        val = float(value)
+        return val if math.isfinite(val) and val >= 0.0 else None
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        try:
+            val = float(cleaned)
+            return val if math.isfinite(val) and val >= 0.0 else None
+        except ValueError:
+            return None
+    return None
+
+
+def _extract_response_cost_and_usage(
+    response: Any,
+    *,
+    default_model: str | None = None,
+) -> dict[str, Any]:
+    """Extrai custo em USD e tokens de um ``ModelResponse`` (OpenRouter/gateway/usage)."""
+    is_dict = isinstance(response, dict)
+    provider_details = (
+        response.get("provider_details") if is_dict else getattr(response, "provider_details", None)
+    )
+    usage = response.get("usage") if is_dict else getattr(response, "usage", None)
+    model_name = (
+        (response.get("model_name") if is_dict else getattr(response, "model_name", None))
+        or default_model
+    )
+    provider_name = (
+        response.get("provider_name") if is_dict else getattr(response, "provider_name", None)
+    )
+
+    cost_usd: float | None = None
+    if isinstance(provider_details, dict):
+        cost_usd = _parse_float_cost(provider_details.get("cost"))
+        if cost_usd is None and isinstance(provider_details.get("usage"), dict):
+            cost_usd = _parse_float_cost(provider_details["usage"].get("cost"))
+        if cost_usd is None and isinstance(provider_details.get("browser_use"), dict):
+            cost_usd = _parse_float_cost(provider_details["browser_use"].get("charge_usd"))
+
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cached_tokens: int | None = None
+    if usage is not None:
+        if isinstance(usage, dict):
+            if cost_usd is None:
+                cost_usd = _parse_float_cost(usage.get("cost"))
+            if cost_usd is None and isinstance(usage.get("details"), dict):
+                cost_usd = _parse_float_cost(usage["details"].get("cost"))
+            raw_in = usage.get("input_tokens")
+            if raw_in is None:
+                raw_in = usage.get("prompt_tokens")
+            if raw_in is None:
+                raw_in = usage.get("input")
+            raw_out = usage.get("output_tokens")
+            if raw_out is None:
+                raw_out = usage.get("completion_tokens")
+            if raw_out is None:
+                raw_out = usage.get("output")
+            raw_cached = usage.get("cache_read_tokens")
+            if raw_cached is None:
+                raw_cached = usage.get("cached_tokens")
+            if raw_cached is None:
+                raw_cached = usage.get("cache_read")
+        else:
+            if cost_usd is None:
+                cost_usd = _parse_float_cost(getattr(usage, "cost", None))
+            details = getattr(usage, "details", None)
+            if cost_usd is None and isinstance(details, dict):
+                cost_usd = _parse_float_cost(details.get("cost"))
+            raw_in = getattr(usage, "input_tokens", None)
+            raw_out = getattr(usage, "output_tokens", None)
+            raw_cached = getattr(usage, "cache_read_tokens", None)
+            if raw_cached is None:
+                raw_cached = getattr(usage, "cached_tokens", None)
+
+        if isinstance(raw_in, (int, float)) and not isinstance(raw_in, bool):
+            input_tokens = int(raw_in)
+        if isinstance(raw_out, (int, float)) and not isinstance(raw_out, bool):
+            output_tokens = int(raw_out)
+        if isinstance(raw_cached, (int, float)) and not isinstance(raw_cached, bool):
+            cached_tokens = int(raw_cached)
+
+    return {
+        "model": model_name,
+        "provider": provider_name,
+        "cost_usd": cost_usd,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cached_tokens": cached_tokens,
+    }
+
 
 def detect_submission_confirmation(page_catalog: dict[str, Any] | None) -> str | None:
     """Detecta banner/confirmação explícita (EN + PT-BR) de que a candidatura atual foi enviada."""
@@ -211,16 +650,342 @@ def _serialize_message(msg: Any) -> Any:
         return repr(msg)
 
 
-def _install_live_history_tracker(agent: Any) -> None:
-    """Anexa uma capability leve em ``browser_use.Agent`` para preservar histórico parcial em cancelamentos."""
+try:
+    from pydantic_ai.capabilities import (
+        AbstractCapability as _PydanticAbstractCapability,
+        CombinedCapability as _PydanticCombinedCapability,
+    )
+
+    _CAPABILITY_BASE: type[Any] = _PydanticAbstractCapability[Any]
+except Exception:  # pragma: no cover
+    _PydanticAbstractCapability = None  # type: ignore[assignment]
+    _PydanticCombinedCapability = None  # type: ignore[assignment]
+    _CAPABILITY_BASE = object
+
+
+def _attach_agent_capability(agent: Any, capability: Any) -> bool:
+    """Anexa ``capability`` ao ``pydantic_ai.Agent`` interno de ``browser_use.Agent``."""
+    if agent is None or capability is None or _PydanticCombinedCapability is None:
+        return False
+    if not (hasattr(agent, "_agent") and callable(getattr(agent, "_build", None))):
+        return False
+
+    pending: list[Any] = getattr(agent, "_pending_capabilities", None)
+    if pending is None:
+        pending = []
+        agent._pending_capabilities = pending
+    if not any(existing is capability for existing in pending):
+        pending.append(capability)
+
+    def _flush_to_inner_agent() -> None:
+        inner = getattr(agent, "_agent", None)
+        if inner is None:
+            return
+        caps_to_attach = list(getattr(agent, "_pending_capabilities", None) or ())
+        if not caps_to_attach:
+            return
+        rc = getattr(inner, "root_capability", None)
+        existing_caps: list[Any] = (
+            list(rc.capabilities)
+            if isinstance(rc, _PydanticCombinedCapability)
+            else ([rc] if rc is not None else [])
+        )
+        new_caps = [
+            cap
+            for cap in caps_to_attach
+            if not any(ex is cap for ex in existing_caps)
+        ]
+        if not new_caps:
+            return
+        if rc is None:
+            inner._root_capability = _PydanticCombinedCapability(new_caps)
+        else:
+            inner._root_capability = _PydanticCombinedCapability([rc, *new_caps])
+
+    if getattr(agent, "_agent", None) is not None:
+        _flush_to_inner_agent()
+        return True
+
+    if not getattr(agent, "_capabilities_build_hooked", False):
+        agent._capabilities_build_hooked = True
+        orig_build = agent._build
+
+        def _wrapped_build(*args: Any, **kwargs: Any) -> Any:
+            res = orig_build(*args, **kwargs)
+            _flush_to_inner_agent()
+            return res
+
+        agent._build = _wrapped_build
+    return True
+
+
+def _update_form_state_from_output(
+    form_state: dict[str, Any],
+    output_text: str,
+) -> None:
+    """Atualiza estado DOM/URL observado a partir do retorno textual do REPL ``python``."""
+    if not output_text:
+        return
+    latest_url, parsed_elements = _parse_ax_state_snapshot(output_text)
+    if latest_url:
+        prev_url = str(form_state.get("current_url") or "")
+        if prev_url and prev_url != latest_url:
+            form_state["elements_by_id"] = {}
+        form_state["current_url"] = latest_url
+    if parsed_elements:
+        elements_map = form_state.setdefault("elements_by_id", {})
+        if "[state]" in output_text:
+            elements_map.update(parsed_elements)
+        else:
+            elements_map.update(parsed_elements)
+    if "[state]" in output_text or parsed_elements or not form_state.get("last_state_text"):
+        form_state["last_state_text"] = output_text
+    if is_gupy_url(form_state.get("current_url")) and _GUPY_PERSONALIZE_HINT_RE.search(output_text):
+        form_state["gupy_personalize_visible"] = True
+
+
+class SubmitGuardCapability(_CAPABILITY_BASE):
+    """Bloqueia cliques/submits finais determinísticos quando ``auto_submit=False``.
+
+    Intercepta chamadas à tool ``python`` ANTES da execução de ``handler(...)``:
+    - Extrai IDs clicados (``bu.click(id)``, ``click(id)``) e chamadas JS de submit
+      (``.submit()``, ``.requestSubmit()``, ``.click()`` em botões de submit).
+    - Resolve o rótulo do elemento no último estado ``bu.state`` observado.
+    - Quando ``auto_submit=False`` e o rótulo casa com ``_FINAL_SUBMIT_BUTTON_RE``:
+      * Em ``*.gupy.io`` com ``"Personalizar a minha candidatura"`` / ``"Apresente-se!"``
+        visível e ainda não personalizado: redireciona o agente para personalizar antes.
+      * Caso contrário: aciona ``on_submit_blocked(reason, current_url)`` (HITL_PENDING)
+        sem executar o clique.
+    """
+
+    def __init__(
+        self,
+        *,
+        auto_submit: bool = False,
+        on_submit_blocked: Callable[[str, str], None] | None = None,
+        job_url: str = "",
+        form_state: dict[str, Any] | None = None,
+        initial_state_text: str = "",
+    ) -> None:
+        self.auto_submit = bool(auto_submit)
+        self.on_submit_blocked = on_submit_blocked
+        self.job_url = job_url
+        self.form_state: dict[str, Any] = (
+            form_state
+            if form_state is not None
+            else {
+                "form_interacted": False,
+                "current_url": job_url,
+                "last_state_text": "",
+                "elements_by_id": {},
+                "gupy_personalize_visible": False,
+                "gupy_personalized": False,
+            }
+        )
+        self.form_state.setdefault("form_interacted", False)
+        self.form_state.setdefault("current_url", job_url)
+        self.form_state.setdefault("last_state_text", "")
+        self.form_state.setdefault("elements_by_id", {})
+        self.form_state.setdefault("gupy_personalize_visible", False)
+        self.form_state.setdefault("gupy_personalized", False)
+        self.gupy_redirect_count: int = 0
+        self.blocked_events: list[dict[str, Any]] = []
+        self._seen_message_count: int = 0
+        self._hitl_triggered: bool = False
+        if initial_state_text:
+            self.update_observed_state(initial_state_text)
+
+    @property
+    def current_url(self) -> str:
+        return str(self.form_state.get("current_url") or self.job_url or "")
+
+    @property
+    def last_state_text(self) -> str:
+        return str(self.form_state.get("last_state_text") or "")
+
+    @property
+    def elements_by_id(self) -> dict[int, tuple[str, str]]:
+        return self.form_state.setdefault("elements_by_id", {})
+
+    @property
+    def gupy_personalized(self) -> bool:
+        return bool(self.form_state.get("gupy_personalized", False))
+
+    @gupy_personalized.setter
+    def gupy_personalized(self, value: bool) -> None:
+        self.form_state["gupy_personalized"] = bool(value)
+
+    def update_observed_state(self, output_text: str) -> None:
+        _update_form_state_from_output(self.form_state, output_text)
+
+    def _sync_from_ctx_messages(self, ctx: Any) -> None:
+        msgs = getattr(ctx, "messages", None)
+        if not isinstance(msgs, (list, tuple)):
+            return
+        if len(msgs) <= self._seen_message_count:
+            return
+        for msg in msgs[self._seen_message_count :]:
+            parts = getattr(msg, "parts", None)
+            if not isinstance(parts, (list, tuple)):
+                continue
+            for part in parts:
+                if getattr(part, "tool_name", None) != "python":
+                    continue
+                content = getattr(part, "content", None)
+                text = _extract_text_from_tool_result(content)
+                if text:
+                    self.update_observed_state(text)
+        self._seen_message_count = len(msgs)
+
+    def _find_gupy_personalize_button(self) -> tuple[int, str] | None:
+        for elem_id, (_, label) in self.elements_by_id.items():
+            if label and _GUPY_PERSONALIZE_BTN_RE.search(label):
+                return elem_id, label
+        return None
+
+    def _is_on_gupy(self) -> bool:
+        effective_url = self.current_url
+        if effective_url:
+            return is_gupy_url(effective_url)
+        return "gupy.io" in self.last_state_text.casefold()
+
+    def _should_redirect_gupy_personalize(self) -> bool:
+        if self.gupy_personalized or self.gupy_redirect_count > 0:
+            return False
+        if not self._is_on_gupy():
+            return False
+        if bool(self.form_state.get("gupy_personalize_visible")):
+            return True
+        if _GUPY_PERSONALIZE_HINT_RE.search(self.last_state_text):
+            return True
+        return self._find_gupy_personalize_button() is not None
+
+    def _detect_blocked_submit_label(self, code: str) -> str | None:
+        clicked_ids, js_snippets, _, has_click_at_xy = _extract_python_code_actions(code)
+        for elem_id in clicked_ids:
+            role, label = self.elements_by_id.get(elem_id, ("", ""))
+            if not label:
+                continue
+            if role in _NON_CLICKABLE_SUBMIT_ROLES:
+                continue
+            if _FINAL_SUBMIT_BUTTON_RE.search(label):
+                return label
+        return _detect_js_final_submit(js_snippets, has_click_at_xy=has_click_at_xy)
+
+    def _record_non_blocked_interaction(self, code: str) -> None:
+        clicked_ids, _, has_type_or_upload, _ = _extract_python_code_actions(code)
+        if _code_interacts_with_form(code, self.elements_by_id):
+            self.form_state["form_interacted"] = True
+
+        if self._is_on_gupy():
+            for elem_id in clicked_ids:
+                _, label = self.elements_by_id.get(elem_id, ("", ""))
+                if label and _GUPY_PERSONALIZE_BTN_RE.search(label):
+                    self.gupy_personalized = True
+                    self.form_state["form_interacted"] = True
+            if has_type_or_upload and (
+                self.gupy_redirect_count > 0
+                or bool(self.form_state.get("gupy_personalize_visible"))
+                or _GUPY_PERSONALIZE_HINT_RE.search(self.last_state_text)
+            ):
+                self.gupy_personalized = True
+
+    async def wrap_tool_execute(
+        self,
+        ctx: Any,
+        *,
+        call: Any,
+        tool_def: Any,
+        args: Any,
+        handler: Callable[[Any], Any],
+    ) -> Any:
+        tool_name = getattr(call, "tool_name", None) or getattr(tool_def, "name", None)
+        if tool_name != "python":
+            return await handler(args)
+
+        if not self.auto_submit and self._hitl_triggered:
+            return ["[SUBMIT GUARD] HITL já acionado; execução bloqueada aguardando revisão manual."]
+
+        self._sync_from_ctx_messages(ctx)
+        code = args.get("code") if isinstance(args, dict) else getattr(args, "code", None)
+        code_str = code if isinstance(code, str) else ""
+
+        if not self.auto_submit and code_str:
+            blocked_label = self._detect_blocked_submit_label(code_str)
+            if blocked_label is not None:
+                effective_url = self.current_url or self.job_url
+                if self._should_redirect_gupy_personalize():
+                    self.gupy_redirect_count += 1
+                    pers_btn = self._find_gupy_personalize_button()
+                    btn_hint = f" (botão [{pers_btn[0]}])" if pers_btn is not None else ""
+                    msg = (
+                        f"[SUBMIT GUARD] Envio final bloqueado em '{blocked_label}' (auto_submit=False). "
+                        f"Na Gupy, clique primeiro em \"Personalizar a minha candidatura\"{btn_hint} "
+                        f"e escreva uma apresentação/carta curta, verídica e alinhada à vaga usando "
+                        f"apenas os dados do perfil.json e a descrição da vaga. "
+                        f"Após preencher/salvar a personalização, NÃO clique em \"{blocked_label}\": "
+                        f"chame `request_human_review` para revisão humana."
+                    )
+                    self.blocked_events.append(
+                        {
+                            "action": "gupy_personalize_redirect",
+                            "label": blocked_label,
+                            "url": effective_url,
+                        }
+                    )
+                    logger.info(
+                        "submit-guard: redirecionando Gupy para personalização antes do envio final",
+                        extra={"label": blocked_label, "current_url": effective_url},
+                    )
+                    return [msg]
+
+                reason = (
+                    f"Envio final bloqueado automaticamente (auto_submit=False): "
+                    f"botão '{blocked_label}' interceptado. Revise e finalize manualmente."
+                )
+                self._hitl_triggered = True
+                self.blocked_events.append(
+                    {
+                        "action": "hitl_blocked",
+                        "label": blocked_label,
+                        "reason": reason,
+                        "url": effective_url,
+                    }
+                )
+                logger.warning(
+                    "submit-guard: envio final bloqueado automaticamente (auto_submit=False)",
+                    extra={"label": blocked_label, "reason": reason, "current_url": effective_url},
+                )
+                if self.on_submit_blocked is not None:
+                    self.on_submit_blocked(reason, effective_url)
+                return [f"[SUBMIT GUARD] {reason}"]
+
+        if code_str:
+            self._record_non_blocked_interaction(code_str)
+
+        result = await handler(args)
+        output_text = _extract_text_from_tool_result(result)
+        if output_text:
+            self.update_observed_state(output_text)
+        return result
+
+
+def _install_live_history_tracker(
+    agent: Any,
+    *,
+    job_id: str | None = None,
+    model_name: str | None = None,
+    repository: Any = None,
+    run_db_sync: Callable[[Callable[[], Any]], Any] | None = None,
+    form_state: dict[str, Any] | None = None,
+) -> None:
+    """Anexa uma capability leve em ``browser_use.Agent`` para preservar histórico parcial,
+    rastrear interação com formulário e logar custo por passo."""
     if agent is None or getattr(agent, "_live_history_hooked", False):
         return
-    if not (hasattr(agent, "_agent") and callable(getattr(agent, "_build", None))):
+    if _PydanticAbstractCapability is None:
         return
-
-    try:
-        from pydantic_ai.capabilities import AbstractCapability, CombinedCapability
-    except Exception:
+    if not (hasattr(agent, "_agent") and callable(getattr(agent, "_build", None))):
         return
 
     agent._live_history_hooked = True
@@ -230,8 +995,13 @@ def _install_live_history_tracker(agent: Any) -> None:
         agent._partial_session = None
     if not hasattr(agent, "_partial_started"):
         agent._partial_started = time.monotonic()
+    if not hasattr(agent, "_step_costs"):
+        agent._step_costs = []
 
-    class _PartialHistoryCapability(AbstractCapability[Any]):
+    tracked_form_state = form_state
+    step_counter = 0
+
+    class _PartialHistoryCapability(_PydanticAbstractCapability[Any]):
         def _snapshot(self, ctx: Any, extra_response: Any = None) -> None:
             deps = getattr(ctx, "deps", None)
             if deps is not None:
@@ -248,46 +1018,87 @@ def _install_live_history_tracker(agent: Any) -> None:
         async def after_model_request(
             self, ctx: Any, *, request_context: Any, response: Any
         ) -> Any:
+            nonlocal step_counter
             self._snapshot(ctx, extra_response=response)
+            step_counter += 1
+            info = _extract_response_cost_and_usage(response, default_model=model_name)
+            cost_usd = info.get("cost_usd")
+            if cost_usd is not None:
+                agent._step_costs.append(cost_usd)
+                logger.debug(
+                    "apply: custo passo",
+                    extra={
+                        "job_id": job_id,
+                        "step": step_counter,
+                        "model": info.get("model"),
+                        "cost_usd": cost_usd,
+                        "input_tokens": info.get("input_tokens"),
+                        "output_tokens": info.get("output_tokens"),
+                        "cached_tokens": info.get("cached_tokens"),
+                    },
+                )
+                if repository is not None and hasattr(repository, "record_llm_usage"):
+                    def _persist_step_cost() -> None:
+                        active_session = get_active_session()
+                        session_id = (
+                            active_session.session_id if active_session is not None else None
+                        )
+                        source_key = (
+                            f"apply:{session_id or 'nosession'}:{job_id or 'unknown'}:step:{step_counter}"
+                        )
+                        repository.record_llm_usage(
+                            session_id=session_id,
+                            stage="apply",
+                            event_name="apply: custo passo",
+                            job_id=job_id,
+                            model=info.get("model"),
+                            provider=info.get("provider"),
+                            input_tokens=info.get("input_tokens"),
+                            output_tokens=info.get("output_tokens"),
+                            cached_tokens=info.get("cached_tokens"),
+                            cost_usd=cost_usd,
+                            source_key=source_key,
+                        )
+
+                    try:
+                        if run_db_sync is not None:
+                            run_db_sync(_persist_step_cost)
+                        else:
+                            _persist_step_cost()
+                    except Exception:
+                        logger.debug(
+                            "falha não-crítica ao registrar custo de passo no repositório",
+                            exc_info=True,
+                        )
             return response
 
         async def before_tool_execute(
             self, ctx: Any, *, call: Any, tool_def: Any, args: Any
         ) -> Any:
             self._snapshot(ctx)
+            if tracked_form_state is not None:
+                tool_name = getattr(call, "tool_name", None) or getattr(tool_def, "name", None)
+                if tool_name == "python":
+                    code = args.get("code") if isinstance(args, dict) else getattr(args, "code", None)
+                    if isinstance(code, str) and code:
+                        elements_map = tracked_form_state.get("elements_by_id") or {}
+                        if _code_interacts_with_form(code, elements_map):
+                            tracked_form_state["form_interacted"] = True
             return args
 
         async def after_tool_execute(
             self, ctx: Any, *, call: Any, tool_def: Any, args: Any, result: Any
         ) -> Any:
             self._snapshot(ctx)
+            if tracked_form_state is not None:
+                tool_name = getattr(call, "tool_name", None) or getattr(tool_def, "name", None)
+                if tool_name == "python":
+                    output_text = _extract_text_from_tool_result(result)
+                    if output_text:
+                        _update_form_state_from_output(tracked_form_state, output_text)
             return result
 
-    def _attach_to_inner_agent() -> None:
-        inner = getattr(agent, "_agent", None)
-        if inner is None:
-            return
-        rc = getattr(inner, "root_capability", None)
-        if isinstance(rc, CombinedCapability):
-            if not any(isinstance(c, _PartialHistoryCapability) for c in rc.capabilities):
-                inner._root_capability = CombinedCapability([rc, _PartialHistoryCapability()])
-        elif rc is not None and not isinstance(rc, _PartialHistoryCapability):
-            inner._root_capability = CombinedCapability([rc, _PartialHistoryCapability()])
-        elif rc is None:
-            inner._root_capability = CombinedCapability([_PartialHistoryCapability()])
-
-    if getattr(agent, "_agent", None) is not None:
-        _attach_to_inner_agent()
-        return
-
-    orig_build = agent._build
-
-    def _wrapped_build(*args: Any, **kwargs: Any) -> Any:
-        res = orig_build(*args, **kwargs)
-        _attach_to_inner_agent()
-        return res
-
-    agent._build = _wrapped_build
+    _attach_agent_capability(agent, _PartialHistoryCapability())
 
 
 def _usage_to_dict(usage_val: Any) -> dict[str, Any] | None:
@@ -422,6 +1233,15 @@ def _serialize_agent_history(result: Any, agent: Any) -> dict[str, Any]:
         if error is None and session is not None:
             error = getattr(session, "error_type", None)
 
+    if cost_usd is None and agent is not None:
+        step_costs = [
+            float(c)
+            for c in (getattr(agent, "_step_costs", None) or ())
+            if isinstance(c, (int, float)) and not isinstance(c, bool)
+        ]
+        if step_costs:
+            cost_usd = round(sum(step_costs), 8)
+
     return {
         "status": status,
         "success": getattr(result, "success", None),
@@ -471,7 +1291,13 @@ _ULTRAFAST_SYSTEM_EXTENSION = (
     "`Target covered`). Para interagir em um iframe externo: encontre `tid = iframe_target('...')`, "
     "inspecione/execute via `js(..., target_id=tid)` e, para clicar, some a origem do `<iframe>` no "
     "documento pai com o centro do elemento no iframe e use `click_at_xy(x, y)`. Se o iframe não "
-    "responder após 1-2 tentativas ou exibir testes/perguntas dissertativas, pare e chame `request_human_review`."
+    "responder após 1-2 tentativas ou exibir testes/perguntas dissertativas, pare e chame `request_human_review`.\n"
+    "8. **Gupy (`*.gupy.io`):** A maioria das vagas na Gupy usa o currículo salvo no perfil da plataforma "
+    "(sem campo de upload de PDF por vaga — não perca passos procurando upload inexistente). Na tela "
+    "`Apresente-se!`, priorize clicar em `Personalizar a minha candidatura` (quando presente) para escrever "
+    "uma apresentação/carta curta, verídica e alinhada à vaga baseada estritamente no `perfil.json` + "
+    "descrição da vaga ANTES de chamar `request_human_review` (NUNCA clique em `Finalizar candidatura` "
+    "quando `auto_submit=False`)."
 )
 _INTERACTIVE_BLOCKER_HINTS: tuple[str, ...] = (
     "captcha",
@@ -734,7 +1560,14 @@ def build_application_prompt(
         f"targetId=tid, flatten=True)['sessionId']` + `cdp('Target.detachFromTarget', sessionId=sid)`).\n"
         f"   - Se após 1-2 tentativas com `iframe_target` + `click_at_xy` o iframe não avançar, ou se "
         f"contiver testes/perguntas dissertativas, pare imediatamente e chame `request_human_review`.\n"
-        f"5. Antes de chamar `request_human_review` como revisão final, confirme que TODOS os campos `*` "
+        f"5. **Playbook Gupy (`*.gupy.io`):**\n"
+        f"   - A maioria das vagas na Gupy não oferece campo de upload de PDF por vaga e utiliza o "
+        f"currículo salvo no perfil da Gupy — siga sem desperdiçar passos procurando upload inexistente.\n"
+        f"   - Na etapa `Apresente-se!`, quando o botão `Personalizar a minha candidatura` estiver "
+        f"visível, clique nele prioritariamente para escrever uma apresentação/carta curta, verídica "
+        f"e sob medida para a vaga com base estrita no `perfil.json` + descrição da vaga, ANTES de "
+        f"chamar `request_human_review` (NUNCA clique em `Finalizar candidatura` quando `auto_submit=False`).\n"
+        f"6. Antes de chamar `request_human_review` como revisão final, confirme que TODOS os campos `*` "
         f"(Nome, E-mail, Telefone +55, LinkedIn, CEP, Currículo, Pretensão e perguntas) estão preenchidos "
         f"e que o botão de envio NÃO está `disabled`; se ainda estiver `disabled` ou houver reCAPTCHA, "
         f"informe exatamente o motivo em `reason`. **Saída rápida anti-loop:** se o mesmo botão ou "
@@ -984,6 +1817,15 @@ class JobApplicator:
             "triggered": False,
             "reason": None,
             "current_url": None,
+            "is_fresh_submission": False,
+        }
+        form_state: dict[str, Any] = {
+            "form_interacted": False,
+            "current_url": job.canonical_url,
+            "last_state_text": "",
+            "elements_by_id": {},
+            "gupy_personalize_visible": False,
+            "gupy_personalized": False,
         }
         preserve_hitl_tabs = False
         captured_post_catalog: dict[str, Any] | None = None
@@ -1006,6 +1848,52 @@ class JobApplicator:
 
             main_loop.call_soon_threadsafe(_exec)
             return fut.result(timeout=10.0)
+
+        def _trigger_hitl(
+            reason: str,
+            current_url: str,
+            unanswered_questions: list[str] | None = None,
+        ) -> None:
+            effective_url = (current_url or "").strip() or job.canonical_url
+            hitl_state["triggered"] = True
+            hitl_state["reason"] = reason
+            hitl_state["current_url"] = effective_url
+            questions_to_record = [
+                str(q).strip()
+                for q in (unanswered_questions or [])
+                if isinstance(q, str) and q.strip()
+            ]
+
+            def _persist_and_cancel_on_main_loop() -> None:
+                # pydantic_ai/browser-use pode executar tools síncronas em thread separada;
+                # sqlite3.Connection pertence à thread do event loop principal.
+                for q_text in questions_to_record:
+                    try:
+                        repository.record_form_question(
+                            q_text,
+                            job_id=job.id,
+                            company=job.company,
+                        )
+                    except Exception as exc:
+                        logger.debug(
+                            "ignorado erro ao salvar pergunta em HITL",
+                            extra={"job_id": job.id, "error": str(exc)},
+                        )
+                repository.mark_hitl_pending(job.id, reason, effective_url)
+                if agent_task is not None and not agent_task.done():
+                    agent_task.cancel()
+
+            main_loop.call_soon_threadsafe(_persist_and_cancel_on_main_loop)
+            logger.warning(
+                "HITL acionado pelo agente de candidatura",
+                extra={
+                    "job_id": job.id,
+                    "title": job.title,
+                    "reason": reason,
+                    "current_url": effective_url,
+                    "recorded_questions_count": len(questions_to_record),
+                },
+            )
 
         try:
             guard_status, guard_navigated = await self._run_browser_guardrail(
@@ -1031,16 +1919,39 @@ class JobApplicator:
             )
             def mark_already_applied(reason: str, current_url: str = "") -> Any:
                 effective_url = (current_url or "").strip() or job.canonical_url
+                is_fresh = bool(form_state.get("form_interacted")) and is_fresh_submission_signal(
+                    reason,
+                    str(form_state.get("last_state_text") or ""),
+                )
                 already_applied_state["triggered"] = True
                 already_applied_state["reason"] = reason
                 already_applied_state["current_url"] = effective_url
+                already_applied_state["is_fresh_submission"] = is_fresh
 
                 def _mark_already_applied_and_cancel_on_main_loop() -> None:
-                    repository.mark_already_applied(job.id, reason, effective_url)
+                    if is_fresh:
+                        repository.mark_applied(job.id)
+                    else:
+                        repository.mark_already_applied(job.id, reason, effective_url)
                     if agent_task is not None and not agent_task.done():
                         agent_task.cancel()
 
                 main_loop.call_soon_threadsafe(_mark_already_applied_and_cancel_on_main_loop)
+                if is_fresh:
+                    logger.info(
+                        "candidatura recém-enviada detectada via mark_already_applied após interação com formulário; registrando applied_at",
+                        extra={
+                            "job_id": job.id,
+                            "title": job.title,
+                            "reason": reason,
+                            "current_url": effective_url,
+                        },
+                    )
+                    return ActionResult(
+                        extracted_content=(
+                            f"Vaga marcada como APPLIED com data de envio registrada ({reason})."
+                        )
+                    )
                 logger.info(
                     "vaga já candidatada anteriormente detectada durante candidatura",
                     extra={
@@ -1212,45 +2123,7 @@ class JobApplicator:
                             )
                         )
 
-                hitl_state["triggered"] = True
-                hitl_state["reason"] = reason
-                hitl_state["current_url"] = current_url
-                questions_to_record = [
-                    str(q).strip()
-                    for q in (unanswered_questions or [])
-                    if isinstance(q, str) and q.strip()
-                ]
-
-                def _persist_and_cancel_on_main_loop() -> None:
-                    # pydantic_ai/browser-use pode executar tools síncronas em thread separada;
-                    # sqlite3.Connection pertence à thread do event loop principal.
-                    for q_text in questions_to_record:
-                        try:
-                            repository.record_form_question(
-                                q_text,
-                                job_id=job.id,
-                                company=job.company,
-                            )
-                        except Exception as exc:
-                            logger.debug(
-                                "ignorado erro ao salvar pergunta em HITL",
-                                extra={"job_id": job.id, "error": str(exc)},
-                            )
-                    repository.mark_hitl_pending(job.id, reason, current_url)
-                    if agent_task is not None and not agent_task.done():
-                        agent_task.cancel()
-
-                main_loop.call_soon_threadsafe(_persist_and_cancel_on_main_loop)
-                logger.warning(
-                    "HITL acionado pelo agente de candidatura",
-                    extra={
-                        "job_id": job.id,
-                        "title": job.title,
-                        "reason": reason,
-                        "current_url": current_url,
-                        "recorded_questions_count": len(questions_to_record),
-                    },
-                )
+                _trigger_hitl(reason, current_url, unanswered_questions=unanswered_questions)
                 return ActionResult(
                     extracted_content=(
                         f"HITL_PENDING gravado para {current_url}. "
@@ -1274,7 +2147,26 @@ class JobApplicator:
                 browser=browser,
                 tools=tools,
             )
-            _install_live_history_tracker(agent)
+            with contextlib.suppress(Exception):
+                agent._form_state = form_state
+            _install_live_history_tracker(
+                agent,
+                job_id=job.id,
+                model_name=getattr(self._settings, "BROWSER_AGENT_MODEL", None),
+                repository=repository,
+                run_db_sync=_run_db_sync,
+                form_state=form_state,
+            )
+            if not self._auto_submit:
+                submit_guard = SubmitGuardCapability(
+                    auto_submit=False,
+                    on_submit_blocked=_trigger_hitl,
+                    job_url=job.canonical_url,
+                    form_state=form_state,
+                )
+                _attach_agent_capability(agent, submit_guard)
+                with contextlib.suppress(Exception):
+                    agent._submit_guard = submit_guard
             await asyncio.to_thread(_apply_pt_br_locale_cdp, browser)
 
             logger.debug(
@@ -1322,11 +2214,14 @@ class JobApplicator:
                 await self._close_agent_repl(agent, browser)
 
             if already_applied_state["triggered"]:
-                repository.mark_already_applied(
-                    job.id,
-                    str(already_applied_state["reason"] or "Candidatura já realizada anteriormente"),
-                    str(already_applied_state["current_url"] or job.canonical_url),
-                )
+                if already_applied_state.get("is_fresh_submission"):
+                    repository.mark_applied(job.id)
+                else:
+                    repository.mark_already_applied(
+                        job.id,
+                        str(already_applied_state["reason"] or "Candidatura já realizada anteriormente"),
+                        str(already_applied_state["current_url"] or job.canonical_url),
+                    )
                 if owns_browser:
                     await self._safe_stop_browser(browser)
                 return JobStatus.APPLIED
@@ -1388,53 +2283,86 @@ class JobApplicator:
                 await self._safe_stop_browser(browser)
             raise ApplicationError("agente encerrou sem concluir a candidatura")
         finally:
-            if agent is not None and get_active_session() is not None:
-                history_payload = _serialize_agent_history(result, agent)
-                transcript_path = save_session_artifact(
-                    f"{job.id[:12]}_transcript.json",
-                    {
-                        "job_id": job.id,
-                        "title": job.title,
-                        "company": job.company,
-                        "canonical_url": job.canonical_url,
-                        "model": getattr(self._settings, "BROWSER_AGENT_MODEL", None),
-                        "mode": getattr(self._settings, "BROWSER_AGENT_MODE", "ultrafast"),
-                        "hitl_state": hitl_state,
-                        "expired_state": expired_state,
-                        "already_applied_state": already_applied_state,
-                        **history_payload,
-                    },
-                )
-                post_catalog = (
-                    captured_post_catalog
-                    if captured_post_catalog is not None
-                    else await self._capture_page_catalog(browser, job.canonical_url)
-                )
-                post_page_path: Path | None = None
-                if post_catalog is not None:
-                    post_url = str(post_catalog.get("url") or job.canonical_url)
-                    post_page_path = save_session_artifact(
-                        f"{job.id[:12]}_post_{_host_slug(post_url)}.json",
+            if agent is not None:
+                history_payload: dict[str, Any] | None = None
+                if get_active_session() is not None:
+                    history_payload = _serialize_agent_history(result, agent)
+                    transcript_path = save_session_artifact(
+                        f"{job.id[:12]}_transcript.json",
                         {
                             "job_id": job.id,
+                            "title": job.title,
+                            "company": job.company,
                             "canonical_url": job.canonical_url,
-                            **post_catalog,
+                            "model": getattr(self._settings, "BROWSER_AGENT_MODEL", None),
+                            "mode": getattr(self._settings, "BROWSER_AGENT_MODE", "ultrafast"),
+                            "hitl_state": hitl_state,
+                            "expired_state": expired_state,
+                            "already_applied_state": already_applied_state,
+                            "form_interacted": bool(form_state.get("form_interacted")),
+                            **history_payload,
                         },
                     )
-                logger.debug(
-                    "apply: resumo da execução do agente",
-                    extra={
-                        "job_id": job.id,
-                        "model": getattr(self._settings, "BROWSER_AGENT_MODEL", None),
-                        "agent_status": history_payload.get("status"),
-                        "steps": history_payload.get("steps"),
-                        "duration_s": history_payload.get("duration_s"),
-                        "usage": history_payload.get("usage"),
-                        "cost_usd": history_payload.get("cost_usd"),
-                        "transcript_file": str(transcript_path) if transcript_path else None,
-                        "post_page_file": str(post_page_path) if post_page_path else None,
-                    },
-                )
+                    post_catalog = (
+                        captured_post_catalog
+                        if captured_post_catalog is not None
+                        else await self._capture_page_catalog(browser, job.canonical_url)
+                    )
+                    post_page_path: Path | None = None
+                    if post_catalog is not None:
+                        post_url = str(post_catalog.get("url") or job.canonical_url)
+                        post_page_path = save_session_artifact(
+                            f"{job.id[:12]}_post_{_host_slug(post_url)}.json",
+                            {
+                                "job_id": job.id,
+                                "canonical_url": job.canonical_url,
+                                **post_catalog,
+                            },
+                        )
+                    logger.debug(
+                        "apply: resumo da execução do agente",
+                        extra={
+                            "job_id": job.id,
+                            "model": getattr(self._settings, "BROWSER_AGENT_MODEL", None),
+                            "agent_status": history_payload.get("status"),
+                            "steps": history_payload.get("steps"),
+                            "duration_s": history_payload.get("duration_s"),
+                            "usage": history_payload.get("usage"),
+                            "cost_usd": history_payload.get("cost_usd"),
+                            "transcript_file": str(transcript_path) if transcript_path else None,
+                            "post_page_file": str(post_page_path) if post_page_path else None,
+                        },
+                    )
+                step_costs = list(getattr(agent, "_step_costs", None) or ())
+                if not step_costs and hasattr(repository, "record_llm_usage"):
+                    if history_payload is None:
+                        history_payload = _serialize_agent_history(result, agent)
+                    summary_cost = _parse_float_cost(history_payload.get("cost_usd"))
+                    if summary_cost is not None:
+                        usage_dict = history_payload.get("usage") or {}
+                        active_session = get_active_session()
+                        session_id = (
+                            active_session.session_id if active_session is not None else None
+                        )
+                        try:
+                            repository.record_llm_usage(
+                                session_id=session_id,
+                                stage="apply",
+                                event_name="apply: resumo da execução do agente",
+                                job_id=job.id,
+                                model=getattr(self._settings, "BROWSER_AGENT_MODEL", None),
+                                provider=None,
+                                input_tokens=usage_dict.get("input") or usage_dict.get("input_tokens"),
+                                output_tokens=usage_dict.get("output") or usage_dict.get("output_tokens"),
+                                cached_tokens=usage_dict.get("cache_read") or usage_dict.get("cached_tokens"),
+                                cost_usd=summary_cost,
+                                source_key=f"apply:{session_id or 'nosession'}:{job.id}:summary",
+                            )
+                        except Exception:
+                            logger.debug(
+                                "falha não-crítica ao registrar custo resumo no repositório",
+                                exc_info=True,
+                            )
             if not owns_browser:
                 await self._reset_shared_browser_between_jobs(
                     browser,
