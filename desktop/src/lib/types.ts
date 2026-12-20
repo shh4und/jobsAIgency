@@ -82,6 +82,13 @@ export interface SummaryResponse extends PipelineSummary {
 // Jobs
 // ---------------------------------------------------------------------------
 
+export interface PossibleDuplicateRef {
+  id: string;
+  status: JobStatus;
+  title: string | null;
+  company: string | null;
+}
+
 export interface JobRecord {
   id: string;
   canonical_url: string;
@@ -99,12 +106,18 @@ export interface JobRecord {
   hitl_reason: string | null;
   hitl_url: string | null;
   applied_at: string | null;
+  posted_at?: string | null;
+  posted_at_source?: string | null;
+  expires_at?: string | null;
+  possible_duplicate_of?: PossibleDuplicateRef | null;
   last_error: string | null;
   created_at: string;
   updated_at: string;
   raw_jd_length: number;
   raw_jd?: string | null;
 }
+
+export type JobItem = JobRecord;
 
 export interface JobDetail extends JobRecord {
   raw_jd: string | null;
@@ -201,6 +214,7 @@ export interface SessionSummary {
   size_bytes: number;
   artifacts_count: number;
   modified_at: number;
+  cost_usd?: number | null;
 }
 
 export interface SessionListResponse {
@@ -250,6 +264,61 @@ export type SalaryPeriod = "monthly" | "yearly" | "hourly";
 export type ContractType = "CLT" | "PJ" | "contractor" | "internship" | "other";
 export type WorkModel = "remote" | "hybrid" | "onsite";
 export type UnknownAnswerPolicy = "leave_blank_and_flag_hitl" | "abort_application";
+
+export const PCD_TYPES = [
+  "fisica",
+  "auditiva",
+  "visual",
+  "intelectual",
+  "psicossocial",
+  "tea",
+  "multipla",
+  "reabilitado_inss",
+] as const;
+
+export type PcdType = (typeof PCD_TYPES)[number];
+
+export type BiologicalSex =
+  | "feminino"
+  | "masculino"
+  | "intersexo"
+  | "prefer_not_to_say";
+
+export type GenderIdentity =
+  | "mulher_cis"
+  | "mulher_trans"
+  | "homem_cis"
+  | "homem_trans"
+  | "nao_binario"
+  | "outro"
+  | "prefer_not_to_say";
+
+export type SexualOrientation =
+  | "heterossexual"
+  | "homossexual"
+  | "bissexual"
+  | "pansexual"
+  | "assexual"
+  | "outro"
+  | "prefer_not_to_say";
+
+export type RaceEthnicity =
+  | "branca"
+  | "preta"
+  | "parda"
+  | "amarela"
+  | "indigena"
+  | "prefer_not_to_say";
+
+export interface DiversityInfo {
+  is_pcd: boolean;
+  pcd_types: (PcdType | (string & {}))[];
+  pcd_has_medical_report?: boolean | null;
+  biological_sex?: BiologicalSex | null;
+  gender_identity?: GenderIdentity | null;
+  sexual_orientation?: SexualOrientation | null;
+  race_ethnicity?: RaceEthnicity | null;
+}
 
 export interface PersonalInfo {
   full_name: string;
@@ -380,6 +449,7 @@ export interface CandidateProfile {
   languages: LanguageSkill[];
   salary: SalaryExpectation;
   location: LocationPreferences;
+  diversity?: DiversityInfo;
   summary?: string | null;
   open_questions?: Record<string, string>;
   strict_constraints: StrictConstraints;
@@ -568,6 +638,81 @@ export interface UpdateFormQuestionRequest {
   category?: string | null;
   language?: string | null;
   status?: FormQuestionStatus;
+}
+
+// ---------------------------------------------------------------------------
+// LLM Costs & OpenRouter Usage
+// ---------------------------------------------------------------------------
+
+export type CostGroupBy = "day" | "week" | "month";
+
+export interface CostBreakdownItem {
+  stage?: string;
+  model?: string;
+  cost_usd: number;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+}
+
+export interface CostSeriesPoint {
+  bucket: string;
+  cost_usd: number;
+  calls: number;
+}
+
+export interface CostsSummaryResponse {
+  total_usd: number;
+  today_usd: number;
+  week_usd: number;
+  month_usd: number;
+  total_calls: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  by_stage: CostBreakdownItem[];
+  by_model: CostBreakdownItem[];
+  series: CostSeriesPoint[];
+  available_models: string[];
+  available_stages: string[];
+}
+
+export interface LlmUsageEventItem {
+  id: number;
+  ts: string;
+  session_id: string | null;
+  stage: string;
+  event_name: string;
+  job_id: string | null;
+  model: string | null;
+  provider: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cached_tokens: number | null;
+  cost_usd: number;
+  latency_ms: number | null;
+  source_key: string | null;
+}
+
+export interface LlmUsageEventsResponse {
+  items: LlmUsageEventItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface OpenRouterCreditsResponse {
+  configured: boolean;
+  available: boolean;
+  total_credits?: number | null;
+  total_usage?: number | null;
+  remaining_credits?: number | null;
+  limit?: number | null;
+  limit_remaining?: number | null;
+  usage_daily?: number | null;
+  usage_weekly?: number | null;
+  usage_monthly?: number | null;
+  is_free_tier?: boolean | null;
+  error?: string | null;
 }
 
 // ---------------------------------------------------------------------------

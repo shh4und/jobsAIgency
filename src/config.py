@@ -322,6 +322,9 @@ class JobPosting(BaseModel):
     hitl_reason: str | None = None
     hitl_url: str | None = None
     applied_at: datetime | None = None
+    posted_at: str | None = None
+    posted_at_source: str | None = None
+    expires_at: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime | None = None
     last_error: str | None = None
@@ -504,6 +507,94 @@ class StrictConstraints(_StrictModel):
     rules: list[str] = Field(default_factory=list)
 
 
+PCD_TYPES: tuple[str, ...] = (
+    "fisica",
+    "auditiva",
+    "visual",
+    "intelectual",
+    "psicossocial",
+    "tea",
+    "multipla",
+    "reabilitado_inss",
+)
+
+
+class DiversityInfo(_StrictModel):
+    """Informações autodeclaradas de diversidade e inclusão (D&I / PcD)."""
+
+    is_pcd: bool = False
+    pcd_types: list[str] = Field(default_factory=list)
+    pcd_has_medical_report: bool | None = None
+    biological_sex: Literal[
+        "feminino",
+        "masculino",
+        "intersexo",
+        "prefer_not_to_say",
+    ] | None = None
+    gender_identity: Literal[
+        "mulher_cis",
+        "mulher_trans",
+        "homem_cis",
+        "homem_trans",
+        "nao_binario",
+        "outro",
+        "prefer_not_to_say",
+    ] | None = None
+    sexual_orientation: Literal[
+        "heterossexual",
+        "homossexual",
+        "bissexual",
+        "pansexual",
+        "assexual",
+        "outro",
+        "prefer_not_to_say",
+    ] | None = None
+    race_ethnicity: Literal[
+        "branca",
+        "preta",
+        "parda",
+        "amarela",
+        "indigena",
+        "prefer_not_to_say",
+    ] | None = None
+
+    @field_validator("pcd_types", mode="before")
+    @classmethod
+    def _normalize_pcd_types(cls, value: Any) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            raw_items = [part.strip().lower() for part in value.split(",")]
+        elif isinstance(value, (list, tuple, set)):
+            raw_items = [str(item).strip().lower() for item in value]
+        else:
+            raise ValueError("diversity.pcd_types deve ser uma lista de strings")
+        seen: set[str] = set()
+        normalized: list[str] = []
+        for item in raw_items:
+            if not item or item in seen:
+                continue
+            seen.add(item)
+            normalized.append(item)
+        return normalized
+
+    @field_validator(
+        "biological_sex",
+        "gender_identity",
+        "sexual_orientation",
+        "race_ethnicity",
+        mode="before",
+    )
+    @classmethod
+    def _normalize_optional_literal(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip().lower()
+            return cleaned or None
+        return value
+
+
 class CandidateProfile(_StrictModel):
     schema_version: int = 2
     target_seniority: list[str] = Field(
@@ -518,9 +609,17 @@ class CandidateProfile(_StrictModel):
     languages: list[LanguageSkill] = Field(default_factory=list)
     salary: SalaryExpectation
     location: LocationPreferences
+    diversity: DiversityInfo = Field(default_factory=DiversityInfo)
     summary: str | None = None
     open_questions: dict[str, str] = Field(default_factory=dict)
     strict_constraints: StrictConstraints = Field(default_factory=StrictConstraints)
+
+    @field_validator("diversity", mode="before")
+    @classmethod
+    def _default_diversity_if_none(cls, value: Any) -> Any:
+        if value is None:
+            return DiversityInfo()
+        return value
 
     def years_for(self, technology: str) -> float | None:
         """Anos de experiência declarados para uma tecnologia (case-insensitive)."""

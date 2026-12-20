@@ -54,7 +54,8 @@ from src.config import (
     Settings,
     match_excluded_title,
 )
-from src.db import JobRepository
+from src.db import JobRepository, record_usage_best_effort
+from src.logging_utils import get_active_session
 
 logger = logging.getLogger(__name__)
 
@@ -270,6 +271,7 @@ class TailoredBuildResult:
     headline_applied: str | None = None
     ats_score: float | None = None
     ats_details: dict[str, Any] | None = None
+    llm_usage: list[dict[str, Any]] = field(default_factory=list)
 
 
 _EXPIRED_PRECHECK_MARKERS: tuple[str, ...] = (
@@ -1210,6 +1212,147 @@ class ResumeMatcherBridge:
         self._master_template_settings_by_id: dict[str, dict[str, Any] | None] = {}
         self._playwright: Playwright | None = None
         self._pdf_browser: Browser | None = None
+        self._seen_usage_gen_ids: set[str] = set()
+
+    def _proxy_usage_log_path(self) -> Path:
+        return self._settings.DATA_DIR / "openrouter_proxy_usage.jsonl"
+
+    def _usage_log_offset(self) -> int:
+        usage_path = self._proxy_usage_log_path()
+        try:
+            return usage_path.stat().st_size if usage_path.is_file() else 0
+        except OSError:
+            return 0
+
+    def _collect_and_record_proxy_usage(
+        self,
+        *,
+        job_id: str,
+        start_offset: int,
+        repository: JobRepository | None = None,
+    ) -> list[dict[str, Any]]:
+        """Lê novas linhas de custo gravadas pelo proxy OpenRouter e persiste em ``jobs.db``."""
+        usage_path = self._proxy_usage_log_path()
+        if not usage_path.is_file():
+            return []
+        try:
+            file_size = usage_path.stat().st_size
+            read_from = start_offset if 0 <= start_offset <= file_size else 0
+            if file_size <= read_from:
+                return []
+            with usage_path.open("rb") as fh:
+                fh.seek(read_from)
+                raw_chunk = fh.read()
+        except OSError as exc:
+            logger.debug("falha ao ler usage log do proxy", extra={"error": str(exc)})
+            return []
+
+        captured: list[dict[str, Any]] = []
+        active_session = get_active_session()
+        session_id = active_session.session_id if active_session is not None else None
+
+        for raw_line in raw_chunk.decode("utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+
+            gen_id = str(rec.get("generation_id") or "").strip() or None
+            if gen_id:
+                if gen_id in self._seen_usage_gen_ids:
+                    continue
+                self._seen_usage_gen_ids.add(gen_id)
+
+            usage_dict = rec.get("usage") if isinstance(rec.get("usage"), dict) else {}
+            cost_val = rec.get("cost_usd")
+            if cost_val is None and isinstance(usage_dict, dict):
+                cost_val = usage_dict.get("cost")
+            try:
+                cost_usd = float(cost_val) if cost_val is not None else None
+            except (TypeError, ValueError):
+                cost_usd = None
+
+            input_tokens = rec.get("prompt_tokens")
+            if input_tokens is None:
+                input_tokens = rec.get("input_tokens")
+            output_tokens = rec.get("completion_tokens")
+            if output_tokens is None:
+                output_tokens = rec.get("output_tokens")
+            cached_tokens = rec.get("cached_tokens")
+            latency_ms = rec.get("latency_ms")
+            model = str(rec.get("model") or "").strip() or None
+            provider = str(rec.get("provider") or "").strip() or None
+            ts_val = str(rec.get("ts") or "").strip() or None
+            source_key = f"proxy:{gen_id}" if gen_id else None
+
+            if cost_usd is None and input_tokens is None and output_tokens is None:
+                continue
+
+            captured.append(rec)
+            logger.info(
+                "Resume-Matcher LLM custo",
+                extra={
+                    "job_id": job_id,
+                    "model": model,
+                    "provider": provider,
+                    "cost_usd": cost_usd,
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "cached_tokens": cached_tokens,
+                    "latency_ms": latency_ms,
+                    "generation_id": gen_id,
+                    "source_key": source_key,
+                    "usage": usage_dict,
+                },
+            )
+
+            persisted_cost = max(0.0, cost_usd) if cost_usd is not None else 0.0
+            try:
+                if repository is not None:
+                    repository.record_llm_usage(
+                        ts=ts_val,
+                        session_id=session_id,
+                        stage="build-cv",
+                        event_name="Resume-Matcher LLM custo",
+                        job_id=job_id,
+                        model=model,
+                        provider=provider,
+                        input_tokens=input_tokens,
+                        output_tokens=output_tokens,
+                        cached_tokens=cached_tokens,
+                        cost_usd=persisted_cost,
+                        latency_ms=latency_ms,
+                        source_key=source_key,
+                    )
+                elif self._settings.DB_PATH.exists():
+                    record_usage_best_effort(
+                        self._settings.DB_PATH,
+                        ts=ts_val,
+                        session_id=session_id,
+                        stage="build-cv",
+                        event_name="Resume-Matcher LLM custo",
+                        job_id=job_id,
+                        model=model,
+                        provider=provider,
+                        input_tokens=input_tokens,
+                        output_tokens=output_tokens,
+                        cached_tokens=cached_tokens,
+                        cost_usd=persisted_cost,
+                        latency_ms=latency_ms,
+                        source_key=source_key,
+                    )
+            except Exception as exc:
+                logger.debug(
+                    "falha ao persistir custo do Resume-Matcher em jobs.db",
+                    extra={"job_id": job_id, "error": str(exc)},
+                )
+
+        return captured
 
     async def aclose(self) -> None:
         if self._pdf_browser is not None:
@@ -1271,6 +1414,7 @@ class ResumeMatcherBridge:
 
         self._settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
         log_path = self._settings.DATA_DIR / "openrouter_proxy.log"
+        usage_log_path = self._proxy_usage_log_path()
         logger.info(
             "proxy OpenRouter no-think offline; iniciando em background",
             extra={
@@ -1278,6 +1422,7 @@ class ResumeMatcherBridge:
                 "url": self._proxy_base_url,
                 "reasoning_mode": reasoning_mode,
                 "log_path": str(log_path),
+                "usage_log_path": str(usage_log_path),
             },
         )
 
@@ -1291,6 +1436,8 @@ class ResumeMatcherBridge:
                 str(port),
                 "--reasoning-mode",
                 reasoning_mode,
+                "--usage-log",
+                str(usage_log_path),
                 cwd=str(script_path.parent.parent),
                 stdout=log_fh,
                 stderr=subprocess.STDOUT,
@@ -1732,6 +1879,7 @@ class ResumeMatcherBridge:
         *,
         master_resume_id: str,
         lang: str | None = None,
+        repository: JobRepository | None = None,
     ) -> TailoredBuildResult:
         """Adapta o CV, ajusta headline se seguro, captura ATS e exporta o PDF."""
         if not job.raw_jd or not job.raw_jd.strip():
@@ -1743,92 +1891,110 @@ class ResumeMatcherBridge:
             else "pt"
         )
 
-        jd_payload = clean_jd_for_tailoring(job.raw_jd, max_chars=_MAX_RM_JOB_CHARS)
-        job_upload = await self._request_json(
-            "POST",
-            "/api/v1/jobs/upload",
-            json={"job_descriptions": [jd_payload], "resume_id": master_resume_id},
-        )
-        rm_job_ids = job_upload.get("job_id") or []
-        if not rm_job_ids:
-            raise ResumeMatcherError("resposta de /api/v1/jobs/upload sem job_id")
-        rm_job_id = str(rm_job_ids[0])
-
-        prompt_id = self._settings.RESUMEMATCHER_PROMPT_ID
-        improved = await self._request_json(
-            "POST",
-            "/api/v1/resumes/improve",
-            json={
-                "resume_id": master_resume_id,
-                "job_id": rm_job_id,
-                "prompt_id": prompt_id,
-            },
-        )
-        data = improved.get("data") or {}
-        tailored_resume_id = data.get("resume_id")
-        resume_preview = data.get("resume_preview")
-        markdown_improved = data.get("markdownImproved")
-        raw_ats: Any = data.get("ats_score")
-
-        template_settings = self._master_template_settings_by_id.get(
-            master_resume_id, self._master_template_settings
-        )
-        stored_resume: dict[str, Any] | None = None
-        if tailored_resume_id:
-            fetched = await self._try_fetch_resume(str(tailored_resume_id))
-            if fetched is not None:
-                if isinstance(fetched.get("template_settings"), dict):
-                    template_settings = fetched["template_settings"]
-                if isinstance(fetched.get("processed_resume"), dict):
-                    stored_resume = fetched["processed_resume"]
-
-        extracted_role: str | None = None
-        if not sanitize_headline_title(
-            job.title,
-            company=job.company,
-            exclude_patterns=self._settings.TITLE_EXCLUDE_PATTERNS,
-        ):
-            extracted_role = await self._try_fetch_job_role(rm_job_id)
-        headline_applied = await self._try_update_headline(
-            tailored_resume_id=str(tailored_resume_id) if tailored_resume_id else None,
-            resume_payload=stored_resume if stored_resume is not None else resume_preview,
-            resume_preview=resume_preview,
-            extracted_role=extracted_role,
-            fallback_title=job.title,
-            company=job.company,
-        )
-
-        if tailored_resume_id and (headline_applied is not None or raw_ats is None):
-            recalculated = await self._try_recalculate_ats_score(str(tailored_resume_id))
-            if recalculated is not None:
-                raw_ats = recalculated
-
-        ats_score, ats_details = _extract_ats_summary(
-            raw_ats,
-            tailored_resume_id=str(tailored_resume_id) if tailored_resume_id else None,
-            headline_applied=headline_applied,
-        )
-
-        self._settings.RESUMES_DIR.mkdir(parents=True, exist_ok=True)
-        pdf_path = self._settings.RESUMES_DIR / f"{job.id}.pdf"
-
-        pdf_bytes: bytes | None = None
-        used_backend_pdf = False
-        if tailored_resume_id:
-            pdf_bytes = await self._try_backend_pdf_export(
-                str(tailored_resume_id),
-                template_settings=template_settings,
-                lang=effective_lang,
+        usage_start_offset = self._usage_log_offset()
+        usage_collected = False
+        captured_usage: list[dict[str, Any]] = []
+        try:
+            jd_payload = clean_jd_for_tailoring(job.raw_jd, max_chars=_MAX_RM_JOB_CHARS)
+            job_upload = await self._request_json(
+                "POST",
+                "/api/v1/jobs/upload",
+                json={"job_descriptions": [jd_payload], "resume_id": master_resume_id},
             )
-            used_backend_pdf = pdf_bytes is not None
+            rm_job_ids = job_upload.get("job_id") or []
+            if not rm_job_ids:
+                raise ResumeMatcherError("resposta de /api/v1/jobs/upload sem job_id")
+            rm_job_id = str(rm_job_ids[0])
 
-        if pdf_bytes is None:
-            html_doc = self._build_fallback_html(
-                resume_preview, markdown_improved, lang=effective_lang
+            prompt_id = self._settings.RESUMEMATCHER_PROMPT_ID
+            improved = await self._request_json(
+                "POST",
+                "/api/v1/resumes/improve",
+                json={
+                    "resume_id": master_resume_id,
+                    "job_id": rm_job_id,
+                    "prompt_id": prompt_id,
+                },
             )
-            pdf_bytes = await self._render_html_to_pdf_bytes(html_doc)
+            data = improved.get("data") or {}
+            tailored_resume_id = data.get("resume_id")
+            resume_preview = data.get("resume_preview")
+            markdown_improved = data.get("markdownImproved")
+            raw_ats: Any = data.get("ats_score")
 
-        _write_and_validate_pdf(pdf_path, pdf_bytes)
+            template_settings = self._master_template_settings_by_id.get(
+                master_resume_id, self._master_template_settings
+            )
+            stored_resume: dict[str, Any] | None = None
+            if tailored_resume_id:
+                fetched = await self._try_fetch_resume(str(tailored_resume_id))
+                if fetched is not None:
+                    if isinstance(fetched.get("template_settings"), dict):
+                        template_settings = fetched["template_settings"]
+                    if isinstance(fetched.get("processed_resume"), dict):
+                        stored_resume = fetched["processed_resume"]
+
+            extracted_role: str | None = None
+            if not sanitize_headline_title(
+                job.title,
+                company=job.company,
+                exclude_patterns=self._settings.TITLE_EXCLUDE_PATTERNS,
+            ):
+                extracted_role = await self._try_fetch_job_role(rm_job_id)
+            headline_applied = await self._try_update_headline(
+                tailored_resume_id=str(tailored_resume_id) if tailored_resume_id else None,
+                resume_payload=stored_resume if stored_resume is not None else resume_preview,
+                resume_preview=resume_preview,
+                extracted_role=extracted_role,
+                fallback_title=job.title,
+                company=job.company,
+            )
+
+            if tailored_resume_id and (headline_applied is not None or raw_ats is None):
+                recalculated = await self._try_recalculate_ats_score(str(tailored_resume_id))
+                if recalculated is not None:
+                    raw_ats = recalculated
+
+            ats_score, ats_details = _extract_ats_summary(
+                raw_ats,
+                tailored_resume_id=str(tailored_resume_id) if tailored_resume_id else None,
+                headline_applied=headline_applied,
+            )
+
+            self._settings.RESUMES_DIR.mkdir(parents=True, exist_ok=True)
+            pdf_path = self._settings.RESUMES_DIR / f"{job.id}.pdf"
+
+            pdf_bytes: bytes | None = None
+            used_backend_pdf = False
+            if tailored_resume_id:
+                pdf_bytes = await self._try_backend_pdf_export(
+                    str(tailored_resume_id),
+                    template_settings=template_settings,
+                    lang=effective_lang,
+                )
+                used_backend_pdf = pdf_bytes is not None
+
+            if pdf_bytes is None:
+                html_doc = self._build_fallback_html(
+                    resume_preview, markdown_improved, lang=effective_lang
+                )
+                pdf_bytes = await self._render_html_to_pdf_bytes(html_doc)
+
+            _write_and_validate_pdf(pdf_path, pdf_bytes)
+            captured_usage = self._collect_and_record_proxy_usage(
+                job_id=job.id,
+                start_offset=usage_start_offset,
+                repository=repository,
+            )
+            usage_collected = True
+        finally:
+            if not usage_collected:
+                self._collect_and_record_proxy_usage(
+                    job_id=job.id,
+                    start_offset=usage_start_offset,
+                    repository=repository,
+                )
+
         logger.debug(
             "Resume-Matcher CV gerado",
             extra={
@@ -1850,6 +2016,7 @@ class ResumeMatcherBridge:
             headline_applied=headline_applied,
             ats_score=ats_score,
             ats_details=ats_details,
+            llm_usage=captured_usage,
         )
 
     async def _try_fetch_resume(self, resume_id: str) -> dict[str, Any] | None:
@@ -2176,7 +2343,10 @@ class ResumeMatcherBridge:
             selected_master_id = self._master_resume_ids.get(job_lang, master_resume_id)
             try:
                 res = await self.build_tailored_resume(
-                    job, master_resume_id=selected_master_id, lang=job_lang
+                    job,
+                    master_resume_id=selected_master_id,
+                    lang=job_lang,
+                    repository=repository,
                 )
             except Exception as exc:
                 report.jobs_failed += 1

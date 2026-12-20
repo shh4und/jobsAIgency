@@ -8,14 +8,17 @@ import binascii
 import io
 import json
 import logging
+import math
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any, Literal, TypeAlias
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from src.config import Settings, get_settings
+from src.db import record_usage_best_effort
 
 logger = logging.getLogger(__name__)
 
@@ -380,6 +383,81 @@ def _parse_answer(
     raise JevResponseError(f"Unsupported question type {actual_type!r} for {qid!r}")
 
 
+def _extract_jev_usage_metrics(
+    usage: Mapping[str, Any],
+) -> tuple[float | None, int | None, int | None, int | None]:
+    """Extrai ``(cost_usd, input_tokens, output_tokens, cached_tokens)`` de ``usage``."""
+    cost_usd: float | None = None
+    for key in ("cost", "total_cost", "cost_usd"):
+        raw = usage.get(key)
+        if raw is None or isinstance(raw, bool):
+            continue
+        try:
+            parsed = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(parsed) and parsed > 0.0:
+            cost_usd = parsed
+            break
+
+    def _opt_int(val: Any) -> int | None:
+        if val is None or isinstance(val, bool):
+            return None
+        try:
+            return int(val)
+        except (TypeError, ValueError):
+            return None
+
+    input_tokens = _opt_int(usage.get("prompt_tokens"))
+    if input_tokens is None:
+        input_tokens = _opt_int(usage.get("input_tokens"))
+
+    output_tokens = _opt_int(usage.get("completion_tokens"))
+    if output_tokens is None:
+        output_tokens = _opt_int(usage.get("output_tokens"))
+
+    cached_tokens = _opt_int(usage.get("cached_tokens"))
+    if cached_tokens is None:
+        details = usage.get("prompt_tokens_details")
+        if isinstance(details, Mapping):
+            cached_tokens = _opt_int(details.get("cached_tokens"))
+
+    return cost_usd, input_tokens, output_tokens, cached_tokens
+
+
+def record_jev_usage(
+    db_path: Path | None,
+    decision_resp: JevDecisionResponse,
+    *,
+    stage: str | None = None,
+    job_id: str | None = None,
+    latency_ms: float | None = None,
+    session_id: str | None = None,
+) -> bool:
+    """Persiste uso/custo de uma resposta ``JevDecisionResponse`` em ``jobs.db`` (best-effort)."""
+    cost_usd, input_tokens, output_tokens, cached_tokens = _extract_jev_usage_metrics(
+        decision_resp.usage
+    )
+    if cost_usd is None and input_tokens is None and output_tokens is None:
+        return False
+    source_key = f"jev:{decision_resp.id}" if decision_resp.id else None
+    return record_usage_best_effort(
+        db_path,
+        session_id=session_id,
+        stage=stage,
+        event_name="jev decision response",
+        job_id=job_id,
+        model=decision_resp.model,
+        provider=decision_resp.provider,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cached_tokens=cached_tokens,
+        cost_usd=cost_usd if cost_usd is not None else 0.0,
+        latency_ms=latency_ms,
+        source_key=source_key,
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Cliente principal
 # --------------------------------------------------------------------------- #
@@ -395,6 +473,9 @@ class JevClient:
         max_retries: int = 2,
         retry_base_delay: float = 0.5,
         threshold: float = 0.5,
+        db_path: Path | None = None,
+        usage_recorder: Callable[[dict[str, Any]], None] | None = None,
+        stage: str | None = None,
     ) -> None:
         if max_retries < 0:
             raise JevInputError("max_retries must be >= 0")
@@ -410,6 +491,9 @@ class JevClient:
         self._max_retries = max_retries
         self._retry_base_delay = retry_base_delay
         self._threshold = threshold
+        self._db_path = db_path
+        self._usage_recorder = usage_recorder
+        self._stage = stage
         self._concurrency = max(1, int(self._settings.JEV_CONCURRENCY))
         self._semaphores: dict[asyncio.AbstractEventLoop, asyncio.Semaphore] = {}
 
@@ -535,6 +619,9 @@ class JevClient:
         state: JevStateInput,
         questions: Mapping[str, Mapping[str, Any]],
         image_b64: str | bytes | bytearray | None = None,
+        *,
+        job_id: str | None = None,
+        stage: str | None = None,
     ) -> JevDecisionResponse:
         """Executa uma ou mais perguntas tipadas na Decisions API."""
         if not questions:
@@ -593,20 +680,64 @@ class JevClient:
             usage=usage,
             raw=body,
         )
-        logger.debug(
-            "jev decision response",
-            extra={
-                "response_id": decision_resp.id,
-                "model": decision_resp.model,
-                "provider": decision_resp.provider,
-                "latency_ms": round((time.perf_counter() - started) * 1000.0, 1),
-                "usage": usage,
-                "answers": {
-                    qid: ans.model_dump(exclude={"raw"})
-                    for qid, ans in parsed_answers.items()
-                },
+        latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
+        cost_usd, input_tokens, output_tokens, cached_tokens = _extract_jev_usage_metrics(usage)
+        log_extra: dict[str, Any] = {
+            "response_id": decision_resp.id,
+            "model": decision_resp.model,
+            "provider": decision_resp.provider,
+            "latency_ms": latency_ms,
+            "usage": usage,
+            "answers": {
+                qid: ans.model_dump(exclude={"raw"})
+                for qid, ans in parsed_answers.items()
             },
-        )
+        }
+        if job_id:
+            log_extra["job_id"] = job_id
+        if cost_usd is not None and cost_usd > 0.0:
+            log_extra["cost_usd"] = cost_usd
+        logger.debug("jev decision response", extra=log_extra)
+
+        effective_stage = stage or self._stage
+        if self._usage_recorder is not None:
+            try:
+                self._usage_recorder(
+                    {
+                        "event_name": "jev decision response",
+                        "stage": effective_stage,
+                        "job_id": job_id,
+                        "model": decision_resp.model,
+                        "provider": decision_resp.provider,
+                        "input_tokens": input_tokens,
+                        "output_tokens": output_tokens,
+                        "cached_tokens": cached_tokens,
+                        "cost_usd": cost_usd if cost_usd is not None else 0.0,
+                        "latency_ms": latency_ms,
+                        "source_key": f"jev:{decision_resp.id}" if decision_resp.id else None,
+                        "usage": usage,
+                    }
+                )
+            except Exception as exc:
+                logger.debug("usage_recorder ignorou erro", extra={"error": str(exc)})
+        else:
+            target_db = (
+                self._db_path
+                if self._db_path is not None
+                else (
+                    self._settings.DB_PATH
+                    if self._settings.DB_PATH.exists()
+                    else None
+                )
+            )
+            if target_db is not None:
+                record_jev_usage(
+                    target_db,
+                    decision_resp,
+                    stage=effective_stage,
+                    job_id=job_id,
+                    latency_ms=latency_ms,
+                )
         return decision_resp
 
     async def noul(
@@ -716,4 +847,5 @@ __all__ = [
     "JevStateInput",
     "JevTimeoutError",
     "JevTransportError",
+    "record_jev_usage",
 ]

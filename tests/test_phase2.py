@@ -1567,6 +1567,8 @@ Na CI&T, a inclusão começa no primeiro contato. Se você é pessoa com defici�
                             "8787",
                             "--reasoning-mode",
                             "enabled_false",
+                            "--usage-log",
+                            str(tmp_path / "openrouter_proxy_usage.jsonl"),
                         ),
                     )
             finally:

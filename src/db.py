@@ -13,12 +13,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 import sqlite3
 import unicodedata
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Self
@@ -46,6 +47,9 @@ _TABLE_BODY = f"""(
     hitl_reason          TEXT,
     hitl_url             TEXT,
     applied_at           TEXT,
+    posted_at            TEXT,
+    posted_at_source     TEXT,
+    expires_at           TEXT,
     last_error           TEXT,
     created_at           TEXT NOT NULL,
     updated_at           TEXT NOT NULL
@@ -111,6 +115,207 @@ _FORM_QUESTION_COLUMNS = (
     "last_seen_at, answered_at, updated_at"
 )
 
+_LLM_USAGE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS llm_usage_events (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts             TEXT NOT NULL,
+    session_id     TEXT,
+    stage          TEXT NOT NULL,
+    event_name     TEXT NOT NULL,
+    job_id         TEXT,
+    model          TEXT,
+    provider       TEXT,
+    input_tokens   INTEGER,
+    output_tokens  INTEGER,
+    cached_tokens  INTEGER,
+    cost_usd       REAL NOT NULL,
+    latency_ms     REAL,
+    source_key     TEXT UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_ts ON llm_usage_events (ts);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_stage_ts ON llm_usage_events (stage, ts);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_model_ts ON llm_usage_events (model, ts);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_session ON llm_usage_events (session_id);
+"""
+
+_LLM_USAGE_COLUMNS = (
+    "id, ts, session_id, stage, event_name, job_id, model, provider, "
+    "input_tokens, output_tokens, cached_tokens, cost_usd, latency_ms, source_key"
+)
+
+POSTED_AT_SOURCE_PRIORITY: dict[str, int] = {
+    "json_ld": 100,
+    "dom_exact": 90,
+    "meta": 80,
+    "api": 80,
+    "dom": 75,
+    "dom_relative": 60,
+    "relative": 60,
+    "jd_text": 50,
+    "text": 50,
+    "email_date": 20,
+}
+
+_SESSION_ID_STAGE_RE = re.compile(r"^\d{8}_\d{6}_(.+?)_\d+$")
+_BACKFILL_SUPPORTED_EVENTS = frozenset(
+    {
+        "jev decision response",
+        "triagem Stage 2 LLM resposta",
+        "apply: resumo da execução do agente",
+        "apply: custo passo",
+        "Resume-Matcher LLM custo",
+    }
+)
+
+
+def _posted_at_source_priority(source: str | None) -> int:
+    cleaned = _clean_opt(source)
+    if not cleaned:
+        return 0
+    return POSTED_AT_SOURCE_PRIORITY.get(cleaned.lower(), 40)
+
+
+def _should_replace_posted_at(
+    existing_posted_at: str | None,
+    existing_source: str | None,
+    new_posted_at: str | None,
+    new_source: str | None,
+) -> bool:
+    if not _clean_opt(new_posted_at):
+        return False
+    if not _clean_opt(existing_posted_at):
+        return True
+    return _posted_at_source_priority(new_source) >= _posted_at_source_priority(existing_source)
+
+
+def _normalize_stage_name(raw_stage: str | None) -> str:
+    cleaned = (raw_stage or "").strip().lower().replace("_", "-")
+    if not cleaned:
+        return "other"
+    if "build-cv" in cleaned or "buildcv" in cleaned or "resume" in cleaned:
+        return "build-cv"
+    if "fetch-jd" in cleaned or "fetchjd" in cleaned:
+        return "fetch-jd"
+    if "triage" in cleaned or "triagem" in cleaned:
+        return "triage"
+    if "apply" in cleaned:
+        return "apply"
+    if "ingest" in cleaned:
+        return "ingest"
+    if "pipeline" in cleaned:
+        return "pipeline"
+    return cleaned
+
+
+def _infer_stage_from_session_id(session_id: str | None, event_name: str = "") -> str:
+    if event_name == "triagem Stage 2 LLM resposta":
+        return "triage"
+    if event_name == "Resume-Matcher LLM custo":
+        return "build-cv"
+    if event_name in ("apply: resumo da execução do agente", "apply: custo passo"):
+        return "apply"
+
+    if session_id:
+        match = _SESSION_ID_STAGE_RE.match(session_id.strip())
+        if match:
+            inferred = _normalize_stage_name(match.group(1))
+            if inferred != "other":
+                return inferred
+        low = session_id.strip().lower()
+        for needle, stage in (
+            ("build-cv", "build-cv"),
+            ("build_cv", "build-cv"),
+            ("fetch-jd", "fetch-jd"),
+            ("fetch_jd", "fetch-jd"),
+            ("triage", "triage"),
+            ("apply", "apply"),
+            ("ingest", "ingest"),
+            ("pipeline", "pipeline"),
+        ):
+            if needle in low:
+                return stage
+    if event_name == "jev decision response":
+        return "jev"
+    return "other"
+
+
+def _safe_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if math.isfinite(parsed) else None
+
+
+def _safe_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _extract_tokens_and_cost(
+    entry: dict[str, Any],
+) -> tuple[float | None, int | None, int | None, int | None]:
+    usage = entry.get("usage") if isinstance(entry.get("usage"), dict) else {}
+
+    cost = _safe_float(entry.get("cost_usd"))
+    if cost is None:
+        for key in ("cost", "total_cost", "cost_usd"):
+            cost = _safe_float(usage.get(key))
+            if cost is not None:
+                break
+
+    input_tokens = _safe_int(entry.get("input_tokens"))
+    if input_tokens is None:
+        for key in (
+            "prompt_tokens",
+            "input_tokens",
+            "total_prompt_tokens",
+            "total_input_tokens",
+        ):
+            input_tokens = _safe_int(usage.get(key))
+            if input_tokens is not None:
+                break
+
+    output_tokens = _safe_int(entry.get("output_tokens"))
+    if output_tokens is None:
+        for key in (
+            "completion_tokens",
+            "output_tokens",
+            "total_completion_tokens",
+            "total_output_tokens",
+        ):
+            output_tokens = _safe_int(usage.get(key))
+            if output_tokens is not None:
+                break
+
+    cached_tokens = _safe_int(entry.get("cached_tokens"))
+    if cached_tokens is None:
+        for key in (
+            "cached_tokens",
+            "prompt_cached_tokens",
+            "total_prompt_cached_tokens",
+            "cache_read_input_tokens",
+        ):
+            cached_tokens = _safe_int(usage.get(key))
+            if cached_tokens is not None:
+                break
+    if cached_tokens is None:
+        details = usage.get("prompt_tokens_details")
+        if isinstance(details, dict):
+            cached_tokens = _safe_int(details.get("cached_tokens"))
+
+    return cost, input_tokens, output_tokens, cached_tokens
+
+
+def _ensure_llm_usage_schema(conn: sqlite3.Connection) -> None:
+    conn.executescript(_LLM_USAGE_SCHEMA)
+
 
 def normalize_question_text(question: str) -> str:
     """Normaliza uma pergunta aberta para deduplicação determinística."""
@@ -167,6 +372,9 @@ _COLUMN_LIST: tuple[str, ...] = (
     "hitl_reason",
     "hitl_url",
     "applied_at",
+    "posted_at",
+    "posted_at_source",
+    "expires_at",
     "last_error",
     "created_at",
     "updated_at",
@@ -246,6 +454,7 @@ class JobRepository:
         else:
             conn.executescript(_SCHEMA)
         self._fts5_enabled = _ensure_form_questions_schema(conn)
+        _ensure_llm_usage_schema(conn)
         self._conn = conn
         logger.debug("sqlite aberto", extra={"db_path": str(self._db_path)})
         return self
@@ -282,17 +491,33 @@ class JobRepository:
     # Escrita
     # ------------------------------------------------------------------ #
     def insert_job(self, job: JobPosting) -> bool:
-        """Insere a vaga; retorna ``False`` se já existir (duplicata ignorada)."""
+        """Insere a vaga; retorna ``False`` se já existir (duplicata ignorada).
+
+        Se a vaga já existir e o novo objeto trouxer datas (``posted_at``/``expires_at``),
+        atualiza as datas apenas respeitando a prioridade de ``posted_at_source``.
+        """
         with self._transaction() as conn:
             cur = conn.execute(
                 f"INSERT OR IGNORE INTO jobs ({_COLUMNS}) VALUES ({_PLACEHOLDERS})",
                 _job_to_row(job),
             )
-            return cur.rowcount == 1
+            if cur.rowcount == 1:
+                return True
+            if _clean_opt(job.posted_at) or _clean_opt(job.expires_at):
+                self._apply_job_dates(
+                    conn,
+                    job.id,
+                    posted_at=job.posted_at,
+                    posted_at_source=job.posted_at_source,
+                    expires_at=job.expires_at,
+                    now_iso=utcnow().isoformat(),
+                )
+            return False
 
     def insert_jobs(self, jobs: Iterable[JobPosting]) -> list[JobPosting]:
         """Insere várias vagas em uma transação; retorna apenas as efetivamente novas."""
         inserted: list[JobPosting] = []
+        now_iso = utcnow().isoformat()
         with self._transaction() as conn:
             for job in jobs:
                 cur = conn.execute(
@@ -301,7 +526,128 @@ class JobRepository:
                 )
                 if cur.rowcount == 1:
                     inserted.append(job)
+                elif _clean_opt(job.posted_at) or _clean_opt(job.expires_at):
+                    self._apply_job_dates(
+                        conn,
+                        job.id,
+                        posted_at=job.posted_at,
+                        posted_at_source=job.posted_at_source,
+                        expires_at=job.expires_at,
+                        now_iso=now_iso,
+                    )
         return inserted
+
+    def upsert_job(self, job: JobPosting) -> bool:
+        """Insere a vaga ou atualiza metadados/datas respeitando prioridade de origem.
+
+        Retorna ``True`` se a vaga foi inserida como nova e ``False`` se já existia.
+        """
+        now_iso = utcnow().isoformat()
+        with self._transaction() as conn:
+            cur = conn.execute(
+                f"INSERT OR IGNORE INTO jobs ({_COLUMNS}) VALUES ({_PLACEHOLDERS})",
+                _job_to_row(job),
+            )
+            if cur.rowcount == 1:
+                return True
+            conn.execute(
+                """
+                UPDATE jobs
+                   SET title      = COALESCE(title, ?),
+                       company    = COALESCE(company, ?),
+                       updated_at = ?
+                 WHERE id = ?
+                """,
+                (_clean_opt(job.title), _clean_opt(job.company), now_iso, job.id),
+            )
+            if _clean_opt(job.posted_at) or _clean_opt(job.expires_at):
+                self._apply_job_dates(
+                    conn,
+                    job.id,
+                    posted_at=job.posted_at,
+                    posted_at_source=job.posted_at_source,
+                    expires_at=job.expires_at,
+                    now_iso=now_iso,
+                )
+            return False
+
+    def _apply_job_dates(
+        self,
+        conn: sqlite3.Connection,
+        job_id: str,
+        *,
+        posted_at: str | None = None,
+        posted_at_source: str | None = None,
+        expires_at: str | None = None,
+        now_iso: str | None = None,
+    ) -> bool:
+        row = conn.execute(
+            "SELECT posted_at, posted_at_source, expires_at FROM jobs WHERE id = ?",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            return False
+
+        clean_posted = _clean_opt(posted_at)
+        clean_source = _clean_opt(posted_at_source)
+        clean_expires = _clean_opt(expires_at)
+
+        next_posted = row["posted_at"]
+        next_source = row["posted_at_source"]
+        changed = False
+
+        if _should_replace_posted_at(
+            row["posted_at"],
+            row["posted_at_source"],
+            clean_posted,
+            clean_source,
+        ):
+            next_posted = clean_posted
+            next_source = clean_source
+            changed = True
+
+        next_expires = row["expires_at"]
+        if clean_expires is not None and clean_expires != row["expires_at"]:
+            next_expires = clean_expires
+            changed = True
+
+        if changed:
+            conn.execute(
+                """
+                UPDATE jobs
+                   SET posted_at        = ?,
+                       posted_at_source = ?,
+                       expires_at       = ?,
+                       updated_at       = ?
+                 WHERE id = ?
+                """,
+                (
+                    next_posted,
+                    next_source,
+                    next_expires,
+                    now_iso or utcnow().isoformat(),
+                    job_id,
+                ),
+            )
+        return True
+
+    def update_job_dates(
+        self,
+        job_id: str,
+        *,
+        posted_at: str | None = None,
+        posted_at_source: str | None = None,
+        expires_at: str | None = None,
+    ) -> bool:
+        """Atualiza ``posted_at``/``posted_at_source``/``expires_at`` respeitando prioridade."""
+        with self._transaction() as conn:
+            return self._apply_job_dates(
+                conn,
+                job_id,
+                posted_at=posted_at,
+                posted_at_source=posted_at_source,
+                expires_at=expires_at,
+            )
 
     def update_status(
         self,
@@ -369,8 +715,12 @@ class JobRepository:
         title: str | None = None,
         company: str | None = None,
         raw_jd: str | None = None,
+        posted_at: str | None = None,
+        posted_at_source: str | None = None,
+        expires_at: str | None = None,
     ) -> bool:
         """Preenche metadados extraídos da página da vaga."""
+        now_iso = utcnow().isoformat()
         with self._transaction() as conn:
             cur = conn.execute(
                 """
@@ -381,9 +731,20 @@ class JobRepository:
                        updated_at = ?
                  WHERE id = ?
                 """,
-                (_clean_opt(title), _clean_opt(company), _clean_opt(raw_jd), utcnow().isoformat(), job_id),
+                (_clean_opt(title), _clean_opt(company), _clean_opt(raw_jd), now_iso, job_id),
             )
-        return cur.rowcount == 1
+            if cur.rowcount != 1:
+                return False
+            if _clean_opt(posted_at) or _clean_opt(expires_at):
+                self._apply_job_dates(
+                    conn,
+                    job_id,
+                    posted_at=posted_at,
+                    posted_at_source=posted_at_source,
+                    expires_at=expires_at,
+                    now_iso=now_iso,
+                )
+        return True
 
     def save_extracted_jd(
         self,
@@ -395,12 +756,16 @@ class JobRepository:
         status: JobStatus = JobStatus.JD_FETCHED,
         match_score: float | None = None,
         triage_reasoning: str | None = None,
+        posted_at: str | None = None,
+        posted_at_source: str | None = None,
+        expires_at: str | None = None,
     ) -> bool:
-        """Salva ``raw_jd``, ``title`` e ``company`` e atualiza o status (padrão ``JD_FETCHED``)."""
+        """Salva ``raw_jd``, ``title``, ``company`` e datas opcionais, atualizando o status."""
         cleaned_jd = raw_jd.strip()
         if not cleaned_jd:
             raise ValueError("raw_jd não pode ser vazio")
         target_status = JobStatus(status)
+        now_iso = utcnow().isoformat()
         with self._transaction() as conn:
             cur = conn.execute(
                 """
@@ -422,11 +787,25 @@ class JobRepository:
                     target_status.value,
                     match_score,
                     _clean_opt(triage_reasoning),
-                    utcnow().isoformat(),
+                    now_iso,
                     job_id,
                 ),
             )
-        return cur.rowcount == 1
+            if cur.rowcount != 1:
+                return False
+            if _clean_opt(posted_at) or _clean_opt(expires_at):
+                self._apply_job_dates(
+                    conn,
+                    job_id,
+                    posted_at=posted_at,
+                    posted_at_source=posted_at_source,
+                    expires_at=expires_at,
+                    now_iso=now_iso,
+                )
+        return True
+
+    # Alias amigável
+    save_jd = save_extracted_jd
 
     def save_triage_result(
         self,
@@ -1110,14 +1489,598 @@ class JobRepository:
         ).fetchall()
         return [_row_to_form_question(r) for r in rows]
 
+    # ------------------------------------------------------------------ #
+    # Rastreamento de custos e uso LLM (llm_usage_events)
+    # ------------------------------------------------------------------ #
+    def record_llm_usage(
+        self,
+        *,
+        ts: str | datetime | None = None,
+        session_id: str | None = None,
+        stage: str,
+        event_name: str,
+        job_id: str | None = None,
+        model: str | None = None,
+        provider: str | None = None,
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+        cached_tokens: int | None = None,
+        cost_usd: float,
+        latency_ms: float | None = None,
+        source_key: str | None = None,
+    ) -> bool:
+        """Persiste um evento de uso/custo LLM (idempotente quando ``source_key`` é informado)."""
+        if isinstance(ts, datetime):
+            ts_iso = ts.isoformat()
+        elif isinstance(ts, str) and ts.strip():
+            ts_iso = ts.strip()
+        else:
+            ts_iso = utcnow().isoformat()
+
+        parsed_cost = _safe_float(cost_usd)
+        if parsed_cost is None:
+            raise ValueError("cost_usd deve ser um número finito")
+        safe_cost = max(0.0, parsed_cost)
+
+        clean_stage = _normalize_stage_name(stage)
+        clean_event = _clean_opt(event_name) or "llm_call"
+        clean_source_key = _clean_opt(source_key)
+
+        with self._transaction() as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO llm_usage_events (
+                    ts, session_id, stage, event_name, job_id, model, provider,
+                    input_tokens, output_tokens, cached_tokens, cost_usd,
+                    latency_ms, source_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ts_iso,
+                    _clean_opt(session_id),
+                    clean_stage,
+                    clean_event,
+                    _clean_opt(job_id),
+                    _clean_opt(model),
+                    _clean_opt(provider),
+                    _safe_int(input_tokens),
+                    _safe_int(output_tokens),
+                    _safe_int(cached_tokens),
+                    safe_cost,
+                    _safe_float(latency_ms),
+                    clean_source_key,
+                ),
+            )
+            return cur.rowcount == 1
+
+    def get_costs_summary(
+        self,
+        *,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        model: str | None = None,
+        stage: str | None = None,
+        group_by: str = "day",
+    ) -> dict[str, Any]:
+        """Retorna agregação de custos LLM (totais, janelas, quebras e série temporal)."""
+        clean_group = (group_by or "day").strip().lower()
+        if clean_group not in ("day", "week", "month"):
+            raise ValueError(f"group_by inválido: {group_by!r} (use 'day', 'week' ou 'month')")
+
+        where_sql, params = _build_usage_where(
+            date_from=date_from,
+            date_to=date_to,
+            model=model,
+            stage=stage,
+        )
+
+        totals_row = self.conn.execute(
+            f"""
+            SELECT COALESCE(SUM(cost_usd), 0.0)       AS total_usd,
+                   COUNT(*)                            AS total_calls,
+                   COALESCE(SUM(input_tokens), 0)      AS total_input_tokens,
+                   COALESCE(SUM(output_tokens), 0)     AS total_output_tokens
+              FROM llm_usage_events
+              {where_sql}
+            """,
+            params,
+        ).fetchone()
+
+        # Janelas relativas (hoje / últimos 7 dias / últimos 30 dias) respeitando model/stage.
+        window_where, window_params = _build_usage_where(model=model, stage=stage)
+        today_date = utcnow().date()
+        today_iso = today_date.isoformat()
+        week_start_iso = (today_date - timedelta(days=6)).isoformat()
+        month_start_iso = (today_date - timedelta(days=29)).isoformat()
+
+        windows_row = self.conn.execute(
+            f"""
+            SELECT COALESCE(SUM(CASE WHEN substr(ts, 1, 10) = ? THEN cost_usd ELSE 0.0 END), 0.0) AS today_usd,
+                   COALESCE(SUM(CASE WHEN substr(ts, 1, 10) >= ? THEN cost_usd ELSE 0.0 END), 0.0) AS week_usd,
+                   COALESCE(SUM(CASE WHEN substr(ts, 1, 10) >= ? THEN cost_usd ELSE 0.0 END), 0.0) AS month_usd
+              FROM llm_usage_events
+              {window_where}
+            """,
+            [today_iso, week_start_iso, month_start_iso, *window_params],
+        ).fetchone()
+
+        stage_rows = self.conn.execute(
+            f"""
+            SELECT stage,
+                   COALESCE(SUM(cost_usd), 0.0)   AS cost_usd,
+                   COUNT(*)                        AS calls,
+                   COALESCE(SUM(input_tokens), 0)  AS input_tokens,
+                   COALESCE(SUM(output_tokens), 0) AS output_tokens
+              FROM llm_usage_events
+              {where_sql}
+             GROUP BY stage
+             ORDER BY cost_usd DESC, calls DESC, stage ASC
+            """,
+            params,
+        ).fetchall()
+
+        model_rows = self.conn.execute(
+            f"""
+            SELECT COALESCE(NULLIF(trim(model), ''), 'unknown') AS model_name,
+                   COALESCE(SUM(cost_usd), 0.0)                 AS cost_usd,
+                   COUNT(*)                                      AS calls,
+                   COALESCE(SUM(input_tokens), 0)                AS input_tokens,
+                   COALESCE(SUM(output_tokens), 0)               AS output_tokens
+              FROM llm_usage_events
+              {where_sql}
+             GROUP BY model_name
+             ORDER BY cost_usd DESC, calls DESC, model_name ASC
+            """,
+            params,
+        ).fetchall()
+
+        series_buckets: dict[str, dict[str, Any]] = {}
+        for row in self.conn.execute(
+            f"SELECT ts, cost_usd FROM llm_usage_events {where_sql} ORDER BY ts ASC",
+            params,
+        ):
+            bucket = _bucket_for_ts(str(row["ts"]), clean_group)
+            entry = series_buckets.get(bucket)
+            if entry is None:
+                series_buckets[bucket] = {"bucket": bucket, "cost_usd": float(row["cost_usd"]), "calls": 1}
+            else:
+                entry["cost_usd"] += float(row["cost_usd"])
+                entry["calls"] += 1
+
+        series = [
+            {
+                "bucket": bucket,
+                "cost_usd": round(float(val["cost_usd"]), 8),
+                "calls": int(val["calls"]),
+            }
+            for bucket, val in sorted(series_buckets.items())
+        ]
+
+        avail_models = [
+            str(r["model"])
+            for r in self.conn.execute(
+                "SELECT DISTINCT model FROM llm_usage_events "
+                "WHERE model IS NOT NULL AND trim(model) != '' ORDER BY model ASC"
+            )
+        ]
+        avail_stages = [
+            str(r["stage"])
+            for r in self.conn.execute(
+                "SELECT DISTINCT stage FROM llm_usage_events "
+                "WHERE stage IS NOT NULL AND trim(stage) != '' ORDER BY stage ASC"
+            )
+        ]
+
+        return {
+            "total_usd": round(float(totals_row["total_usd"]), 8) if totals_row else 0.0,
+            "today_usd": round(float(windows_row["today_usd"]), 8) if windows_row else 0.0,
+            "week_usd": round(float(windows_row["week_usd"]), 8) if windows_row else 0.0,
+            "month_usd": round(float(windows_row["month_usd"]), 8) if windows_row else 0.0,
+            "total_calls": int(totals_row["total_calls"]) if totals_row else 0,
+            "total_input_tokens": int(totals_row["total_input_tokens"]) if totals_row else 0,
+            "total_output_tokens": int(totals_row["total_output_tokens"]) if totals_row else 0,
+            "by_stage": [
+                {
+                    "stage": str(r["stage"]),
+                    "cost_usd": round(float(r["cost_usd"]), 8),
+                    "calls": int(r["calls"]),
+                    "input_tokens": int(r["input_tokens"]),
+                    "output_tokens": int(r["output_tokens"]),
+                }
+                for r in stage_rows
+            ],
+            "by_model": [
+                {
+                    "model": str(r["model_name"]),
+                    "cost_usd": round(float(r["cost_usd"]), 8),
+                    "calls": int(r["calls"]),
+                    "input_tokens": int(r["input_tokens"]),
+                    "output_tokens": int(r["output_tokens"]),
+                }
+                for r in model_rows
+            ],
+            "series": series,
+            "available_models": avail_models,
+            "available_stages": avail_stages,
+        }
+
+    def list_llm_usage_events(
+        self,
+        *,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        model: str | None = None,
+        stage: str | None = None,
+        session_id: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Lista eventos individuais de uso LLM paginados (mais recentes primeiro)."""
+        where_sql, params = _build_usage_where(
+            date_from=date_from,
+            date_to=date_to,
+            model=model,
+            stage=stage,
+            session_id=session_id,
+        )
+        safe_limit = max(1, min(int(limit), 1000))
+        safe_offset = max(0, int(offset))
+
+        total_row = self.conn.execute(
+            f"SELECT COUNT(*) AS n FROM llm_usage_events {where_sql}",
+            params,
+        ).fetchone()
+        total = int(total_row["n"]) if total_row else 0
+
+        rows = self.conn.execute(
+            f"SELECT {_LLM_USAGE_COLUMNS} FROM llm_usage_events {where_sql} "
+            "ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
+            [*params, safe_limit, safe_offset],
+        ).fetchall()
+
+        return {
+            "items": [_row_to_llm_usage_event(r) for r in rows],
+            "total": total,
+            "limit": safe_limit,
+            "offset": safe_offset,
+        }
+
+    def get_session_cost(self, session_id: str) -> float:
+        """Retorna o custo total em USD associado a uma ``session_id``."""
+        clean_id = _clean_opt(session_id)
+        if not clean_id:
+            return 0.0
+        row = self.conn.execute(
+            "SELECT COALESCE(SUM(cost_usd), 0.0) AS total FROM llm_usage_events WHERE session_id = ?",
+            (clean_id,),
+        ).fetchone()
+        return round(float(row["total"]), 8) if row else 0.0
+
+    def get_sessions_costs(self, session_ids: list[str]) -> dict[str, float]:
+        """Retorna mapa ``{session_id: cost_usd}`` para uma lista de sessões."""
+        cleaned = [sid for sid in (_clean_opt(s) for s in session_ids) if sid]
+        if not cleaned:
+            return {}
+        found: dict[str, float] = {}
+        chunk_size = 500
+        for idx in range(0, len(cleaned), chunk_size):
+            chunk = cleaned[idx : idx + chunk_size]
+            placeholders = ", ".join("?" for _ in chunk)
+            rows = self.conn.execute(
+                f"SELECT session_id, COALESCE(SUM(cost_usd), 0.0) AS total "
+                f"FROM llm_usage_events WHERE session_id IN ({placeholders}) "
+                "GROUP BY session_id",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                found[str(row["session_id"])] = round(float(row["total"]), 8)
+        return {sid: found.get(sid, 0.0) for sid in cleaned}
+
+    def backfill_llm_usage_from_sessions(self, sessions_dir: Path) -> dict[str, int]:
+        """Importa eventos de custo/uso LLM a partir de ``sessions_dir/*/session.jsonl``.
+
+        A importação é estritamente idempotente (usa ``source_key = f"{session_id}:{line_no}"``
+        e ignora eventos já registrados ao vivo via ``jev:<id>`` ou ``proxy:<id>``).
+        """
+        stats = {
+            "sessions_scanned": 0,
+            "events_found": 0,
+            "inserted": 0,
+            "skipped": 0,
+        }
+        if not sessions_dir.exists() or not sessions_dir.is_dir():
+            return stats
+
+        session_dirs = sorted(p for p in sessions_dir.iterdir() if p.is_dir())
+        with self._transaction() as conn:
+            for session_dir in session_dirs:
+                jsonl_path = session_dir / "session.jsonl"
+                if not jsonl_path.is_file():
+                    continue
+                stats["sessions_scanned"] += 1
+                session_id = session_dir.name
+
+                parsed_lines: list[tuple[int, dict[str, Any]]] = []
+                step_cost_job_keys: set[str] = set()
+                try:
+                    with jsonl_path.open("r", encoding="utf-8", errors="replace") as fh:
+                        for line_no, raw_line in enumerate(fh, start=1):
+                            line = raw_line.strip()
+                            if not line:
+                                continue
+                            try:
+                                entry = json.loads(line)
+                            except ValueError:
+                                continue
+                            if not isinstance(entry, dict):
+                                continue
+                            event_name = str(entry.get("event") or entry.get("message") or "").strip()
+                            if event_name not in _BACKFILL_SUPPORTED_EVENTS:
+                                continue
+                            parsed_lines.append((line_no, entry))
+                            if event_name == "apply: custo passo":
+                                step_cost_job_keys.add(str(entry.get("job_id") or "__session__"))
+                except OSError as exc:
+                    logger.warning(
+                        "falha ao ler session.jsonl durante backfill de custos",
+                        extra={"path": str(jsonl_path), "error": str(exc)},
+                    )
+                    continue
+
+                for line_no, entry in parsed_lines:
+                    event_name = str(entry.get("event") or entry.get("message") or "").strip()
+                    if event_name == "apply: resumo da execução do agente":
+                        job_key = str(entry.get("job_id") or "__session__")
+                        if job_key in step_cost_job_keys:
+                            continue
+
+                    cost_usd, input_tokens, output_tokens, cached_tokens = _extract_tokens_and_cost(entry)
+                    if cost_usd is None and input_tokens is None and output_tokens is None:
+                        continue
+
+                    stats["events_found"] += 1
+
+                    # Evita duplicar eventos já gravados ao vivo por JevClient ou MatcherBridge.
+                    live_keys: list[str] = []
+                    explicit_key = _clean_opt(entry.get("source_key"))
+                    if explicit_key:
+                        live_keys.append(explicit_key)
+                    if event_name == "jev decision response" and entry.get("response_id"):
+                        live_keys.append(f"jev:{str(entry['response_id']).strip()}")
+                    if event_name == "Resume-Matcher LLM custo" and entry.get("generation_id"):
+                        live_keys.append(f"proxy:{str(entry['generation_id']).strip()}")
+
+                    already_live = False
+                    for live_key in live_keys:
+                        existing = conn.execute(
+                            "SELECT 1 FROM llm_usage_events WHERE source_key = ? LIMIT 1",
+                            (live_key,),
+                        ).fetchone()
+                        if existing is not None:
+                            already_live = True
+                            break
+                    if already_live:
+                        stats["skipped"] += 1
+                        continue
+
+                    ts_raw = _clean_opt(entry.get("ts"))
+                    if not ts_raw:
+                        ts_raw = datetime.fromtimestamp(jsonl_path.stat().st_mtime, UTC).isoformat()
+
+                    latency_ms = _safe_float(entry.get("latency_ms"))
+                    if latency_ms is None:
+                        dur_s = _safe_float(entry.get("duration_s"))
+                        if dur_s is not None:
+                            latency_ms = round(dur_s * 1000.0, 1)
+
+                    explicit_stage = _clean_opt(entry.get("stage"))
+                    stage = (
+                        _normalize_stage_name(explicit_stage)
+                        if explicit_stage
+                        else _infer_stage_from_session_id(session_id, event_name)
+                    )
+                    source_key = f"{session_id}:{line_no}"
+
+                    cur = conn.execute(
+                        """
+                        INSERT OR IGNORE INTO llm_usage_events (
+                            ts, session_id, stage, event_name, job_id, model, provider,
+                            input_tokens, output_tokens, cached_tokens, cost_usd,
+                            latency_ms, source_key
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            ts_raw,
+                            session_id,
+                            stage,
+                            event_name,
+                            _clean_opt(entry.get("job_id")),
+                            _clean_opt(entry.get("model")),
+                            _clean_opt(entry.get("provider")),
+                            input_tokens,
+                            output_tokens,
+                            cached_tokens,
+                            max(0.0, cost_usd if cost_usd is not None else 0.0),
+                            latency_ms,
+                            source_key,
+                        ),
+                    )
+                    if cur.rowcount == 1:
+                        stats["inserted"] += 1
+                    else:
+                        stats["skipped"] += 1
+
+        return stats
+
+
+def record_usage_best_effort(
+    db_path: Path | None,
+    *,
+    ts: str | datetime | None = None,
+    session_id: str | None = None,
+    stage: str | None = None,
+    event_name: str,
+    job_id: str | None = None,
+    model: str | None = None,
+    provider: str | None = None,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+    cached_tokens: int | None = None,
+    cost_usd: float,
+    latency_ms: float | None = None,
+    source_key: str | None = None,
+) -> bool:
+    """Registra uso/custo LLM diretamente no SQLite sem nunca propagar exceções ao chamador."""
+    if db_path is None:
+        return False
+    parsed_cost = _safe_float(cost_usd)
+    if parsed_cost is None:
+        return False
+
+    resolved_session_id = _clean_opt(session_id)
+    resolved_stage = _clean_opt(stage)
+    if resolved_session_id is None or resolved_stage is None:
+        try:
+            from src.logging_utils import get_active_session
+
+            active = get_active_session()
+            if active is not None:
+                if resolved_session_id is None:
+                    resolved_session_id = active.session_id
+                if resolved_stage is None:
+                    resolved_stage = _normalize_stage_name(active.command)
+        except Exception:
+            pass
+
+    final_stage = (
+        _normalize_stage_name(resolved_stage)
+        if resolved_stage
+        else _infer_stage_from_session_id(resolved_session_id, event_name)
+    )
+    if isinstance(ts, datetime):
+        ts_iso = ts.isoformat()
+    elif isinstance(ts, str) and ts.strip():
+        ts_iso = ts.strip()
+    else:
+        ts_iso = utcnow().isoformat()
+
+    conn: sqlite3.Connection | None = None
+    try:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(db_path, timeout=2.0)
+        conn.execute("PRAGMA journal_mode=WAL")
+        _ensure_llm_usage_schema(conn)
+        cur = conn.execute(
+            """
+            INSERT OR IGNORE INTO llm_usage_events (
+                ts, session_id, stage, event_name, job_id, model, provider,
+                input_tokens, output_tokens, cached_tokens, cost_usd,
+                latency_ms, source_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ts_iso,
+                resolved_session_id,
+                final_stage,
+                _clean_opt(event_name) or "llm_call",
+                _clean_opt(job_id),
+                _clean_opt(model),
+                _clean_opt(provider),
+                _safe_int(input_tokens),
+                _safe_int(output_tokens),
+                _safe_int(cached_tokens),
+                max(0.0, parsed_cost),
+                _safe_float(latency_ms),
+                _clean_opt(source_key),
+            ),
+        )
+        conn.commit()
+        return cur.rowcount == 1
+    except Exception as exc:
+        logger.debug("record_usage_best_effort ignorou erro", extra={"error": str(exc)})
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _build_usage_where(
+    *,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    model: str | None = None,
+    stage: str | None = None,
+    session_id: str | None = None,
+) -> tuple[str, list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+
+    clean_from = _clean_opt(date_from)
+    if clean_from:
+        if len(clean_from) == 10:
+            clauses.append("substr(ts, 1, 10) >= ?")
+        else:
+            clauses.append("ts >= ?")
+        params.append(clean_from)
+
+    clean_to = _clean_opt(date_to)
+    if clean_to:
+        if len(clean_to) == 10:
+            clauses.append("substr(ts, 1, 10) <= ?")
+        else:
+            clauses.append("ts <= ?")
+        params.append(clean_to)
+
+    clean_model = _clean_opt(model)
+    if clean_model and clean_model.lower() != "all":
+        clauses.append("model = ?")
+        params.append(clean_model)
+
+    clean_stage = _clean_opt(stage)
+    if clean_stage and clean_stage.lower() != "all":
+        clauses.append("stage = ?")
+        params.append(_normalize_stage_name(clean_stage))
+
+    clean_session = _clean_opt(session_id)
+    if clean_session:
+        clauses.append("session_id = ?")
+        params.append(clean_session)
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return where_sql, params
+
+
+def _bucket_for_ts(ts: str, group_by: str) -> str:
+    raw = (ts or "").strip()
+    dt: datetime | None = None
+    if raw:
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            try:
+                dt = datetime.fromisoformat(raw[:10])
+            except ValueError:
+                dt = None
+    if dt is None:
+        return raw[:10] if len(raw) >= 10 else (raw or "unknown")
+    if group_by == "month":
+        return f"{dt.year:04d}-{dt.month:02d}"
+    if group_by == "week":
+        iso = dt.isocalendar()
+        return f"{iso.year:04d}-W{iso.week:02d}"
+    return f"{dt.year:04d}-{dt.month:02d}-{dt.day:02d}"
+
 
 # ---------------------------------------------------------------------- #
 # Mapeamento linha <-> modelo
 # ---------------------------------------------------------------------- #
-def _clean_opt(value: str | None) -> str | None:
+def _clean_opt(value: Any) -> str | None:
     if value is None:
         return None
-    stripped = value.strip()
+    stripped = str(value).strip()
     return stripped or None
 
 
@@ -1154,6 +2117,9 @@ def _job_to_row(job: JobPosting) -> tuple[object, ...]:
         job.hitl_reason,
         job.hitl_url,
         job.applied_at.isoformat() if job.applied_at else None,
+        _clean_opt(job.posted_at),
+        _clean_opt(job.posted_at_source),
+        _clean_opt(job.expires_at),
         job.last_error,
         job.created_at.isoformat(),
         updated_at.isoformat(),
@@ -1196,10 +2162,32 @@ def _row_to_job(row: sqlite3.Row) -> JobPosting:
         hitl_reason=row["hitl_reason"],
         hitl_url=row["hitl_url"],
         applied_at=datetime.fromisoformat(row["applied_at"]) if row["applied_at"] else None,
+        posted_at=row["posted_at"] if "posted_at" in row.keys() else None,
+        posted_at_source=row["posted_at_source"] if "posted_at_source" in row.keys() else None,
+        expires_at=row["expires_at"] if "expires_at" in row.keys() else None,
         last_error=row["last_error"],
         created_at=datetime.fromisoformat(row["created_at"]),
         updated_at=datetime.fromisoformat(row["updated_at"]),
     )
+
+
+def _row_to_llm_usage_event(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "ts": row["ts"],
+        "session_id": row["session_id"],
+        "stage": row["stage"],
+        "event_name": row["event_name"],
+        "job_id": row["job_id"],
+        "model": row["model"],
+        "provider": row["provider"],
+        "input_tokens": int(row["input_tokens"]) if row["input_tokens"] is not None else None,
+        "output_tokens": int(row["output_tokens"]) if row["output_tokens"] is not None else None,
+        "cached_tokens": int(row["cached_tokens"]) if row["cached_tokens"] is not None else None,
+        "cost_usd": round(float(row["cost_usd"]), 8),
+        "latency_ms": float(row["latency_ms"]) if row["latency_ms"] is not None else None,
+        "source_key": row["source_key"],
+    }
 
 
 def _row_to_form_question(row: sqlite3.Row) -> dict[str, Any]:
