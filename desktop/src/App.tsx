@@ -25,6 +25,7 @@ import {
   type EventStreamClient,
   type WsConnectionState,
 } from "./lib/ws";
+import { CostsPage } from "./pages/CostsPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { HitlReviewPage } from "./pages/HitlReviewPage";
 import { JobsPage } from "./pages/JobsPage";
@@ -601,6 +602,13 @@ export default function App() {
 
           {activeView === "sessions" && (
             <SessionsPage activeSessionId={effectiveSessionId} />
+          )}
+
+          {activeView === "costs" && (
+            <CostsPage
+              refreshSignal={refreshSignal}
+              onNavigateToSession={handleNavigateToSession}
+            />
           )}
 
           {activeView === "settings" && (

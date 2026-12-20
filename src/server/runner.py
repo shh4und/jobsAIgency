@@ -87,7 +87,7 @@ class PipelineRunner:
             valid = ", ".join(sorted(VALID_STEPS))
             raise ValueError(f"Etapa inválida: {step!r}. Valores aceitos: {valid}")
 
-        clean_params = dict(params or {})
+        clean_params = _normalize_step_params(params or {})
         async with self._lock:
             if self.is_running:
                 active_step = self._active_state.step if self._active_state else "desconhecida"
@@ -217,10 +217,13 @@ class PipelineRunner:
         max_emails = _opt_positive_int(params.get("max_emails"))
         max_jobs = _opt_positive_int(params.get("max_jobs"))
         concurrency = _opt_positive_int(params.get("concurrency"))
-        mark_as_read = bool(params.get("mark_as_read", True))
-        headless = params.get("headless")
-        if headless is not None:
-            headless = bool(headless)
+        mark_as_read = _opt_bool(params.get("mark_as_read"), default=True)
+        headless = _opt_nullable_bool(params.get("headless"))
+        dry_run = _opt_bool(params.get("dry_run"), default=False)
+        auto_submit = _opt_bool(params.get("auto_submit"), default=False)
+        retry_hitl = _opt_bool(params.get("retry_hitl"), default=False)
+        retry_errors = _opt_bool(params.get("retry_errors"), default=False)
+        job_id = _opt_str(params.get("job_id"))
 
         with JobRepository(settings.DB_PATH) as repo:
             if step == "ingest":
@@ -259,12 +262,12 @@ class PipelineRunner:
                     settings=settings,
                     repository=repo,
                     max_jobs=max_jobs,
-                    job_id=_opt_str(params.get("job_id")),
-                    dry_run=bool(params.get("dry_run", False)),
-                    auto_submit=bool(params.get("auto_submit", False)),
+                    job_id=job_id,
+                    dry_run=dry_run,
+                    auto_submit=auto_submit,
                     interactive=False,
-                    retry_hitl=bool(params.get("retry_hitl", False)),
-                    retry_errors=bool(params.get("retry_errors", False)),
+                    retry_hitl=retry_hitl,
+                    retry_errors=retry_errors,
                 )
                 return rep.as_dict()
 
@@ -310,10 +313,33 @@ class PipelineRunner:
 def _opt_positive_int(value: Any) -> int | None:
     if value is None or value == "":
         return None
+    if isinstance(value, bool):
+        raise ValueError("Parâmetro numérico deve ser um inteiro > 0")
     parsed = int(value)
     if parsed <= 0:
         raise ValueError("Parâmetro numérico deve ser > 0")
     return parsed
+
+
+def _opt_bool(value: Any, *, default: bool) -> bool:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "1", "yes", "sim", "on"):
+            return True
+        if low in ("false", "0", "no", "nao", "não", "off"):
+            return False
+        raise ValueError(f"Parâmetro booleano inválido: {value!r}")
+    return bool(value)
+
+
+def _opt_nullable_bool(value: Any) -> bool | None:
+    if value is None or value == "":
+        return None
+    return _opt_bool(value, default=False)
 
 
 def _opt_str(value: Any) -> str | None:
@@ -321,3 +347,27 @@ def _opt_str(value: Any) -> str | None:
         return None
     cleaned = str(value).strip()
     return cleaned or None
+
+
+def _normalize_step_params(raw: dict[str, Any]) -> dict[str, Any]:
+    """Valida e normaliza parâmetros suportados antes de disparar a tarefa."""
+    cleaned: dict[str, Any] = {}
+    for int_key in ("max_emails", "max_jobs", "concurrency"):
+        if int_key in raw:
+            val = _opt_positive_int(raw.get(int_key))
+            if val is not None:
+                cleaned[int_key] = val
+    if "mark_as_read" in raw and raw.get("mark_as_read") is not None:
+        cleaned["mark_as_read"] = _opt_bool(raw.get("mark_as_read"), default=True)
+    if "headless" in raw:
+        headless_val = _opt_nullable_bool(raw.get("headless"))
+        if headless_val is not None:
+            cleaned["headless"] = headless_val
+    for bool_key in ("dry_run", "auto_submit", "retry_hitl", "retry_errors"):
+        if bool_key in raw and raw.get(bool_key) is not None:
+            cleaned[bool_key] = _opt_bool(raw.get(bool_key), default=False)
+    if "job_id" in raw:
+        job_id = _opt_str(raw.get("job_id"))
+        if job_id is not None:
+            cleaned["job_id"] = job_id
+    return cleaned

@@ -4,6 +4,8 @@ import type {
   BrowserLaunchRequest,
   BrowserLaunchResponse,
   CandidateProfile,
+  CostGroupBy,
+  CostsSummaryResponse,
   CreateFormQuestionRequest,
   EditableSettingsPatch,
   FormQuestionListQuery,
@@ -13,6 +15,8 @@ import type {
   JobDetail,
   JobListQuery,
   JobListResponse,
+  LlmUsageEventsResponse,
+  OpenRouterCreditsResponse,
   PipelineCancelResponse,
   PipelineRunRequest,
   PipelineStatusResponse,
@@ -453,6 +457,88 @@ export function deleteQuestion(
   );
 }
 
+// ---------------------------------------------------------------------------
+// LLM Costs & OpenRouter Credits
+// ---------------------------------------------------------------------------
+
+export interface CostsSummaryQuery {
+  date_from?: string;
+  date_to?: string;
+  model?: string;
+  stage?: string;
+  group_by?: CostGroupBy;
+}
+
+export interface CostEventsQuery {
+  date_from?: string;
+  date_to?: string;
+  model?: string;
+  stage?: string;
+  session_id?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface CostsBackfillResponse {
+  sessions_scanned: number;
+  events_found: number;
+  inserted: number;
+  skipped: number;
+}
+
+export function getCostsSummary(
+  params: CostsSummaryQuery = {},
+  signal?: AbortSignal,
+): Promise<CostsSummaryResponse> {
+  return apiRequest<CostsSummaryResponse>(
+    "/api/costs/summary",
+    { signal },
+    {
+      date_from: params.date_from,
+      date_to: params.date_to,
+      model: params.model && params.model !== "all" ? params.model : undefined,
+      stage: params.stage && params.stage !== "all" ? params.stage : undefined,
+      group_by: params.group_by,
+    },
+  );
+}
+
+export function listCostEvents(
+  params: CostEventsQuery = {},
+  signal?: AbortSignal,
+): Promise<LlmUsageEventsResponse> {
+  return apiRequest<LlmUsageEventsResponse>(
+    "/api/costs/events",
+    { signal },
+    {
+      date_from: params.date_from,
+      date_to: params.date_to,
+      model: params.model && params.model !== "all" ? params.model : undefined,
+      stage: params.stage && params.stage !== "all" ? params.stage : undefined,
+      session_id: params.session_id,
+      limit: params.limit,
+      offset: params.offset,
+    },
+  );
+}
+
+export function backfillCosts(
+  signal?: AbortSignal,
+): Promise<CostsBackfillResponse> {
+  return apiRequest<CostsBackfillResponse>("/api/costs/backfill", {
+    method: "POST",
+    signal,
+  });
+}
+
+export function getOpenRouterCredits(
+  signal?: AbortSignal,
+): Promise<OpenRouterCreditsResponse> {
+  return apiRequest<OpenRouterCreditsResponse>("/api/costs/openrouter-credits", {
+    signal,
+  });
+}
+
 export const api = {
   baseUrl: API_BASE_URL,
   getHealth,
@@ -481,4 +567,8 @@ export const api = {
   createQuestion,
   updateQuestion,
   deleteQuestion,
+  getCostsSummary,
+  listCostEvents,
+  backfillCosts,
+  getOpenRouterCredits,
 } as const;

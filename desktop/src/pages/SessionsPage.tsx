@@ -17,6 +17,10 @@ import {
   X,
 } from "lucide-react";
 import { EditorialJsonView } from "@/components/EditorialJsonView";
+import {
+  extractEventCostUsd,
+  formatEventCostUsd,
+} from "@/components/LiveLogDrawer";
 import { ApiError, api } from "@/lib/api";
 import type {
   SessionDetailResponse,
@@ -823,6 +827,15 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                         <FileJson className="h-3 w-3" />
                         {session.artifacts_count}
                       </span>
+                      {typeof session.cost_usd === "number" &&
+                        session.cost_usd > 0 && (
+                          <span
+                            title={`Custo total da sessão: $${session.cost_usd.toFixed(6)} USD`}
+                            className="tabular-nums-mono ml-auto rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#86bd99]"
+                          >
+                            {formatEventCostUsd(session.cost_usd)}
+                          </span>
+                        )}
                     </div>
 
                     <div className="mt-1 flex items-center gap-1 text-[10.5px] text-ink-muted">
@@ -874,6 +887,16 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                           · {formatBytes(selectedSummary.size_bytes)}
                         </span>
                       )}
+                      {selectedSummary &&
+                        typeof selectedSummary.cost_usd === "number" &&
+                        selectedSummary.cost_usd > 0 && (
+                          <span
+                            title={`Custo total registrado na sessão: $${selectedSummary.cost_usd.toFixed(6)} USD`}
+                            className="tabular-nums-mono inline-flex items-center rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-2 py-0.5 text-[11px] font-medium text-[#86bd99]"
+                          >
+                            {formatEventCostUsd(selectedSummary.cost_usd)}
+                          </span>
+                        )}
                     </div>
                     <div className="mt-0.5 truncate font-mono text-[10.5px] text-ink-muted">
                       {selectedSessionId}
@@ -1046,6 +1069,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                             : 0;
                           const isExpanded =
                             Boolean(extras) && expandedRows.has(rowKey);
+                          const eventCostUsd = extractEventCostUsd(entry);
 
                           return (
                             <div
@@ -1089,6 +1113,15 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                                 <span className="min-w-0 flex-1 break-words font-mono text-[11.5px] leading-snug text-ink-primary">
                                   {msg}
                                 </span>
+
+                                {eventCostUsd !== null && (
+                                  <span
+                                    title={`Custo deste evento: $${eventCostUsd.toFixed(6)} USD`}
+                                    className="tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#86bd99]"
+                                  >
+                                    {formatEventCostUsd(eventCostUsd)}
+                                  </span>
+                                )}
 
                                 {extras && (
                                   <button

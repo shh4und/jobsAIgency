@@ -21,6 +21,74 @@ export interface LiveLogEntry {
   exc_info?: string;
 }
 
+function parsePositiveCost(value: unknown): number | null {
+  if (typeof value === "boolean" || value === null || value === undefined) {
+    return null;
+  }
+  const num =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim() !== ""
+        ? Number(value)
+        : Number.NaN;
+  if (!Number.isFinite(num) || num <= 0) {
+    return null;
+  }
+  return num;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return null;
+}
+
+/**
+ * Extracts positive LLM cost in USD from a log entry (`cost_usd`, `usage.cost`,
+ * `extras.cost_usd`, or `extras.usage.cost`). Returns `null` when absent or `<= 0`.
+ */
+export function extractEventCostUsd(entry: unknown): number | null {
+  const rec = asRecord(entry);
+  if (!rec) return null;
+
+  const direct = parsePositiveCost(rec.cost_usd);
+  if (direct !== null) return direct;
+
+  const usage = asRecord(rec.usage);
+  if (usage) {
+    const usageCost =
+      parsePositiveCost(usage.cost) ??
+      parsePositiveCost(usage.cost_usd) ??
+      parsePositiveCost(usage.total_cost);
+    if (usageCost !== null) return usageCost;
+  }
+
+  const extras = asRecord(rec.extras);
+  if (extras) {
+    const extrasDirect = parsePositiveCost(extras.cost_usd);
+    if (extrasDirect !== null) return extrasDirect;
+
+    const extrasUsage = asRecord(extras.usage);
+    if (extrasUsage) {
+      const extrasUsageCost =
+        parsePositiveCost(extrasUsage.cost) ??
+        parsePositiveCost(extrasUsage.cost_usd) ??
+        parsePositiveCost(extrasUsage.total_cost);
+      if (extrasUsageCost !== null) return extrasUsageCost;
+    }
+  }
+
+  return null;
+}
+
+export function formatEventCostUsd(costUsd: number): string {
+  if (!Number.isFinite(costUsd) || costUsd <= 0) return "$0.0000";
+  if (costUsd >= 0.0001) return `$${costUsd.toFixed(4)}`;
+  if (costUsd >= 0.00001) return `$${costUsd.toFixed(5)}`;
+  return `$${costUsd.toFixed(6)}`;
+}
+
 type LogLevelFilter = "ALL" | "INFO" | "WARNING" | "ERROR";
 
 const LEVEL_FILTERS: LogLevelFilter[] = ["ALL", "INFO", "WARNING", "ERROR"];
@@ -349,6 +417,7 @@ export function LiveLogDrawer({
                   : 0;
                 const hasExtras = Boolean(entry.exc_info) || extrasKeys > 0;
                 const isExpanded = expandedIds.has(entry.id);
+                const costUsd = extractEventCostUsd(entry);
                 return (
                   <div
                     key={entry.id}
@@ -372,6 +441,14 @@ export function LiveLogDrawer({
                       <span className="min-w-0 flex-1 break-words whitespace-pre-wrap text-ink-primary">
                         {entry.message}
                       </span>
+                      {costUsd !== null && (
+                        <span
+                          title={`Custo deste evento: $${costUsd.toFixed(6)} USD`}
+                          className="tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-1.5 py-0.5 text-[10px] font-medium text-[#86bd99]"
+                        >
+                          {formatEventCostUsd(costUsd)}
+                        </span>
+                      )}
                       {hasExtras && (
                         <span className="shrink-0 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[10px] text-ink-secondary">
                           {isExpanded

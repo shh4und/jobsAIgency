@@ -24,6 +24,8 @@ from src.server.events import EventHub
 from src.server.runner import PipelineConflictError, PipelineRunner
 from src.server.services import (
     check_services_health,
+    fetch_openrouter_credits,
+    find_possible_duplicate,
     get_accounts_status,
     launch_browser_session,
     list_jobs_filtered,
@@ -113,9 +115,12 @@ def create_app(
         job_id = request.path_params["job_id"]
         with JobRepository(settings.DB_PATH) as repo:
             job = repo.get_job(job_id)
-        if job is None:
-            return _json_error(f"Vaga não encontrada: {job_id}", status_code=404)
-        return JSONResponse(serialize_job(job, include_raw_jd=True))
+            if job is None:
+                return _json_error(f"Vaga não encontrada: {job_id}", status_code=404)
+            dup_ref = find_possible_duplicate(repo, job)
+        return JSONResponse(
+            serialize_job(job, include_raw_jd=True, possible_duplicate_of=dup_ref)
+        )
 
     async def patch_job_detail(request: Request) -> JSONResponse:
         settings = settings_provider()
@@ -392,6 +397,58 @@ def create_app(
         )
         return JSONResponse({"deleted": True, "id": question_id})
 
+    async def costs_summary(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        qp = request.query_params
+        try:
+            with JobRepository(settings.DB_PATH) as repo:
+                data = repo.get_costs_summary(
+                    date_from=qp.get("date_from"),
+                    date_to=qp.get("date_to"),
+                    model=qp.get("model"),
+                    stage=qp.get("stage"),
+                    group_by=qp.get("group_by") or "day",
+                )
+            return JSONResponse(data)
+        except ValueError as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def costs_events(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        qp = request.query_params
+        try:
+            limit = int(qp.get("limit", "100"))
+            offset = int(qp.get("offset", "0"))
+            with JobRepository(settings.DB_PATH) as repo:
+                data = repo.list_llm_usage_events(
+                    date_from=qp.get("date_from"),
+                    date_to=qp.get("date_to"),
+                    model=qp.get("model"),
+                    stage=qp.get("stage"),
+                    session_id=qp.get("session_id"),
+                    limit=limit,
+                    offset=offset,
+                )
+            return JSONResponse(data)
+        except ValueError as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def costs_backfill(_request: Request) -> JSONResponse:
+        settings = settings_provider()
+        sessions_dir = (
+            settings.SESSION_LOGS_DIR
+            if settings.SESSION_LOGS_DIR.exists()
+            else settings.DATA_DIR / "logs" / "sessions"
+        )
+        with JobRepository(settings.DB_PATH) as repo:
+            stats = repo.backfill_llm_usage_from_sessions(sessions_dir)
+        return JSONResponse(stats)
+
+    async def costs_openrouter_credits(_request: Request) -> JSONResponse:
+        settings = settings_provider()
+        data = await fetch_openrouter_credits(settings)
+        return JSONResponse(data)
+
     async def browser_launch(request: Request) -> JSONResponse:
         settings = settings_provider()
         try:
@@ -491,6 +548,10 @@ def create_app(
         Route("/api/questions", create_question, methods=["POST"]),
         Route("/api/questions/{question_id:str}", patch_question, methods=["PATCH"]),
         Route("/api/questions/{question_id:str}", delete_question, methods=["DELETE"]),
+        Route("/api/costs/summary", costs_summary, methods=["GET"]),
+        Route("/api/costs/events", costs_events, methods=["GET"]),
+        Route("/api/costs/backfill", costs_backfill, methods=["POST"]),
+        Route("/api/costs/openrouter-credits", costs_openrouter_credits, methods=["GET"]),
         Route("/api/browser/launch", browser_launch, methods=["POST"]),
         WebSocketRoute("/ws/events", ws_events),
     ]

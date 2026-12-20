@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -25,7 +27,7 @@ from src.config import (
     load_candidate_profile,
     utcnow,
 )
-from src.db import _COLUMNS, JobRepository, _row_to_job
+from src.db import _COLUMNS, JobRepository, _extract_tokens_and_cost, _row_to_job
 
 _SAFE_SESSION_ID_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 _ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
@@ -67,7 +69,110 @@ _EDITABLE_ENV_KEYS = frozenset(
 )
 
 
-def serialize_job(job: JobPosting, *, include_raw_jd: bool = False) -> dict[str, Any]:
+_DUPLICATE_STATUS_PRIORITY: dict[str, int] = {
+    JobStatus.APPLIED.value: 100,
+    JobStatus.CV_READY.value: 90,
+    JobStatus.HITL_PENDING.value: 80,
+    JobStatus.TRIAGED_IN.value: 70,
+    JobStatus.JD_FETCHED.value: 50,
+    JobStatus.NEW.value: 40,
+    JobStatus.ERROR.value: 30,
+    JobStatus.TRIAGED_OUT.value: 20,
+    JobStatus.EXPIRED.value: 10,
+}
+
+_SESSION_COST_EVENTS = frozenset(
+    {
+        "jev decision response",
+        "triagem Stage 2 LLM resposta",
+        "apply: resumo da execução do agente",
+        "apply: custo passo",
+        "Resume-Matcher LLM custo",
+    }
+)
+
+
+def _normalize_dup_token(text: str | None) -> str:
+    if not text:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", text.strip())
+    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    alnum = re.sub(r"[^a-z0-9]+", " ", stripped.casefold())
+    return " ".join(alnum.split())
+
+
+def _duplicate_key(company: str | None, title: str | None) -> tuple[str, str] | None:
+    norm_company = _normalize_dup_token(company)
+    norm_title = _normalize_dup_token(title)
+    if not norm_company or not norm_title:
+        return None
+    return (norm_company, norm_title)
+
+
+def _pick_best_duplicate(
+    job_id: str,
+    candidates: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    others = [c for c in candidates if c["id"] != job_id]
+    if not others:
+        return None
+    best = max(
+        others,
+        key=lambda c: (
+            _DUPLICATE_STATUS_PRIORITY.get(str(c["status"]), 0),
+            str(c.get("updated_at") or ""),
+            str(c["id"]),
+        ),
+    )
+    return {
+        "id": str(best["id"]),
+        "status": str(best["status"]),
+        "title": best["title"],
+        "company": best["company"],
+    }
+
+
+def _build_duplicate_index(repo: JobRepository) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    rows = repo.conn.execute(
+        "SELECT id, title, company, status, updated_at FROM jobs "
+        "WHERE title IS NOT NULL AND trim(title) != '' "
+        "  AND company IS NOT NULL AND trim(company) != ''"
+    ).fetchall()
+    index: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        key = _duplicate_key(row["company"], row["title"])
+        if key is None:
+            continue
+        index.setdefault(key, []).append(
+            {
+                "id": row["id"],
+                "title": row["title"],
+                "company": row["company"],
+                "status": row["status"],
+                "updated_at": row["updated_at"],
+            }
+        )
+    return index
+
+
+def find_possible_duplicate(repo: JobRepository, job: JobPosting) -> dict[str, Any] | None:
+    """Retorna referência leve a possível vaga duplicada (mesma empresa + título normalizados)."""
+    key = _duplicate_key(job.company, job.title)
+    if key is None:
+        return None
+    index = _build_duplicate_index(repo)
+    candidates = index.get(key)
+    if not candidates:
+        return None
+    return _pick_best_duplicate(job.id, candidates)
+
+
+def serialize_job(
+    job: JobPosting,
+    *,
+    include_raw_jd: bool = False,
+    possible_duplicate_of: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Serializa :class:`JobPosting` em dicionário JSON amigável à UI."""
     pdf_exists = bool(job.pdf_path and job.pdf_path.is_file())
     data: dict[str, Any] = {
@@ -87,6 +192,10 @@ def serialize_job(job: JobPosting, *, include_raw_jd: bool = False) -> dict[str,
         "hitl_reason": job.hitl_reason,
         "hitl_url": job.hitl_url,
         "applied_at": job.applied_at.isoformat() if job.applied_at else None,
+        "posted_at": job.posted_at,
+        "posted_at_source": job.posted_at_source,
+        "expires_at": job.expires_at,
+        "possible_duplicate_of": possible_duplicate_of,
         "last_error": job.last_error,
         "created_at": job.created_at.isoformat(),
         "updated_at": job.updated_at.isoformat() if job.updated_at else job.created_at.isoformat(),
@@ -137,7 +246,17 @@ def list_jobs_filtered(
         "ORDER BY updated_at DESC, created_at DESC LIMIT ? OFFSET ?",
         [*params, max(1, min(limit, 500)), max(0, offset)],
     ).fetchall()
-    items = [serialize_job(_row_to_job(row)) for row in rows]
+    dup_index = _build_duplicate_index(repo) if rows else {}
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        job = _row_to_job(row)
+        dup_key = _duplicate_key(job.company, job.title)
+        dup_ref = (
+            _pick_best_duplicate(job.id, dup_index[dup_key])
+            if dup_key is not None and dup_key in dup_index
+            else None
+        )
+        items.append(serialize_job(job, possible_duplicate_of=dup_ref))
     return {
         "items": items,
         "total": total,
@@ -172,9 +291,14 @@ def update_job_status(
         repo.update_status(job_id, target_status, error=err)
 
     updated = repo.get_job(job_id)
+    dup_ref = find_possible_duplicate(repo, updated) if updated else None
     return {
         "updated": True,
-        "job": serialize_job(updated, include_raw_jd=True) if updated else None,
+        "job": (
+            serialize_job(updated, include_raw_jd=True, possible_duplicate_of=dup_ref)
+            if updated
+            else None
+        ),
     }
 
 
@@ -222,9 +346,14 @@ def update_job_metadata(
         )
 
     updated = repo.get_job(job_id)
+    dup_ref = find_possible_duplicate(repo, updated) if updated else None
     return {
         "updated": True,
-        "job": serialize_job(updated, include_raw_jd=True) if updated else None,
+        "job": (
+            serialize_job(updated, include_raw_jd=True, possible_duplicate_of=dup_ref)
+            if updated
+            else None
+        ),
     }
 
 
@@ -709,6 +838,51 @@ def _validate_session_id(session_id: str) -> str:
     return cleaned
 
 
+def _sum_session_jsonl_cost(jsonl_path: Path) -> float:
+    """Soma o custo em USD diretamente de ``session.jsonl`` como fallback quando ausente no DB."""
+    if not jsonl_path.is_file():
+        return 0.0
+    parsed_entries: list[dict[str, Any]] = []
+    step_cost_job_keys: set[str] = set()
+    try:
+        with jsonl_path.open(encoding="utf-8", errors="replace") as fh:
+            for raw_line in fh:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                event_name = str(entry.get("event") or entry.get("message") or "").strip()
+                if event_name == "apply: custo passo":
+                    step_cost_job_keys.add(str(entry.get("job_id") or "__session__"))
+                parsed_entries.append(entry)
+    except OSError:
+        return 0.0
+
+    total = 0.0
+    for entry in parsed_entries:
+        event_name = str(entry.get("event") or entry.get("message") or "").strip()
+        if event_name == "apply: resumo da execução do agente":
+            job_key = str(entry.get("job_id") or "__session__")
+            if job_key in step_cost_job_keys:
+                continue
+        if event_name and event_name not in _SESSION_COST_EVENTS:
+            # Ainda aceita entradas que declarem cost_usd explicitamente.
+            if "cost_usd" not in entry and not (
+                isinstance(entry.get("usage"), dict)
+                and any(k in entry["usage"] for k in ("cost", "total_cost", "cost_usd"))
+            ):
+                continue
+        cost_usd, _in_tok, _out_tok, _cached = _extract_tokens_and_cost(entry)
+        if cost_usd is not None and cost_usd > 0:
+            total += cost_usd
+    return round(total, 8)
+
+
 def list_sessions(settings: Settings, *, limit: int = 30) -> list[dict[str, Any]]:
     """Lista sessões gravadas em ``SESSION_LOGS_DIR``, da mais recente para a mais antiga."""
     logs_dir = settings.SESSION_LOGS_DIR
@@ -720,28 +894,131 @@ def list_sessions(settings: Settings, *, limit: int = 30) -> list[dict[str, Any]
         key=lambda p: p.name,
         reverse=True,
     )
+    selected_dirs = dirs[: max(1, min(limit, 200))]
+    db_costs: dict[str, float] = {}
+    if selected_dirs:
+        try:
+            with JobRepository(settings.DB_PATH) as repo:
+                db_costs = repo.get_sessions_costs([p.name for p in selected_dirs])
+        except Exception:
+            db_costs = {}
+
     items: list[dict[str, Any]] = []
-    for folder in dirs[: max(1, min(limit, 200))]:
+    for folder in selected_dirs:
         jsonl_path = folder / "session.jsonl"
         pages_dir = folder / "pages"
         artifacts_count = len(list(pages_dir.glob("*.json"))) if pages_dir.is_dir() else 0
         line_count = 0
         size_bytes = 0
-        if jsonl_path.is_file():
+        has_jsonl = jsonl_path.is_file()
+        if has_jsonl:
             size_bytes = jsonl_path.stat().st_size
             with jsonl_path.open(encoding="utf-8", errors="replace") as fh:
                 line_count = sum(1 for _ in fh)
+        session_cost = float(db_costs.get(folder.name, 0.0) or 0.0)
+        if session_cost <= 0.0 and has_jsonl:
+            session_cost = _sum_session_jsonl_cost(jsonl_path)
         items.append(
             {
                 "session_id": folder.name,
-                "has_jsonl": jsonl_path.is_file(),
+                "has_jsonl": has_jsonl,
                 "line_count": line_count,
                 "size_bytes": size_bytes,
                 "artifacts_count": artifacts_count,
                 "modified_at": folder.stat().st_mtime,
+                "cost_usd": round(session_cost, 8),
             }
         )
     return items
+
+
+def _opt_finite_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if math.isfinite(parsed) else None
+
+
+async def fetch_openrouter_credits(
+    settings: Settings,
+    *,
+    timeout: float = 4.0,
+) -> dict[str, Any]:
+    """Consulta sob demanda os créditos/uso atuais na OpenRouter sem nunca lançar exceção."""
+    api_key = settings.OPENROUTER_API_KEY.get_secret_value().strip()
+    if not api_key:
+        return {
+            "configured": False,
+            "available": False,
+            "error": "OPENROUTER_API_KEY não configurada.",
+        }
+
+    url = "https://openrouter.ai/api/v1/credits"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Accept": "application/json",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.get(url, headers=headers)
+        if resp.status_code >= 400:
+            detail = f"HTTP {resp.status_code}"
+            try:
+                err_payload = resp.json()
+                if isinstance(err_payload, dict):
+                    err_obj = err_payload.get("error")
+                    if isinstance(err_obj, dict) and err_obj.get("message"):
+                        detail = f"HTTP {resp.status_code}: {err_obj['message']}"
+                    elif isinstance(err_obj, str) and err_obj.strip():
+                        detail = f"HTTP {resp.status_code}: {err_obj.strip()}"
+            except Exception:
+                pass
+            return {
+                "configured": True,
+                "available": False,
+                "error": detail,
+            }
+
+        payload = resp.json()
+        data = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else payload
+        if not isinstance(data, dict):
+            return {
+                "configured": True,
+                "available": False,
+                "error": "Resposta inesperada da OpenRouter.",
+            }
+
+        total_credits = _opt_finite_float(data.get("total_credits"))
+        total_usage = _opt_finite_float(data.get("total_usage"))
+        remaining_credits = _opt_finite_float(data.get("remaining_credits"))
+        if remaining_credits is None and total_credits is not None and total_usage is not None:
+            remaining_credits = round(total_credits - total_usage, 8)
+
+        return {
+            "configured": True,
+            "available": True,
+            "total_credits": total_credits,
+            "total_usage": total_usage,
+            "remaining_credits": remaining_credits,
+            "limit": _opt_finite_float(data.get("limit")),
+            "limit_remaining": _opt_finite_float(data.get("limit_remaining")),
+            "usage_daily": _opt_finite_float(data.get("usage_daily")),
+            "usage_weekly": _opt_finite_float(data.get("usage_weekly")),
+            "usage_monthly": _opt_finite_float(data.get("usage_monthly")),
+            "is_free_tier": (
+                bool(data["is_free_tier"]) if isinstance(data.get("is_free_tier"), bool) else None
+            ),
+            "error": None,
+        }
+    except Exception as exc:
+        return {
+            "configured": True,
+            "available": False,
+            "error": str(exc),
+        }
 
 
 def read_session_detail(

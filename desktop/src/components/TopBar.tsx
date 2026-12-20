@@ -24,6 +24,10 @@ const VIEW_META: Record<NavView, { title: string; subtitle: string }> = {
     title: "Sessões & Logs",
     subtitle: "Histórico de execuções, logs JSONL e artefatos de páginas",
   },
+  costs: {
+    title: "Custos & Créditos",
+    subtitle: "Consumo de LLM por etapa, modelo e período + saldo OpenRouter",
+  },
   settings: {
     title: "Configurações",
     subtitle: "Contas, saúde dos serviços, variáveis .env e perfil.json",

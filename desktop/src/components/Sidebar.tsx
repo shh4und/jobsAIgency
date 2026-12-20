@@ -1,6 +1,7 @@
 import {
   Briefcase,
   ChevronUp,
+  Coins,
   Globe,
   LayoutDashboard,
   Loader2,
@@ -21,6 +22,7 @@ export type NavView =
   | "hitl"
   | "questions"
   | "sessions"
+  | "costs"
   | "settings";
 
 interface NavItem {
@@ -35,6 +37,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "hitl", label: "Revisão HITL", icon: ShieldAlert },
   { id: "questions", label: "Perguntas / Q&A", icon: MessageSquareText },
   { id: "sessions", label: "Sessões & Logs", icon: ScrollText },
+  { id: "costs", label: "Custos & Créditos", icon: Coins },
   { id: "settings", label: "Configurações", icon: Settings },
 ];
 
