@@ -1,8 +1,10 @@
 import {
   AlertTriangle,
+  Calendar,
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Code2,
   Copy,
   FileArchive,
@@ -36,6 +38,7 @@ import {
   type JobDetail,
   type JobRecord,
   type JobStatus,
+  type PossibleDuplicateRef,
   type SourcePlatform,
   type SummaryResponse,
 } from "../lib/types";
@@ -143,6 +146,125 @@ function formatDate(iso: string | null | undefined): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const EXPIRING_SOON_MS = 3 * 24 * 60 * 60 * 1000;
+
+function formatShortDate(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const trimmed = iso.trim();
+  if (!trimmed) return null;
+  const match = DATE_ONLY_RE.exec(trimmed);
+  if (match) {
+    return `${match[3]}/${match[2]}/${match[1]}`;
+  }
+  const d = new Date(trimmed);
+  if (Number.isNaN(d.getTime())) return trimmed;
+  return d.toLocaleDateString("pt-BR", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  });
+}
+
+function getPostedDateInfo(
+  postedAt: string | null | undefined,
+  source: string | null | undefined,
+): { label: string; tooltip: string; approximate: boolean } | null {
+  const formatted = formatShortDate(postedAt);
+  if (!formatted) return null;
+  const normalizedSource = (source ?? "").trim().toLowerCase();
+  const approximate =
+    normalizedSource === "dom_relative" || normalizedSource === "email_date";
+  const label = approximate
+    ? `Publicada ~${formatted}`
+    : `Publicada em ${formatted}`;
+
+  let tooltip: string;
+  switch (normalizedSource) {
+    case "json_ld":
+      tooltip = "Data de publicação extraída via JSON-LD da vaga (exata).";
+      break;
+    case "dom_exact":
+      tooltip = "Data de publicação extraída diretamente da página da vaga (exata).";
+      break;
+    case "dom_relative":
+      tooltip =
+        "Data de publicação estimada a partir de texto relativo na página (aproximada).";
+      break;
+    case "email_date":
+      tooltip =
+        "Data de publicação estimada pela data do alerta por e-mail (aproximada).";
+      break;
+    case "manual":
+      tooltip = "Data de publicação informada manualmente.";
+      break;
+    default:
+      tooltip = normalizedSource
+        ? `Fonte da data de publicação: ${source}`
+        : "Data de publicação da vaga.";
+      break;
+  }
+
+  return { label, tooltip, approximate };
+}
+
+function getExpiresDateInfo(
+  expiresAt: string | null | undefined,
+): {
+  label: string;
+  tooltip: string;
+  urgency: "normal" | "soon" | "expired";
+} | null {
+  const formatted = formatShortDate(expiresAt);
+  if (!formatted || !expiresAt) return null;
+  const trimmed = expiresAt.trim();
+  const match = DATE_ONLY_RE.exec(trimmed);
+  const targetMs = match
+    ? new Date(
+        Number(match[1]),
+        Number(match[2]) - 1,
+        Number(match[3]),
+        23,
+        59,
+        59,
+        999,
+      ).getTime()
+    : new Date(trimmed).getTime();
+
+  let urgency: "normal" | "soon" | "expired" = "normal";
+  let tooltip = `Prazo de candidatura até ${formatted}.`;
+
+  if (Number.isFinite(targetMs)) {
+    const diffMs = targetMs - Date.now();
+    if (diffMs < 0) {
+      urgency = "expired";
+      tooltip = `Prazo de candidatura expirado em ${formatted}.`;
+    } else if (diffMs <= EXPIRING_SOON_MS) {
+      urgency = "soon";
+      tooltip = `Prazo de candidatura próximo — encerra em ${formatted}.`;
+    }
+  }
+
+  return {
+    label: `Encerra em ${formatted}`,
+    tooltip,
+    urgency,
+  };
+}
+
+function getDuplicateInfo(dup: PossibleDuplicateRef | null | undefined): {
+  label: string;
+  tooltip: string;
+} | null {
+  if (!dup) return null;
+  const title = dup.title || "Vaga sem título";
+  const company = dup.company || "Empresa não informada";
+  return {
+    label: `Possível duplicata (${dup.status})`,
+    tooltip: `Possível duplicata de "${title}" — ${company} (ID: ${dup.id}, status: ${dup.status})`,
+  };
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -492,6 +614,19 @@ export function JobsPage({
       (statusDraft !== detail.status || statusNotes.trim().length > 0),
   );
 
+  const detailPostedInfo = useMemo(
+    () => getPostedDateInfo(detail?.posted_at, detail?.posted_at_source),
+    [detail?.posted_at, detail?.posted_at_source],
+  );
+  const detailExpiresInfo = useMemo(
+    () => getExpiresDateInfo(detail?.expires_at),
+    [detail?.expires_at],
+  );
+  const detailDuplicateInfo = useMemo(
+    () => getDuplicateInfo(detail?.possible_duplicate_of),
+    [detail?.possible_duplicate_of],
+  );
+
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
 
@@ -672,6 +807,14 @@ export function JobsPage({
                 {jobs.map((job) => {
                   const selected = job.id === selectedJobId;
                   const meta = JOB_STATUS_META[job.status];
+                  const postedInfo = getPostedDateInfo(
+                    job.posted_at,
+                    job.posted_at_source,
+                  );
+                  const expiresInfo = getExpiresDateInfo(job.expires_at);
+                  const duplicateInfo = getDuplicateInfo(
+                    job.possible_duplicate_of,
+                  );
                   const scoreParts: string[] = [];
                   if (job.match_score !== null) {
                     scoreParts.push(`M ${formatScore(job.match_score)}`);
@@ -743,6 +886,45 @@ export function JobsPage({
                           </span>
                         )}
                       </div>
+
+                      {/* Line 4: Optional dates & possible duplicate badge */}
+                      {(postedInfo || expiresInfo || duplicateInfo) && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                          {postedInfo && (
+                            <span
+                              title={postedInfo.tooltip}
+                              className="tabular-nums-mono inline-flex items-center gap-1 text-ink-muted"
+                            >
+                              <Calendar className="h-2.5 w-2.5 shrink-0" />
+                              <span>{postedInfo.label}</span>
+                            </span>
+                          )}
+                          {expiresInfo && (
+                            <span
+                              title={expiresInfo.tooltip}
+                              className={`tabular-nums-mono inline-flex items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 ${
+                                expiresInfo.urgency === "expired"
+                                  ? "border border-status-err/35 bg-status-err/12 font-medium text-status-err"
+                                  : expiresInfo.urgency === "soon"
+                                    ? "border border-status-warn/35 bg-status-warn/12 font-medium text-status-warn"
+                                    : "text-ink-muted"
+                              }`}
+                            >
+                              <Clock className="h-2.5 w-2.5 shrink-0" />
+                              <span>{expiresInfo.label}</span>
+                            </span>
+                          )}
+                          {duplicateInfo && (
+                            <span
+                              title={duplicateInfo.tooltip}
+                              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/12 px-1.5 py-0.5 text-[10px] font-medium text-status-warn"
+                            >
+                              <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                              <span>{duplicateInfo.label}</span>
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </button>
                   );
                 })}
@@ -800,6 +982,15 @@ export function JobsPage({
                 <div className="flex flex-wrap items-center gap-2">
                   <StatusBadge status={detail.status} size="md" />
                   <PlatformBadge platform={detail.source_platform} />
+                  {detailDuplicateInfo && (
+                    <span
+                      title={detailDuplicateInfo.tooltip}
+                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/12 px-2 py-0.5 text-[11px] font-medium text-status-warn"
+                    >
+                      <AlertTriangle className="h-3 w-3 shrink-0" />
+                      <span>{detailDuplicateInfo.label}</span>
+                    </span>
+                  )}
                   <span className="ml-auto hidden font-mono text-[10.5px] text-ink-muted xl:inline">
                     j/k navegar · o abrir · p PDF
                   </span>
@@ -986,6 +1177,35 @@ export function JobsPage({
                     </div>
                   </div>
                 </div>
+
+                {(detailPostedInfo || detailExpiresInfo) && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-hairline pt-3 text-xs">
+                    {detailPostedInfo && (
+                      <span
+                        title={detailPostedInfo.tooltip}
+                        className="tabular-nums-mono inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1 text-[11px] text-ink-secondary"
+                      >
+                        <Calendar className="h-3 w-3 shrink-0 text-ink-muted" />
+                        <span>{detailPostedInfo.label}</span>
+                      </span>
+                    )}
+                    {detailExpiresInfo && (
+                      <span
+                        title={detailExpiresInfo.tooltip}
+                        className={`tabular-nums-mono inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 py-1 text-[11px] ${
+                          detailExpiresInfo.urgency === "expired"
+                            ? "border-status-err/35 bg-status-err/12 font-medium text-status-err"
+                            : detailExpiresInfo.urgency === "soon"
+                              ? "border-status-warn/35 bg-status-warn/12 font-medium text-status-warn"
+                              : "border-hairline bg-surface-1 text-ink-secondary"
+                        }`}
+                      >
+                        <Clock className="h-3 w-3 shrink-0" />
+                        <span>{detailExpiresInfo.label}</span>
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 <div className="mt-3.5 flex flex-col gap-1.5">
                   <CopyableText label="URL" value={detail.canonical_url} />

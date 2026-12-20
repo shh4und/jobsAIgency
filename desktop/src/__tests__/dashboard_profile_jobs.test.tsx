@@ -1,0 +1,583 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  AccountsStatus,
+  CandidateProfile,
+  JobDetail,
+  JobRecord,
+  PipelineStatusResponse,
+  PublicSettings,
+  ServicesHealth,
+  SummaryResponse,
+} from "../lib/types";
+
+const apiMock = vi.hoisted(() => ({
+  baseUrl: "http://127.0.0.1:8788",
+  listJobs: vi.fn(),
+  getJobDetail: vi.fn(),
+  updateJobStatus: vi.fn(),
+  updateJobDetails: vi.fn(),
+  listSessions: vi.fn(),
+  getProfile: vi.fn(),
+  saveProfile: vi.fn(),
+  getSettings: vi.fn(),
+  patchSettings: vi.fn(),
+  getAccountsStatus: vi.fn(),
+  getServicesStatus: vi.fn(),
+  startService: vi.fn(),
+  launchBrowser: vi.fn(),
+  getJobPdfUrl: vi.fn(
+    (jobId: string) => `http://127.0.0.1:8788/api/jobs/${jobId}/pdf`,
+  ),
+}));
+
+vi.mock("../lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/api")>();
+  return {
+    ...actual,
+    api: apiMock,
+    getJobPdfUrl: apiMock.getJobPdfUrl,
+  };
+});
+
+vi.mock("../lib/tauri", () => ({
+  isTauri: () => false,
+  revealInFileManager: vi.fn(async () => undefined),
+}));
+
+import { DashboardPage } from "../pages/DashboardPage";
+import { JobsPage } from "../pages/JobsPage";
+import { SettingsPage } from "../pages/SettingsPage";
+
+const baseSummary: SummaryResponse = {
+  counts: {
+    NEW: 2,
+    EXPIRED: 0,
+    JD_FETCHED: 3,
+    TRIAGED_IN: 2,
+    TRIAGED_OUT: 1,
+    CV_READY: 1,
+    HITL_PENDING: 0,
+    APPLIED: 4,
+    ERROR: 0,
+  },
+  total_jobs: 13,
+  applied_today: 2,
+  avg_match_score: 82,
+  avg_ats_score: 89,
+  max_daily_applications: 10,
+};
+
+const basePipeline: PipelineStatusResponse = {
+  running: false,
+  active: null,
+  recent: [],
+};
+
+const legacyProfileWithoutDiversity: CandidateProfile = {
+  schema_version: 2,
+  target_seniority: ["Pleno"],
+  personal: {
+    full_name: "Carla Mendes",
+    preferred_name: "Carla",
+    email: "carla@example.com",
+    phone: "+5511988887777",
+    date_of_birth: null,
+    nationality: "Brasileira",
+    pronouns: "ela/dela",
+    city: "Recife",
+    state: "PE",
+    country: "Brasil",
+    zip_code: "50000-000",
+  },
+  links: {
+    github: "https://github.com/carla",
+    linkedin: null,
+    portfolio: null,
+    other: {},
+  },
+  tech_stack: {
+    primary_role: "Full-Stack Engineer",
+    seniority: "mid",
+    total_years_of_experience: 4,
+    skills: [],
+    certifications: [],
+  },
+  experience: [],
+  education: [],
+  projects: [],
+  languages: [{ language: "Português", proficiency: "native" }],
+  salary: {
+    currency: "BRL",
+    period: "monthly",
+    contract_types: ["CLT"],
+    minimum: 8000,
+    target: 10000,
+    negotiable: true,
+  },
+  location: {
+    current_location: "Recife, PE",
+    work_models: ["remote"],
+    willing_to_relocate: false,
+    relocation_targets: [],
+    accepted_timezones: ["America/Sao_Paulo"],
+    work_authorization: [
+      { country: "Brasil", authorized: true, requires_sponsorship: false },
+    ],
+    notice_period_days: 30,
+    available_from: null,
+  },
+  summary: "Engenheira Full-Stack.",
+  strict_constraints: {
+    unknown_answer_policy: "leave_blank_and_flag_hitl",
+    never_claim_skills: [],
+    require_human_review_for: [],
+    forbidden_actions: [],
+    fixed_answers: {},
+    rules: [],
+  },
+};
+
+const mockAccounts: AccountsStatus = {
+  openrouter: {
+    configured: true,
+    base_url: "https://openrouter.ai/api/v1",
+    triage_model: "deepseek/deepseek-chat",
+    browser_model: "openai/gpt-4o-mini",
+    jev_enabled: false,
+  },
+  gmail: {
+    credentials_present: true,
+    token_present: true,
+    credentials_path: "credentials.json",
+    token_path: "token.json",
+    query: "label:vagas is:unread",
+  },
+  profile: {
+    exists: true,
+    valid: true,
+    error: null,
+    path: "data/perfil.json",
+  },
+  browser: {
+    user_data_dir: "data/chromium-profile",
+    user_data_exists: true,
+    executable_path: "/usr/bin/chromium",
+    executable_exists: true,
+    cdp_url: null,
+    headless: false,
+  },
+};
+
+const mockServices: ServicesHealth = {
+  openrouter_proxy: {
+    url: "http://127.0.0.1:8787/health",
+    healthy: true,
+    status_code: 200,
+  },
+  resumematcher_backend: {
+    url: "http://127.0.0.1:8000/api/v1/health",
+    healthy: true,
+    status_code: 200,
+  },
+  resumematcher_frontend: {
+    url: "http://127.0.0.1:3000",
+    healthy: true,
+    status_code: 200,
+  },
+};
+
+const mockSettings: PublicSettings = {
+  has_openrouter_key: true,
+  openrouter_api_key_masked: "sk-or-***1111",
+  OPENROUTER_BASE_URL: "https://openrouter.ai/api/v1",
+  TRIAGE_MODEL: "deepseek/deepseek-chat",
+  BROWSER_AGENT_MODEL: "openai/gpt-4o-mini",
+  BROWSER_AGENT_MODE: "browser_use",
+  TRIAGE_CONCURRENCY: 4,
+  TRIAGE_MIN_SCORE: 70,
+  TRIAGE_MAX_REQUIRED_YEARS: 4,
+  MAX_DAILY_APPLICATIONS: 10,
+  JEV_ENABLED: false,
+  JEV_MODEL: "google/gemini-2.5-flash",
+  JEV_TRIAGE_MODE: "pre_filter",
+  JEV_PREFILTER_MIN_SCORE: 60,
+  JEV_CONCURRENCY: 3,
+  JEV_BROWSER_GUARD_ENABLED: false,
+  CHROMIUM_USER_DATA_DIR: "data/chromium-profile",
+  CHROMIUM_EXECUTABLE_PATH: "/usr/bin/chromium",
+  BROWSER_CDP_URL: "",
+  HEADLESS: false,
+  SCRAPER_MIN_DELAY_SECONDS: 2,
+  SCRAPER_MAX_DELAY_SECONDS: 5,
+  SCRAPER_NAV_TIMEOUT_MS: 30000,
+  RESUMEMATCHER_URL: "http://127.0.0.1:8000",
+  RESUMEMATCHER_FRONTEND_URL: "http://127.0.0.1:3000",
+  RESUMEMATCHER_PROMPT_ID: "nudge",
+  RESUMEMATCHER_AUTOSTART_FRONTEND: false,
+  OPENROUTER_PROXY_AUTOSTART: true,
+  OPENROUTER_PROXY_URL: "http://127.0.0.1:8787",
+  OPENROUTER_PROXY_REASONING_MODE: "enabled_false",
+  GMAIL_QUERY: "label:vagas is:unread",
+  SESSION_LOGS_ENABLED: true,
+};
+
+describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & duplicates", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    apiMock.listSessions.mockResolvedValue({ items: [] });
+    apiMock.getAccountsStatus.mockResolvedValue(mockAccounts);
+    apiMock.getServicesStatus.mockResolvedValue(mockServices);
+    apiMock.getSettings.mockResolvedValue(mockSettings);
+    apiMock.getProfile.mockResolvedValue(legacyProfileWithoutDiversity);
+    apiMock.saveProfile.mockImplementation(async (p: CandidateProfile) => p);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("DashboardPage selects steps without immediate firing and renders step-specific params", async () => {
+    const onRunStep = vi.fn(async () => undefined);
+
+    render(
+      <DashboardPage
+        summary={baseSummary}
+        pipeline={basePipeline}
+        loading={false}
+        onNavigateToJobs={vi.fn()}
+        onNavigateToHitl={vi.fn()}
+        onNavigateToSession={vi.fn()}
+        onRunStep={onRunStep}
+        onCancelPipeline={vi.fn(async () => undefined)}
+        onRefresh={vi.fn(async () => undefined)}
+      />,
+    );
+
+    const stepGroup = screen.getByRole("group", {
+      name: /Selecionar etapa do pipeline/i,
+    });
+
+    // Default selected step is "pipeline"
+    const pipelineCard = within(stepGroup).getByRole("button", {
+      name: /Pipeline Completo/i,
+    });
+    expect(pipelineCard.getAttribute("aria-pressed")).toBe("true");
+    expect(
+      screen.getByRole("button", { name: /Executar Pipeline Completo/i }),
+    ).toBeTruthy();
+
+    // Clicking "Ingestão" selects it without calling onRunStep and shows only ingest params
+    const ingestCard = within(stepGroup).getByRole("button", {
+      name: /Ingestão/i,
+    });
+    fireEvent.click(ingestCard);
+    expect(onRunStep).not.toHaveBeenCalled();
+    expect(ingestCard.getAttribute("aria-pressed")).toBe("true");
+    expect(pipelineCard.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByLabelText(/max_emails/i)).toBeTruthy();
+    expect(screen.getByLabelText(/Marcar e-mails como lidos/i)).toBeTruthy();
+    expect(screen.queryByLabelText(/concurrency/i)).toBeNull();
+    expect(screen.queryByLabelText(/max_jobs/i)).toBeNull();
+
+    // Uncheck mark_as_read, set max_emails, and execute ingest
+    fireEvent.change(screen.getByLabelText(/max_emails/i), {
+      target: { value: "25" },
+    });
+    fireEvent.click(screen.getByLabelText(/Marcar e-mails como lidos/i));
+    fireEvent.click(screen.getByRole("button", { name: /Executar Ingestão/i }));
+
+    await waitFor(() => {
+      expect(onRunStep).toHaveBeenCalledWith({
+        step: "ingest",
+        max_emails: 25,
+        mark_as_read: false,
+      });
+    });
+
+    // Clicking "Extrair JDs" shows max_jobs + headless select
+    onRunStep.mockClear();
+    fireEvent.click(
+      within(stepGroup).getByRole("button", { name: /Extrair JDs/i }),
+    );
+    expect(onRunStep).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/max_jobs/i)).toBeTruthy();
+    expect(screen.getByLabelText("Modo headless do navegador")).toBeTruthy();
+    expect(screen.queryByLabelText(/max_emails/i)).toBeNull();
+
+    fireEvent.click(screen.getByLabelText("Modo headless do navegador"));
+    fireEvent.click(screen.getByRole("option", { name: /Visível \(com janela\)/i }));
+    fireEvent.change(screen.getByLabelText(/max_jobs/i), {
+      target: { value: "10" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Executar Extrair JDs/i }));
+
+    await waitFor(() => {
+      expect(onRunStep).toHaveBeenCalledWith({
+        step: "fetch-jd",
+        max_jobs: 10,
+        headless: false,
+      });
+    });
+
+    // Clicking "Triagem" shows max_jobs + concurrency
+    onRunStep.mockClear();
+    fireEvent.click(within(stepGroup).getByRole("button", { name: /Triagem/i }));
+    expect(onRunStep).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/max_jobs/i)).toBeTruthy();
+    expect(screen.getByLabelText(/concurrency/i)).toBeTruthy();
+    expect(screen.queryByLabelText(/Marcar e-mails como lidos/i)).toBeNull();
+
+    // Clicking "Gerar CVs" shows only max_jobs
+    fireEvent.click(
+      within(stepGroup).getByRole("button", { name: /Gerar CVs/i }),
+    );
+    expect(onRunStep).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/max_jobs/i)).toBeTruthy();
+    expect(screen.queryByLabelText(/concurrency/i)).toBeNull();
+
+    // Clicking "Candidatar" shows apply flags + auto_submit amber warning when checked
+    fireEvent.click(
+      within(stepGroup).getByRole("button", { name: /Candidatar/i }),
+    );
+    expect(onRunStep).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/dry_run/i)).toBeTruthy();
+    expect(screen.getByLabelText(/auto_submit/i)).toBeTruthy();
+    expect(screen.getByLabelText(/retry_hitl/i)).toBeTruthy();
+    expect(screen.getByLabelText(/retry_errors/i)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    fireEvent.click(screen.getByLabelText(/auto_submit/i));
+    expect(screen.getByRole("alert").textContent).toContain("auto_submit");
+
+    fireEvent.click(screen.getByRole("button", { name: /Executar Candidatar/i }));
+    await waitFor(() => {
+      expect(onRunStep).toHaveBeenCalledWith({
+        step: "apply",
+        max_jobs: 10,
+        dry_run: false,
+        auto_submit: true,
+        retry_hitl: false,
+        retry_errors: false,
+      });
+    });
+  });
+
+  it("SettingsPage Profile diversity section renders mandatory PcD toggle, conditional pcd_types, and optional selects, and preserves diversity on save", async () => {
+    render(<SettingsPage onLaunchBrowser={vi.fn(async () => undefined)} />);
+
+    // Open Profile tab
+    fireEvent.click(screen.getByRole("button", { name: /^Perfil$/ }));
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue("Carla Mendes")).toBeTruthy();
+    });
+
+    // Diversity section is visible with mandatory PcD indicator
+    expect(
+      screen.getByText(/Diversidade & Inclusão \(PcD \/ Ações Afirmativas\)/i),
+    ).toBeTruthy();
+    expect(screen.getByText(/\* obrigatório/i)).toBeTruthy();
+
+    // Default PcD is "Não", so pcd_types and laudo médico are hidden
+    const pcdNo = screen.getByRole("radio", { name: "Não" });
+    const pcdYes = screen.getByRole("radio", { name: "Sim" });
+    expect(pcdNo.getAttribute("aria-checked")).toBe("true");
+    expect(pcdYes.getAttribute("aria-checked")).toBe("false");
+    expect(screen.queryByText(/Física \/ Motora/i)).toBeNull();
+    expect(screen.queryByLabelText("Possui laudo médico com CID?")).toBeNull();
+
+    // Toggle PcD to "Sim" -> conditional fields appear
+    fireEvent.click(pcdYes);
+    expect(pcdYes.getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText("Física / Motora")).toBeTruthy();
+    expect(screen.getByText("Transtorno do Espectro Autista (TEA)")).toBeTruthy();
+    expect(screen.getByText("Reabilitado(a) pelo INSS")).toBeTruthy();
+
+    // Select a PcD type & medical report
+    fireEvent.click(screen.getByLabelText("Transtorno do Espectro Autista (TEA)"));
+    fireEvent.click(screen.getByLabelText("Possui laudo médico com CID?"));
+    fireEvent.click(screen.getByRole("option", { name: "Sim" }));
+
+    // Select optional sex / gender / orientation / race-ethnicity
+    fireEvent.click(screen.getByLabelText("Sexo designado ao nascer"));
+    fireEvent.click(screen.getByRole("option", { name: "Feminino" }));
+
+    fireEvent.click(screen.getByLabelText("Identidade de gênero"));
+    fireEvent.click(screen.getByRole("option", { name: "Mulher cisgênero" }));
+
+    fireEvent.click(screen.getByLabelText("Orientação sexual"));
+    fireEvent.click(screen.getByRole("option", { name: "Bissexual" }));
+
+    fireEvent.click(screen.getByLabelText("Cor / Raça / Etnia (IBGE)"));
+    fireEvent.click(screen.getByRole("option", { name: "Parda" }));
+
+    // Save profile and verify diversity payload is sent intact
+    fireEvent.click(screen.getByRole("button", { name: /Salvar perfil/i }));
+    await waitFor(() => {
+      expect(apiMock.saveProfile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          diversity: {
+            is_pcd: true,
+            pcd_types: ["tea"],
+            pcd_has_medical_report: true,
+            biological_sex: "feminino",
+            gender_identity: "mulher_cis",
+            sexual_orientation: "bissexual",
+            race_ethnicity: "parda",
+          },
+        }),
+      );
+    });
+  });
+
+  it("JobsPage renders posted_at, expires_at, and possible_duplicate_of badge in list row and detail header", async () => {
+    const jobWithDatesAndDup: JobRecord = {
+      id: "job-dup-2",
+      canonical_url: "https://gupy.io/jobs/999",
+      source_platform: "gupy",
+      title: "Backend Python Pleno",
+      company: "Beta Tech",
+      status: "TRIAGED_IN",
+      match_score: 86,
+      ats_score: null,
+      ats_details: null,
+      missing_requirements: [],
+      triage_reasoning: "Ótimo alinhamento com Python.",
+      pdf_path: null,
+      has_pdf: false,
+      hitl_reason: null,
+      hitl_url: null,
+      applied_at: null,
+      posted_at: "2026-12-12",
+      posted_at_source: "dom_relative",
+      expires_at: "2027-04-30",
+      possible_duplicate_of: {
+        id: "job-orig-1",
+        status: "APPLIED",
+        title: "Backend Python Engineer",
+        company: "Beta Tech",
+      },
+      last_error: null,
+      created_at: "2026-12-12T10:00:00Z",
+      updated_at: "2026-12-12T10:05:00Z",
+      raw_jd_length: 80,
+    };
+
+    const detailWithDatesAndDup: JobDetail = {
+      ...jobWithDatesAndDup,
+      raw_jd: "Descrição detalhada da vaga Backend Python Pleno.",
+    };
+
+    apiMock.listJobs.mockResolvedValue({
+      items: [jobWithDatesAndDup],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    });
+    apiMock.getJobDetail.mockResolvedValue(detailWithDatesAndDup);
+
+    render(
+      <JobsPage
+        initialStatus="ALL"
+        refreshSignal={0}
+        onLaunchBrowser={vi.fn(async () => undefined)}
+        onSummaryChanged={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Ótimo alinhamento com Python.")).toBeTruthy();
+    });
+
+    // Both list row and detail header/metadata strip display posted_at (~ due to dom_relative), expires_at, and duplicate badge
+    const postedBadges = screen.getAllByText("Publicada ~12/12/2026");
+    expect(postedBadges.length).toBeGreaterThanOrEqual(2);
+    expect(postedBadges[0].closest("[title]")?.getAttribute("title")).toMatch(
+      /relativo|aproximada/i,
+    );
+
+    const expiresBadges = screen.getAllByText("Encerra em 30/04/2027");
+    expect(expiresBadges.length).toBeGreaterThanOrEqual(2);
+
+    const dupBadges = screen.getAllByText("Possível duplicata (APPLIED)");
+    expect(dupBadges.length).toBeGreaterThanOrEqual(2);
+    const dupTooltip = dupBadges[0].closest("[title]")?.getAttribute("title") ?? "";
+    expect(dupTooltip).toContain("Backend Python Engineer");
+    expect(dupTooltip).toContain("Beta Tech");
+    expect(dupTooltip).toContain("job-orig-1");
+  });
+
+  it("JobsPage formats exact posted_at without tilde and highlights expired deadline", async () => {
+    const expiredJob: JobRecord = {
+      id: "job-exp-1",
+      canonical_url: "https://linkedin.com/jobs/view/555",
+      source_platform: "linkedin",
+      title: "Staff Go Engineer",
+      company: "Gamma Labs",
+      status: "JD_FETCHED",
+      match_score: null,
+      ats_score: null,
+      ats_details: null,
+      missing_requirements: [],
+      triage_reasoning: null,
+      pdf_path: null,
+      has_pdf: false,
+      hitl_reason: null,
+      hitl_url: null,
+      applied_at: null,
+      posted_at: "2025-05-10",
+      posted_at_source: "json_ld",
+      expires_at: "2025-05-20",
+      possible_duplicate_of: null,
+      last_error: null,
+      created_at: "2025-05-10T10:00:00Z",
+      updated_at: "2025-05-10T10:05:00Z",
+      raw_jd_length: 40,
+    };
+
+    apiMock.listJobs.mockResolvedValue({
+      items: [expiredJob],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    });
+    apiMock.getJobDetail.mockResolvedValue({
+      ...expiredJob,
+      raw_jd: "Go microservices role.",
+    });
+
+    render(
+      <JobsPage
+        initialStatus="ALL"
+        refreshSignal={0}
+        onLaunchBrowser={vi.fn(async () => undefined)}
+        onSummaryChanged={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Go microservices role.")).toBeTruthy();
+    });
+
+    const exactPosted = screen.getAllByText("Publicada em 10/05/2025");
+    expect(exactPosted.length).toBeGreaterThanOrEqual(2);
+    expect(exactPosted[0].closest("[title]")?.getAttribute("title")).toContain(
+      "JSON-LD",
+    );
+
+    const expiredBadges = screen.getAllByText("Encerra em 20/05/2025");
+    expect(expiredBadges.length).toBeGreaterThanOrEqual(2);
+    expect(
+      expiredBadges[0].closest("span")?.parentElement?.className ??
+        expiredBadges[0].closest("[title]")?.className,
+    ).toContain("text-status-err");
+  });
+});

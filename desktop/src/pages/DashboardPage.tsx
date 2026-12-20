@@ -3,7 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Briefcase,
-  ChevronDown,
+  Check,
   Clock,
   FileText,
   Loader2,
@@ -20,6 +20,7 @@ import {
 import type { ComponentType } from "react";
 import { useEffect, useState } from "react";
 import { EditorialJsonView } from "../components/EditorialJsonView";
+import { Select } from "../components/Select";
 import { JOB_STATUS_META } from "../components/StatusBadge";
 import { ApiError, api } from "../lib/api";
 import type {
@@ -50,19 +51,19 @@ const STEP_CONFIGS: StepConfig[] = [
   },
   {
     step: "ingest",
-    label: "Ingerir E-mails",
+    label: "Ingestão",
     description: "Lê alertas do Gmail e cadastra vagas novas",
     icon: Mail,
   },
   {
     step: "fetch-jd",
-    label: "Coletar JDs",
+    label: "Extrair JDs",
     description: "Extrai descrição completa das vagas pendentes",
     icon: FileText,
   },
   {
     step: "triage",
-    label: "Triagem IA",
+    label: "Triagem",
     description: "Pontua aderência e filtra requisitos",
     icon: Sparkles,
   },
@@ -74,11 +75,28 @@ const STEP_CONFIGS: StepConfig[] = [
   },
   {
     step: "apply",
-    label: "Aplicar Vagas",
+    label: "Candidatar",
     description: "Preenche formulários via agente de navegador",
     icon: Send,
   },
 ];
+
+type HeadlessOption = "default" | "true" | "false";
+
+const STEP_NUMERIC_KEYS: Record<PipelineStep, Array<NumericLimit["key"]>> = {
+  pipeline: ["max_emails", "max_jobs", "concurrency"],
+  ingest: ["max_emails"],
+  "fetch-jd": ["max_jobs"],
+  triage: ["max_jobs", "concurrency"],
+  "build-cv": ["max_jobs"],
+  apply: ["max_jobs"],
+};
+
+function parseHeadlessOption(value: HeadlessOption): boolean | null {
+  if (value === "true") return true;
+  if (value === "false") return false;
+  return null;
+}
 
 const ACTIVE_FUNNEL_STATUSES: JobStatus[] = [
   "NEW",
@@ -215,13 +233,16 @@ export function DashboardPage({
   onCancelPipeline,
   onRefresh,
 }: DashboardPageProps) {
+  const [selectedStep, setSelectedStep] = useState<PipelineStep>("pipeline");
   const [maxEmails, setMaxEmails] = useState("");
+  const [markAsRead, setMarkAsRead] = useState(true);
   const [maxJobs, setMaxJobs] = useState("");
+  const [headlessOption, setHeadlessOption] = useState<HeadlessOption>("default");
   const [concurrency, setConcurrency] = useState("");
   const [dryRun, setDryRun] = useState(false);
+  const [autoSubmit, setAutoSubmit] = useState(false);
   const [retryHitl, setRetryHitl] = useState(false);
   const [retryErrors, setRetryErrors] = useState(false);
-  const [paramsOpen, setParamsOpen] = useState(false);
 
   const [triggeringStep, setTriggeringStep] = useState<PipelineStep | null>(null);
   const [triggerError, setTriggerError] = useState<string | null>(null);
@@ -230,35 +251,42 @@ export function DashboardPage({
     useState<SessionSummary | null>(null);
 
   const isRunning = Boolean(pipeline?.running);
-  const numericFields: Array<{
-    limit: NumericLimit;
-    value: string;
-    setValue: (v: string) => void;
-    error: string | null;
-  }> = [
+  const selectedStepConfig =
+    STEP_CONFIGS.find((cfg) => cfg.step === selectedStep) ?? STEP_CONFIGS[0];
+
+  const numericFieldMap: Record<
+    NumericLimit["key"],
     {
+      limit: NumericLimit;
+      value: string;
+      setValue: (v: string) => void;
+      error: string | null;
+    }
+  > = {
+    max_emails: {
       limit: NUMERIC_LIMITS.max_emails,
       value: maxEmails,
       setValue: setMaxEmails,
       error: validateNumeric(maxEmails, NUMERIC_LIMITS.max_emails),
     },
-    {
+    max_jobs: {
       limit: NUMERIC_LIMITS.max_jobs,
       value: maxJobs,
       setValue: setMaxJobs,
       error: validateNumeric(maxJobs, NUMERIC_LIMITS.max_jobs),
     },
-    {
+    concurrency: {
       limit: NUMERIC_LIMITS.concurrency,
       value: concurrency,
       setValue: setConcurrency,
       error: validateNumeric(concurrency, NUMERIC_LIMITS.concurrency),
     },
-  ];
-  const hasNumericErrors = numericFields.some((f) => f.error !== null);
-  const activeOverridesCount =
-    [maxEmails, maxJobs, concurrency].filter((v) => v.trim() !== "").length +
-    [dryRun, retryHitl, retryErrors].filter(Boolean).length;
+  };
+
+  const selectedNumericKeys = STEP_NUMERIC_KEYS[selectedStep];
+  const hasNumericErrors = selectedNumericKeys.some(
+    (key) => numericFieldMap[key].error !== null,
+  );
 
   const counts = summary?.counts;
   const totalJobs = summary?.total_jobs ?? 0;
@@ -298,10 +326,58 @@ export function DashboardPage({
     }
   }
 
+  function buildStepRequest(step: PipelineStep): PipelineRunRequest {
+    switch (step) {
+      case "ingest":
+        return {
+          step,
+          max_emails: parseOptionalInt(maxEmails),
+          mark_as_read: markAsRead,
+        };
+      case "fetch-jd":
+        return {
+          step,
+          max_jobs: parseOptionalInt(maxJobs),
+          headless: parseHeadlessOption(headlessOption),
+        };
+      case "triage":
+        return {
+          step,
+          max_jobs: parseOptionalInt(maxJobs),
+          concurrency: parseOptionalInt(concurrency),
+        };
+      case "build-cv":
+        return {
+          step,
+          max_jobs: parseOptionalInt(maxJobs),
+        };
+      case "apply":
+        return {
+          step,
+          max_jobs: parseOptionalInt(maxJobs),
+          dry_run: dryRun,
+          auto_submit: autoSubmit,
+          retry_hitl: retryHitl,
+          retry_errors: retryErrors,
+        };
+      case "pipeline":
+        return {
+          step,
+          max_emails: parseOptionalInt(maxEmails),
+          mark_as_read: markAsRead,
+          max_jobs: parseOptionalInt(maxJobs),
+          headless: parseHeadlessOption(headlessOption),
+          concurrency: parseOptionalInt(concurrency),
+        };
+    }
+  }
+
   async function handleTrigger(step: PipelineStep) {
     setTriggerError(null);
-    if (hasNumericErrors) {
-      setParamsOpen(true);
+    const stepHasErrors = STEP_NUMERIC_KEYS[step].some(
+      (key) => numericFieldMap[key].error !== null,
+    );
+    if (stepHasErrors) {
       setTriggerError(
         "Corrija os parâmetros numéricos fora dos limites antes de executar.",
       );
@@ -309,15 +385,7 @@ export function DashboardPage({
     }
     setTriggeringStep(step);
     try {
-      const request: PipelineRunRequest = {
-        step,
-        max_emails: parseOptionalInt(maxEmails),
-        max_jobs: parseOptionalInt(maxJobs),
-        concurrency: parseOptionalInt(concurrency),
-        dry_run: dryRun,
-        retry_hitl: retryHitl,
-        retry_errors: retryErrors,
-      };
+      const request = buildStepRequest(step);
       await onRunStep(request);
     } catch (err) {
       const msg =
@@ -330,6 +398,94 @@ export function DashboardPage({
     } finally {
       setTriggeringStep(null);
     }
+  }
+
+  function renderNumericField(key: NumericLimit["key"]) {
+    const { limit, value, setValue, error } = numericFieldMap[key];
+    return (
+      <label key={limit.key} className="block">
+        <span className="mb-1 flex items-baseline justify-between gap-2">
+          <span className="font-mono text-[11px] text-ink-secondary">
+            {limit.key}
+          </span>
+          <span className="tabular-nums-mono text-[10px] text-ink-muted">
+            {limit.min}–{limit.max}
+          </span>
+        </span>
+        <input
+          type="number"
+          inputMode="numeric"
+          min={limit.min}
+          max={limit.max}
+          step={1}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder="Padrão (.env)"
+          disabled={isRunning}
+          aria-invalid={error !== null}
+          className={`tabular-nums-mono w-full rounded-[var(--radius-control)] border bg-canvas px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:outline-none disabled:opacity-50 ${
+            error
+              ? "border-status-err/60 focus:border-status-err"
+              : "border-hairline focus:border-accent"
+          }`}
+        />
+        <span
+          className={`mt-1 block text-[10.5px] ${
+            error ? "text-[#e49691]" : "text-ink-muted"
+          }`}
+        >
+          {error ?? `${limit.hint}.`}
+        </span>
+      </label>
+    );
+  }
+
+  function renderHeadlessField() {
+    return (
+      <div className="block">
+        <span className="mb-1 flex items-baseline justify-between gap-2">
+          <span className="font-mono text-[11px] text-ink-secondary">
+            headless
+          </span>
+          <span className="text-[10px] text-ink-muted">Chromium</span>
+        </span>
+        <Select
+          value={headlessOption}
+          onChange={(e) => setHeadlessOption(e.target.value as HeadlessOption)}
+          disabled={isRunning}
+          aria-label="Modo headless do navegador"
+          className="w-full rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
+        >
+          <option value="default">Padrão (.env)</option>
+          <option value="true">Headless (oculto)</option>
+          <option value="false">Visível (com janela)</option>
+        </Select>
+        <span className="mt-1 block text-[10.5px] text-ink-muted">
+          Modo de exibição do navegador na extração de JDs.
+        </span>
+      </div>
+    );
+  }
+
+  function renderMarkAsReadCheckbox() {
+    return (
+      <label
+        className={`inline-flex cursor-pointer select-none items-center gap-2 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-xs transition-colors ${
+          markAsRead
+            ? "border-accent/40 bg-accent-subtle text-ink-primary"
+            : "border-hairline bg-canvas text-ink-secondary hover:border-hairline-strong"
+        } ${isRunning ? "pointer-events-none opacity-50" : ""}`}
+      >
+        <input
+          type="checkbox"
+          checked={markAsRead}
+          onChange={(e) => setMarkAsRead(e.target.checked)}
+          disabled={isRunning}
+          className="h-3.5 w-3.5"
+        />
+        <span>Marcar e-mails como lidos</span>
+      </label>
+    );
   }
 
   const matchPct = clampScorePct(summary?.avg_match_score);
@@ -617,7 +773,7 @@ export function DashboardPage({
                   Disparar Etapas
                 </h2>
                 <p className="text-xs text-ink-secondary">
-                  Execute o pipeline completo ou etapas isoladas
+                  Selecione uma etapa, ajuste seus parâmetros e clique em executar
                 </p>
               </div>
               {isRunning && (
@@ -639,54 +795,31 @@ export function DashboardPage({
               </div>
             )}
 
-            {/* Step triggers */}
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {/* Step selection cards */}
+            <div
+              className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3"
+              role="group"
+              aria-label="Selecionar etapa do pipeline"
+            >
               {STEP_CONFIGS.map((cfg) => {
                 const Icon = cfg.icon;
-                const busyThis = triggeringStep === cfg.step;
-                const disabled = isRunning || triggeringStep !== null;
-
-                if (cfg.primary) {
-                  return (
-                    <button
-                      key={cfg.step}
-                      type="button"
-                      disabled={disabled}
-                      onClick={() => void handleTrigger(cfg.step)}
-                      className="flex flex-col items-start justify-between rounded-[var(--radius-card)] bg-ink-primary p-3.5 text-left text-canvas transition-opacity hover:opacity-92 disabled:cursor-not-allowed disabled:opacity-45"
-                    >
-                      <div className="flex w-full items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          {busyThis ? (
-                            <Loader2 className="h-4 w-4 animate-spin" />
-                          ) : (
-                            <Icon className="h-4 w-4" />
-                          )}
-                          <span className="text-xs font-semibold">
-                            {cfg.label}
-                          </span>
-                        </div>
-                        <Play className="h-3 w-3 fill-current" />
-                      </div>
-                      <span className="mt-1.5 font-mono text-[10px] opacity-70">
-                        {cfg.step}
-                      </span>
-                      <span className="mt-1 text-[11px] leading-snug opacity-80">
-                        {cfg.description}
-                      </span>
-                    </button>
-                  );
-                }
+                const selected = selectedStep === cfg.step;
+                const busyThis =
+                  triggeringStep === cfg.step ||
+                  (isRunning && pipeline?.active?.step === cfg.step);
 
                 return (
                   <button
                     key={cfg.step}
                     type="button"
-                    disabled={disabled}
-                    onClick={() => void handleTrigger(cfg.step)}
-                    className={`flex flex-col items-start justify-between rounded-[var(--radius-card)] border p-3.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
-                      busyThis
-                        ? "border-accent/50 bg-accent-subtle text-ink-primary"
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setSelectedStep(cfg.step);
+                      setTriggerError(null);
+                    }}
+                    className={`flex flex-col items-start justify-between rounded-[var(--radius-card)] border p-3.5 text-left transition-all ${
+                      selected
+                        ? "border-accent bg-accent-subtle/80 text-ink-primary ring-2 ring-accent/45"
                         : "border-hairline bg-surface-1 text-ink-primary hover:border-hairline-strong hover:bg-surface-2"
                     }`}
                   >
@@ -695,11 +828,26 @@ export function DashboardPage({
                         {busyThis ? (
                           <Loader2 className="h-4 w-4 animate-spin text-accent" />
                         ) : (
-                          <Icon className="h-4 w-4 text-ink-secondary" />
+                          <Icon
+                            className={`h-4 w-4 ${
+                              selected ? "text-accent" : "text-ink-secondary"
+                            }`}
+                          />
                         )}
-                        <span className="text-xs font-medium">{cfg.label}</span>
+                        <span className="text-xs font-semibold">
+                          {cfg.label}
+                        </span>
                       </div>
-                      <Play className="h-3 w-3 text-ink-muted" />
+                      {selected ? (
+                        <span
+                          aria-label="Etapa selecionada"
+                          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-accent text-canvas"
+                        >
+                          <Check className="h-2.5 w-2.5 stroke-[3]" />
+                        </span>
+                      ) : (
+                        <span className="h-4 w-4 shrink-0 rounded-full border border-hairline-strong" />
+                      )}
                     </div>
                     <span className="mt-1.5 font-mono text-[10px] text-ink-muted">
                       {cfg.step}
@@ -712,101 +860,162 @@ export function DashboardPage({
               })}
             </div>
 
-            {/* Collapsible execution parameters */}
-            <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1">
-              <button
-                type="button"
-                onClick={() => setParamsOpen((open) => !open)}
-                aria-expanded={paramsOpen}
-                className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-ink-secondary transition-colors hover:text-ink-primary"
-              >
-                <span className="flex items-center gap-2">
-                  <SlidersHorizontal className="h-3.5 w-3.5 text-ink-muted" />
-                  <span>Parâmetros de execução (padrão .env)</span>
-                  {activeOverridesCount > 0 && (
-                    <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-accent/35 bg-accent-subtle px-1.5 py-0.5 text-[10px] text-accent">
-                      {activeOverridesCount} ativo
-                      {activeOverridesCount > 1 ? "s" : ""}
-                    </span>
-                  )}
-                </span>
-                <ChevronDown
-                  className={`h-3.5 w-3.5 text-ink-muted transition-transform ${
-                    paramsOpen ? "rotate-180" : ""
-                  }`}
-                />
-              </button>
-
-              {paramsOpen && (
-                <div className="border-t border-hairline px-3.5 py-3.5 space-y-3">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    {numericFields.map(({ limit, value, setValue, error }) => (
-                      <label key={limit.key} className="block">
-                        <span className="mb-1 flex items-baseline justify-between gap-2">
-                          <span className="font-mono text-[11px] text-ink-secondary">
-                            {limit.key}
-                          </span>
-                          <span className="tabular-nums-mono text-[10px] text-ink-muted">
-                            {limit.min}–{limit.max}
-                          </span>
-                        </span>
-                        <input
-                          type="number"
-                          inputMode="numeric"
-                          min={limit.min}
-                          max={limit.max}
-                          step={1}
-                          value={value}
-                          onChange={(e) => setValue(e.target.value)}
-                          placeholder="Padrão (.env)"
-                          disabled={isRunning}
-                          aria-invalid={error !== null}
-                          className={`tabular-nums-mono w-full rounded-[var(--radius-control)] border bg-canvas px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:outline-none disabled:opacity-50 ${
-                            error
-                              ? "border-status-err/60 focus:border-status-err"
-                              : "border-hairline focus:border-accent"
-                          }`}
-                        />
-                        <span
-                          className={`mt-1 block text-[10.5px] ${
-                            error ? "text-[#e49691]" : "text-ink-muted"
-                          }`}
-                        >
-                          {error ?? `${limit.hint}.`}
-                        </span>
-                      </label>
-                    ))}
-                  </div>
-
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    {(
-                      [
-                        ["dry_run", dryRun, setDryRun],
-                        ["retry_hitl", retryHitl, setRetryHitl],
-                        ["retry_errors", retryErrors, setRetryErrors],
-                      ] as const
-                    ).map(([key, checked, setter]) => (
-                      <label
-                        key={key}
-                        className={`inline-flex cursor-pointer select-none items-center gap-2 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-xs transition-colors ${
-                          checked
-                            ? "border-accent/40 bg-accent-subtle text-ink-primary"
-                            : "border-hairline bg-canvas text-ink-secondary hover:border-hairline-strong"
-                        } ${isRunning ? "pointer-events-none opacity-50" : ""}`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(e) => setter(e.target.checked)}
-                          disabled={isRunning}
-                          className="h-3.5 w-3.5"
-                        />
-                        <span className="font-mono text-[11px]">{key}</span>
-                      </label>
-                    ))}
-                  </div>
+            {/* Dedicated per-step parameter & execution panel */}
+            <div
+              className="rounded-[var(--radius-card)] border border-hairline bg-surface-1"
+              aria-label={`Parâmetros de ${selectedStepConfig.label}`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-accent" />
+                  <span className="text-xs font-semibold text-ink-primary">
+                    Parâmetros — {selectedStepConfig.label}
+                  </span>
+                  <span className="rounded-[var(--radius-control)] border border-hairline bg-canvas px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                    {selectedStepConfig.step}
+                  </span>
                 </div>
-              )}
+                <span className="text-[11px] text-ink-muted">
+                  Campos vazios usam o padrão do .env
+                </span>
+              </div>
+
+              <div className="space-y-4 px-4 py-4">
+                {selectedStep === "ingest" && (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {renderNumericField("max_emails")}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {renderMarkAsReadCheckbox()}
+                    </div>
+                  </div>
+                )}
+
+                {selectedStep === "fetch-jd" && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {renderNumericField("max_jobs")}
+                    {renderHeadlessField()}
+                  </div>
+                )}
+
+                {selectedStep === "triage" && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {renderNumericField("max_jobs")}
+                    {renderNumericField("concurrency")}
+                  </div>
+                )}
+
+                {selectedStep === "build-cv" && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {renderNumericField("max_jobs")}
+                  </div>
+                )}
+
+                {selectedStep === "apply" && (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {renderNumericField("max_jobs")}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {(
+                        [
+                          ["dry_run", "dry_run (simulação)", dryRun, setDryRun],
+                          ["auto_submit", "auto_submit (envio automático)", autoSubmit, setAutoSubmit],
+                          ["retry_hitl", "retry_hitl", retryHitl, setRetryHitl],
+                          ["retry_errors", "retry_errors", retryErrors, setRetryErrors],
+                        ] as const
+                      ).map(([key, label, checked, setter]) => (
+                        <label
+                          key={key}
+                          className={`inline-flex cursor-pointer select-none items-center gap-2 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-xs transition-colors ${
+                            checked
+                              ? key === "auto_submit"
+                                ? "border-status-warn/50 bg-status-warn/15 text-status-warn"
+                                : "border-accent/40 bg-accent-subtle text-ink-primary"
+                              : "border-hairline bg-canvas text-ink-secondary hover:border-hairline-strong"
+                          } ${isRunning ? "pointer-events-none opacity-50" : ""}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => setter(e.target.checked)}
+                            disabled={isRunning}
+                            className="h-3.5 w-3.5"
+                          />
+                          <span className="font-mono text-[11px]">{label}</span>
+                        </label>
+                      ))}
+                    </div>
+                    {autoSubmit && (
+                      <div
+                        role="alert"
+                        className="flex items-start gap-2 rounded-[var(--radius-control)] border border-status-warn/40 bg-status-warn/12 px-3 py-2 text-[11.5px] text-status-warn"
+                      >
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          Atenção: com <code className="font-mono">auto_submit</code>{" "}
+                          ativado, o agente enviará candidaturas automaticamente sem
+                          pausar para revisão humana final.
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {selectedStep === "pipeline" && (
+                  <div className="space-y-4">
+                    <div className="space-y-2.5">
+                      <div className="text-[10.5px] font-medium uppercase tracking-wider text-ink-muted">
+                        Ingestão de E-mails (ingest)
+                      </div>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        {renderNumericField("max_emails")}
+                        <div className="flex items-center pt-1 sm:pt-5">
+                          {renderMarkAsReadCheckbox()}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5 border-t border-hairline pt-3.5">
+                      <div className="text-[10.5px] font-medium uppercase tracking-wider text-ink-muted">
+                        Coleta de JDs, Triagem e Geração de CVs (fetch-jd → triage → build-cv)
+                      </div>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        {renderNumericField("max_jobs")}
+                        {renderHeadlessField()}
+                        {renderNumericField("concurrency")}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Primary submit action */}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline pt-3.5">
+                  <span className="text-[11px] text-ink-muted">
+                    {isRunning
+                      ? "Aguarde a execução atual terminar ou cancele acima."
+                      : hasNumericErrors
+                        ? "Corrija os valores numéricos inválidos para habilitar."
+                        : selectedStepConfig.description}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={
+                      isRunning || triggeringStep !== null || hasNumericErrors
+                    }
+                    onClick={() => void handleTrigger(selectedStep)}
+                    className="inline-flex items-center gap-2 rounded-[var(--radius-control)] bg-ink-primary px-4 py-2 text-xs font-semibold text-canvas transition-opacity hover:opacity-92 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    {triggeringStep === selectedStep ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                    )}
+                    <span>Executar {selectedStepConfig.label}</span>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 

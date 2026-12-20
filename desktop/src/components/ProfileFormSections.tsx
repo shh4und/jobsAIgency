@@ -1,14 +1,111 @@
 import { useState } from "react";
-import { Plus, Trash2, ChevronDown, ChevronRight } from "lucide-react";
+import { Plus, Trash2, ChevronDown, ChevronRight, Info } from "lucide-react";
 import { Select } from "./Select";
-import type {
-  CandidateProfile,
-  EducationItem,
-  ExperienceItem,
-  LanguageProficiency,
-  ProjectItem,
-  SkillLevel,
+import {
+  PCD_TYPES,
+  type BiologicalSex,
+  type CandidateProfile,
+  type DiversityInfo,
+  type EducationItem,
+  type ExperienceItem,
+  type GenderIdentity,
+  type LanguageProficiency,
+  type PcdType,
+  type ProjectItem,
+  type RaceEthnicity,
+  type SexualOrientation,
+  type SkillLevel,
 } from "../lib/types";
+
+export const DEFAULT_DIVERSITY_INFO: DiversityInfo = {
+  is_pcd: false,
+  pcd_types: [],
+  pcd_has_medical_report: null,
+  biological_sex: null,
+  gender_identity: null,
+  sexual_orientation: null,
+  race_ethnicity: null,
+};
+
+export function normalizeDiversity(
+  raw?: Partial<DiversityInfo> | null,
+): DiversityInfo {
+  return {
+    is_pcd: Boolean(raw?.is_pcd ?? false),
+    pcd_types: Array.isArray(raw?.pcd_types) ? [...raw.pcd_types] : [],
+    pcd_has_medical_report:
+      typeof raw?.pcd_has_medical_report === "boolean"
+        ? raw.pcd_has_medical_report
+        : null,
+    biological_sex: raw?.biological_sex ?? null,
+    gender_identity: raw?.gender_identity ?? null,
+    sexual_orientation: raw?.sexual_orientation ?? null,
+    race_ethnicity: raw?.race_ethnicity ?? null,
+  };
+}
+
+const PCD_TYPE_LABELS: Record<PcdType, string> = {
+  fisica: "Física / Motora",
+  auditiva: "Auditiva",
+  visual: "Visual",
+  intelectual: "Intelectual / Cognitiva",
+  psicossocial: "Psicossocial / Mental",
+  tea: "Transtorno do Espectro Autista (TEA)",
+  multipla: "Múltipla",
+  reabilitado_inss: "Reabilitado(a) pelo INSS",
+};
+
+const BIOLOGICAL_SEX_OPTIONS: ReadonlyArray<{
+  value: BiologicalSex | "";
+  label: string;
+}> = [
+  { value: "", label: "Não informar" },
+  { value: "feminino", label: "Feminino" },
+  { value: "masculino", label: "Masculino" },
+  { value: "intersexo", label: "Intersexo" },
+  { value: "prefer_not_to_say", label: "Prefiro não informar" },
+];
+
+const GENDER_IDENTITY_OPTIONS: ReadonlyArray<{
+  value: GenderIdentity | "";
+  label: string;
+}> = [
+  { value: "", label: "Não informar" },
+  { value: "mulher_cis", label: "Mulher cisgênero" },
+  { value: "mulher_trans", label: "Mulher trans ou Travesti" },
+  { value: "homem_cis", label: "Homem cisgênero" },
+  { value: "homem_trans", label: "Homem trans" },
+  { value: "nao_binario", label: "Pessoa não-binária" },
+  { value: "outro", label: "Outro" },
+  { value: "prefer_not_to_say", label: "Prefiro não informar" },
+];
+
+const SEXUAL_ORIENTATION_OPTIONS: ReadonlyArray<{
+  value: SexualOrientation | "";
+  label: string;
+}> = [
+  { value: "", label: "Não informar" },
+  { value: "heterossexual", label: "Heterossexual" },
+  { value: "homossexual", label: "Homossexual (Gay / Lésbica)" },
+  { value: "bissexual", label: "Bissexual" },
+  { value: "pansexual", label: "Pansexual" },
+  { value: "assexual", label: "Assexual" },
+  { value: "outro", label: "Outro" },
+  { value: "prefer_not_to_say", label: "Prefiro não informar" },
+];
+
+const RACE_ETHNICITY_OPTIONS: ReadonlyArray<{
+  value: RaceEthnicity | "";
+  label: string;
+}> = [
+  { value: "", label: "Não informar" },
+  { value: "branca", label: "Branca" },
+  { value: "preta", label: "Preta" },
+  { value: "parda", label: "Parda" },
+  { value: "amarela", label: "Amarela" },
+  { value: "indigena", label: "Indígena" },
+  { value: "prefer_not_to_say", label: "Prefiro não informar" },
+];
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -281,6 +378,35 @@ export function ProfileFormSections({
   profile: CandidateProfile;
   updateProfile: (updater: (prev: CandidateProfile) => CandidateProfile) => void;
 }) {
+  const diversity = normalizeDiversity(profile.diversity);
+
+  const updateDiversity = (patch: Partial<DiversityInfo>) => {
+    updateProfile((p) => ({
+      ...p,
+      diversity: {
+        ...normalizeDiversity(p.diversity),
+        ...patch,
+      },
+    }));
+  };
+
+  const togglePcdType = (pcdType: PcdType) => {
+    updateProfile((p) => {
+      const current = normalizeDiversity(p.diversity);
+      const exists = current.pcd_types.includes(pcdType);
+      const nextTypes = exists
+        ? current.pcd_types.filter((item) => item !== pcdType)
+        : [...current.pcd_types, pcdType];
+      return {
+        ...p,
+        diversity: {
+          ...current,
+          pcd_types: nextTypes,
+        },
+      };
+    });
+  };
+
   const updateExp = (idx: number, patch: Partial<ExperienceItem>) => {
     updateProfile((p) => ({
       ...p,
@@ -310,6 +436,245 @@ export function ProfileFormSections({
 
   return (
     <div className="space-y-5">
+      {/* Diversidade & Inclusão (PcD / Ações Afirmativas) */}
+      <SectionCard
+        title="Diversidade & Inclusão (PcD / Ações Afirmativas)"
+        defaultOpen
+      >
+        {/* Mandatory PcD field */}
+        <div className="rounded-[var(--radius-control)] border border-hairline bg-canvas p-3.5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-1.5 text-xs font-medium text-ink-primary">
+                <span>Pessoa com Deficiência (PcD)</span>
+                <span className="font-mono text-[10.5px] font-semibold text-status-warn">
+                  * obrigatório
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-ink-muted">
+                Indica elegibilidade para vagas exclusivas PcD (Lei de Cotas).
+              </p>
+            </div>
+
+            <div
+              role="radiogroup"
+              aria-label="Pessoa com Deficiência (PcD)"
+              className="inline-flex rounded-[var(--radius-control)] border border-hairline bg-surface-1 p-0.5"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={!diversity.is_pcd}
+                onClick={() =>
+                  updateDiversity({
+                    is_pcd: false,
+                    pcd_types: [],
+                    pcd_has_medical_report: null,
+                  })
+                }
+                className={`rounded-[var(--radius-control)] px-3 py-1 text-xs font-medium transition-colors ${
+                  !diversity.is_pcd
+                    ? "bg-ink-primary text-canvas"
+                    : "text-ink-secondary hover:text-ink-primary"
+                }`}
+              >
+                Não
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={diversity.is_pcd}
+                onClick={() => updateDiversity({ is_pcd: true })}
+                className={`rounded-[var(--radius-control)] px-3 py-1 text-xs font-medium transition-colors ${
+                  diversity.is_pcd
+                    ? "bg-accent text-canvas"
+                    : "text-ink-secondary hover:text-ink-primary"
+                }`}
+              >
+                Sim
+              </button>
+            </div>
+          </div>
+
+          {diversity.is_pcd && (
+            <div className="space-y-3.5 border-t border-hairline pt-3">
+              <div>
+                <span className="block text-xs font-medium text-ink-secondary">
+                  Tipos de deficiência (pcd_types)
+                </span>
+                <p className="mt-0.5 text-[11px] text-ink-muted">
+                  Selecione todas as opções que se aplicam.
+                </p>
+                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {PCD_TYPES.map((pcdType) => {
+                    const checked = diversity.pcd_types.includes(pcdType);
+                    return (
+                      <label
+                        key={pcdType}
+                        className={`inline-flex cursor-pointer items-center gap-2 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-xs transition-colors ${
+                          checked
+                            ? "border-accent/50 bg-accent-subtle text-ink-primary"
+                            : "border-hairline bg-surface-1 text-ink-secondary hover:border-hairline-strong"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => togglePcdType(pcdType)}
+                          className="h-3.5 w-3.5"
+                        />
+                        <span>{PCD_TYPE_LABELS[pcdType]}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="max-w-xs">
+                <label className="block text-xs font-medium text-ink-secondary">
+                  Possui laudo médico com CID?
+                </label>
+                <Select
+                  aria-label="Possui laudo médico com CID?"
+                  value={
+                    diversity.pcd_has_medical_report === null ||
+                    diversity.pcd_has_medical_report === undefined
+                      ? ""
+                      : diversity.pcd_has_medical_report
+                        ? "true"
+                        : "false"
+                  }
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    updateDiversity({
+                      pcd_has_medical_report:
+                        raw === "" ? null : raw === "true",
+                    });
+                  }}
+                  className={`mt-1 ${fieldClass()}`}
+                >
+                  <option value="">Não informado</option>
+                  <option value="true">Sim</option>
+                  <option value="false">Não</option>
+                </Select>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Optional affirmative action fields */}
+        <div className="space-y-3">
+          <div className="flex items-start gap-2 rounded-[var(--radius-control)] border border-hairline bg-canvas/70 px-3 py-2.5 text-[11px] leading-relaxed text-ink-secondary">
+            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
+            <div className="space-y-1">
+              <p className="font-medium text-ink-primary">
+                Campos opcionais — privacidade e uso local
+              </p>
+              <p className="text-ink-muted">
+                Estes dados ficam armazenados exclusivamente no seu arquivo local{" "}
+                <code className="font-mono text-ink-secondary">perfil.json</code>{" "}
+                e são usados apenas para filtrar vagas afirmativas exclusivas
+                incompatíveis durante a triagem. Cada campo representa um conceito
+                distinto: <strong>sexo designado ao nascer</strong> (registro
+                biológico), <strong>identidade de gênero</strong> (como você se
+                identifica), <strong>orientação sexual</strong> (atração afetiva/sexual)
+                e <strong>cor / raça / etnia</strong> (autodeclaração IBGE).
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-medium text-ink-secondary">
+                Sexo designado ao nascer
+              </label>
+              <Select
+                aria-label="Sexo designado ao nascer"
+                value={diversity.biological_sex ?? ""}
+                onChange={(e) =>
+                  updateDiversity({
+                    biological_sex: (e.target.value || null) as BiologicalSex | null,
+                  })
+                }
+                className={`mt-1 ${fieldClass()}`}
+              >
+                {BIOLOGICAL_SEX_OPTIONS.map((opt) => (
+                  <option key={opt.value || "empty"} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-ink-secondary">
+                Identidade de gênero
+              </label>
+              <Select
+                aria-label="Identidade de gênero"
+                value={diversity.gender_identity ?? ""}
+                onChange={(e) =>
+                  updateDiversity({
+                    gender_identity: (e.target.value || null) as GenderIdentity | null,
+                  })
+                }
+                className={`mt-1 ${fieldClass()}`}
+              >
+                {GENDER_IDENTITY_OPTIONS.map((opt) => (
+                  <option key={opt.value || "empty"} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-ink-secondary">
+                Orientação sexual
+              </label>
+              <Select
+                aria-label="Orientação sexual"
+                value={diversity.sexual_orientation ?? ""}
+                onChange={(e) =>
+                  updateDiversity({
+                    sexual_orientation: (e.target.value || null) as SexualOrientation | null,
+                  })
+                }
+                className={`mt-1 ${fieldClass()}`}
+              >
+                {SEXUAL_ORIENTATION_OPTIONS.map((opt) => (
+                  <option key={opt.value || "empty"} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-ink-secondary">
+                Cor / Raça / Etnia (IBGE)
+              </label>
+              <Select
+                aria-label="Cor / Raça / Etnia (IBGE)"
+                value={diversity.race_ethnicity ?? ""}
+                onChange={(e) =>
+                  updateDiversity({
+                    race_ethnicity: (e.target.value || null) as RaceEthnicity | null,
+                  })
+                }
+                className={`mt-1 ${fieldClass()}`}
+              >
+                {RACE_ETHNICITY_OPTIONS.map((opt) => (
+                  <option key={opt.value || "empty"} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+        </div>
+      </SectionCard>
+
       {/* Resumo Profissional */}
       <SectionCard title="Resumo Profissional (summary)" defaultOpen>
         <textarea

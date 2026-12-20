@@ -503,18 +503,17 @@ describe("Desktop UI rendering smoke tests", () => {
     fireEvent.click(screen.getByText("Pendentes HITL"));
     expect(onNavigateToHitl).toHaveBeenCalledTimes(1);
 
-    // Expand collapsible execution parameters before validating concurrency
-    fireEvent.click(screen.getByText(/Parâmetros de execução/i));
+    // Default selected step ("Pipeline Completo") renders its parameter panel directly
     const concurrencyInput = screen.getByLabelText(/concurrency/i);
     fireEvent.change(concurrencyInput, { target: { value: "99" } });
     expect(screen.getByText("Valor deve estar entre 1 e 32.")).toBeTruthy();
 
     onRunStep.mockClear();
-    fireEvent.click(screen.getByText("Pipeline Completo"));
+    fireEvent.click(screen.getByRole("button", { name: /Executar Pipeline Completo/i }));
     expect(onRunStep).not.toHaveBeenCalled();
 
     fireEvent.change(concurrencyInput, { target: { value: "" } });
-    fireEvent.click(screen.getByText("Pipeline Completo"));
+    fireEvent.click(screen.getByRole("button", { name: /Executar Pipeline Completo/i }));
     await waitFor(() => {
       expect(onRunStep).toHaveBeenCalledWith(
         expect.objectContaining({ step: "pipeline" }),

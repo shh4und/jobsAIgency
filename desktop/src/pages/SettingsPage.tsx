@@ -31,8 +31,10 @@ import { ApiError, api } from "@/lib/api";
 import { CopyableText } from "../components/CopyableText";
 import { Select } from "../components/Select";
 import {
+  DEFAULT_DIVERSITY_INFO,
   IsoDateInput,
   ProfileFormSections,
+  normalizeDiversity,
 } from "../components/ProfileFormSections";
 import type {
   AccountsStatus,
@@ -188,6 +190,7 @@ const DEFAULT_PROFILE_TEMPLATE: CandidateProfile = {
     notice_period_days: 30,
     available_from: null,
   },
+  diversity: { ...DEFAULT_DIVERSITY_INFO },
   summary: null,
   open_questions: {},
   strict_constraints: {
@@ -202,6 +205,13 @@ const DEFAULT_PROFILE_TEMPLATE: CandidateProfile = {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function normalizeProfile(raw: CandidateProfile): CandidateProfile {
+  return {
+    ...raw,
+    diversity: normalizeDiversity(raw.diversity),
+  };
 }
 
 function getMissingProfileSections(obj: unknown): string[] {
@@ -859,8 +869,9 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
     try {
       const data = await api.getProfile(signal);
       if (signal?.aborted) return;
-      const formatted = JSON.stringify(data, null, 2);
-      setProfile(data);
+      const normalized = normalizeProfile(data);
+      const formatted = JSON.stringify(normalized, null, 2);
+      setProfile(normalized);
       setProfileJsonText(formatted);
       setProfileBaselineJson(formatted);
       setProfileJsonError(null);
@@ -1106,7 +1117,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
       }
       setProfileJsonError(null);
       if (getMissingProfileSections(parsed).length === 0) {
-        setProfile(parsed as unknown as CandidateProfile);
+        setProfile(normalizeProfile(parsed as unknown as CandidateProfile));
       }
     } catch (err) {
       setProfileJsonError(
@@ -1141,7 +1152,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
           });
           return;
         }
-        setProfile(parsed as CandidateProfile);
+        setProfile(normalizeProfile(parsed as CandidateProfile));
         setProfileError(null);
       } catch {
         return;
@@ -1169,7 +1180,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
           });
           return;
         }
-        payload = parsed as CandidateProfile;
+        payload = normalizeProfile(parsed as CandidateProfile);
       } catch (err) {
         setProfileError({
           message: "Erro de sintaxe JSON antes de enviar.",
@@ -1179,14 +1190,15 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
       }
     } else {
       if (!profile) return;
-      payload = profile;
+      payload = normalizeProfile(profile);
     }
 
     setProfileSaving(true);
     try {
       const saved = await api.saveProfile(payload);
-      const formatted = JSON.stringify(saved, null, 2);
-      setProfile(saved);
+      const normalizedSaved = normalizeProfile(saved);
+      const formatted = JSON.stringify(normalizedSaved, null, 2);
+      setProfile(normalizedSaved);
       setProfileJsonText(formatted);
       setProfileBaselineJson(formatted);
       setProfileMissing(false);
@@ -1211,7 +1223,9 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
       return;
     }
     try {
-      const parsed = JSON.parse(profileBaselineJson) as CandidateProfile;
+      const parsed = normalizeProfile(
+        JSON.parse(profileBaselineJson) as CandidateProfile,
+      );
       setProfile(parsed);
       setProfileJsonText(profileBaselineJson);
       setProfileJsonError(null);
