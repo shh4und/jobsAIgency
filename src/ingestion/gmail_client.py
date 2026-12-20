@@ -23,6 +23,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from email.message import Message
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Self
 
@@ -235,6 +236,19 @@ def get_header(message: dict[str, Any], name: str) -> str | None:
     return None
 
 
+def parse_email_date(raw_date: str | None) -> str | None:
+    """Converte o cabeçalho RFC 2822 ``Date`` do e-mail para data ISO ``YYYY-MM-DD``."""
+    if not raw_date or not raw_date.strip():
+        return None
+    try:
+        dt = parsedate_to_datetime(raw_date.strip())
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if dt is None:
+        return None
+    return dt.date().isoformat()
+
+
 # --------------------------------------------------------------------------- #
 # Pipeline de ingestão
 # --------------------------------------------------------------------------- #
@@ -321,8 +335,16 @@ async def _process_message(
             report.links_rejected += len(result.rejected)
             report.links_failed += len(result.failed)
 
+            email_posted_at = parse_email_date(get_header(message, "Date"))
+            email_posted_source = "email_date" if email_posted_at else None
+
             jobs = [
-                JobPosting(canonical_url=link.canonical_url, source_platform=link.platform)
+                JobPosting(
+                    canonical_url=link.canonical_url,
+                    source_platform=link.platform,
+                    posted_at=email_posted_at,
+                    posted_at_source=email_posted_source,
+                )
                 for link in result.accepted
                 if link.canonical_url
             ]

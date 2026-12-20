@@ -17,6 +17,7 @@ import asyncio
 import inspect
 import json
 import logging
+import math
 import re
 import time
 import unicodedata
@@ -47,6 +48,7 @@ from src.config import (
 )
 from src.db import JobRepository
 from src.llm.jev_client import JevClient
+from src.logging_utils import get_active_session
 
 logger = logging.getLogger(__name__)
 
@@ -215,7 +217,12 @@ _COMPANY_BIO_CLAUSE_RE = re.compile(
     r"(?:"
     r"\b(?:somos\s+uma?\s+|a\s+nossa\s+|uma?\s+)?(?:empresa|companhia|consultoria|fintech|healthtech|startup|grupo|marca)\s+(?:com\s+|h[aá]\s+)?"
     r"|\b(?:no|de)\s+mercado\b"
-    r"|\bfundad[ao]\s+(?:h[aá]|em)\b"
+    r"|\bfundad[oa]\b"
+    r"|\bpossui\b"
+    r"|\bpioneir[oa]s?\b"
+    r"|\brefer[êe]ncia\b"
+    r"|\batua\s+h[áa]\b"
+    r"|\bhist[óo]ria\b"
     r"|\bcompany\s+with\b"
     r"|\bin\s+the\s+market\b"
     r")",
@@ -244,11 +251,13 @@ def detect_jd_experience_or_seniority_violation(
         if _COMPANY_BIO_CLAUSE_RE.search(clause):
             continue
         num_str = match.group(1) or match.group(2)
-        if num_str and int(num_str) >= max_years:
-            return (
-                f"JD exige mais de {num_str} anos de experiência ({match.group(0).strip()!r}), "
-                f"acima do limite de {max_years} anos."
-            )
+        if num_str:
+            years = int(num_str)
+            if years >= max_years and years <= 25:
+                return (
+                    f"JD exige mais de {num_str} anos de experiência ({match.group(0).strip()!r}), "
+                    f"acima do limite de {max_years} anos."
+                )
 
     for match in _MIN_YEARS_EXPERIENCE_RE.finditer(raw_jd):
         clause = _enclosing_clause(raw_jd, match.start(), match.end())
@@ -1047,6 +1056,189 @@ def detect_location_work_model_violation(
     )
 
 
+_DIVERSITY_NEGATION_PREFIX_RE = re.compile(
+    r"\b(?:nao|not)\b(?:\s+(?:e|eh|somente|apenas|se\s+trata\s+de))?\s*$",
+    re.IGNORECASE,
+)
+
+_PCD_EXCLUSIVE_TEXT_RE = re.compile(
+    r"(?:"
+    r"\b(?:(?:vaga|oportunidade|posicao|posicoes|banco\s+de\s+talentos)\s+)?"
+    r"(?:exclusiv[ao]s?|afirmativ[ao]s?)\s+(?:para\s+|p/\s*|a\s+)?"
+    r"(?:p\.?c\.?d\.?s?|pessoas?\s+com\s+deficiencia)\b"
+    r"|\b(?:somente|apenas)\s+(?:para\s+|p/\s*)?"
+    r"(?:p\.?c\.?d\.?s?|pessoas?\s+com\s+deficiencia)\b"
+    r"|\bdestinad[ao]\s+exclusivamente\s+(?:a|para)\s+"
+    r"(?:p\.?c\.?d\.?s?|pessoas?\s+com\s+deficiencia)\b"
+    r"|\b(?:pcd\s+only|exclusively?\s+for\s+(?:pcd|people\s+with\s+disabilities))\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_PCD_EXCLUSIVE_TITLE_RE = re.compile(
+    r"(?:"
+    r"\(\s*p\.?c\.?d\.?\s*\)"
+    r"|\[\s*p\.?c\.?d\.?\s*\]"
+    r"|(?:^|\s)[-–—|/]\s*p\.?c\.?d\.?(?:\s*$|\s+[-–—|/])"
+    r"|^p\.?c\.?d\.?\s*[-–—|/]"
+    r"|\bvaga\s+p\.?c\.?d\.?\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_WOMEN_EXCLUSIVE_RE = re.compile(
+    r"(?:"
+    r"\b(?:(?:vaga|oportunidade|posicao)\s+)?(?:exclusiv[ao]|afirmativ[ao])\s+"
+    r"(?:para\s+|p/\s*|a\s+)?mulheres(?!\s+trans\b)\b"
+    r"|\b(?:somente|apenas)\s+(?:para\s+|p/\s*)?mulheres(?!\s+trans\b)\b"
+    r"|\bdestinad[ao]\s+exclusivamente\s+(?:a|para)\s+mulheres(?!\s+trans\b)\b"
+    r"|\b(?:women\s+only|female\s+only|exclusively\s+for\s+women)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_TRANS_WOMEN_EXCLUSIVE_RE = re.compile(
+    r"(?:"
+    r"\b(?:(?:vaga|oportunidade|posicao)\s+)?(?:exclusiv[ao]|afirmativ[ao])\s+"
+    r"(?:para\s+|p/\s*|a\s+)?mulheres\s+trans\b"
+    r"|\b(?:somente|apenas)\s+(?:para\s+|p/\s*)?mulheres\s+trans\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_TRANS_EXCLUSIVE_RE = re.compile(
+    r"(?:"
+    r"\b(?:(?:vaga|oportunidade|posicao)\s+)?(?:exclusiv[ao]|afirmativ[ao])\s+"
+    r"(?:para\s+|p/\s*|a\s+)?(?:mulheres\s*(?:,|e|ou)\s*)?"
+    r"(?:pessoas?\s+trans(?:genero|sexuais)?|trans\s+e\s+travestis)\b"
+    r"|\b(?:vaga|oportunidade)\s+(?:exclusiv[ao]|afirmativ[ao])\s+trans\b"
+    r"|\b(?:somente|apenas)\s+(?:para\s+|p/\s*)?pessoas?\s+trans\b"
+    r"|\b(?:trans\s+only|exclusively\s+for\s+trans(?:gender)?(?:\s+people)?)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_BLACK_EXCLUSIVE_RE = re.compile(
+    r"(?:"
+    r"\b(?:(?:vaga|oportunidade|posicao)\s+)?(?:exclusiv[ao]|afirmativ[ao])\s+"
+    r"(?:para\s+|p/\s*|a\s+)?"
+    r"(?:pessoas?\s+(?:negras?|pretas?(?:\s+e\s+pardas?)?)|negr[oa]s|pret[oa]s\s+e\s+pard[oa]s)\b"
+    r"|\b(?:somente|apenas)\s+(?:para\s+|p/\s*)?"
+    r"(?:pessoas?\s+(?:negras?|pretas?(?:\s+e\s+pardas?)?)|negr[oa]s)\b"
+    r"|\bdestinad[ao]\s+exclusivamente\s+(?:a|para)\s+"
+    r"(?:pessoas?\s+(?:negras?|pretas?(?:\s+e\s+pardas?)?)|negr[oa]s)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_INDIGENOUS_EXCLUSIVE_RE = re.compile(
+    r"(?:"
+    r"\b(?:(?:vaga|oportunidade|posicao)\s+)?(?:exclusiv[ao]|afirmativ[ao])\s+"
+    r"(?:para\s+|p/\s*|a\s+)?"
+    r"(?:pessoas?\s+(?:negras?|pretas?)\s*(?:,|e|ou)\s*)?"
+    r"(?:pessoas?\s+|povos?\s+)?indigenas?\b"
+    r"|\b(?:somente|apenas)\s+(?:para\s+|p/\s*)?(?:pessoas?\s+|povos?\s+)?indigenas?\b"
+    r"|\bdestinad[ao]\s+exclusivamente\s+(?:a|para)\s+(?:pessoas?\s+|povos?\s+)?indigenas?\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _first_non_negated_match(
+    pattern: re.Pattern[str], text_norm: str
+) -> re.Match[str] | None:
+    for match in pattern.finditer(text_norm):
+        prefix = text_norm[max(0, match.start() - 30) : match.start()]
+        if _DIVERSITY_NEGATION_PREFIX_RE.search(prefix):
+            continue
+        return match
+    return None
+
+
+def detect_diversity_exclusivity_violation(
+    title: str | None,
+    raw_jd: str | None,
+    profile: CandidateProfile,
+) -> str | None:
+    """Rejeita em Stage 0 vagas explicitamente exclusivas/afirmativas incompatíveis com ``profile.diversity``."""
+    diversity = profile.diversity
+    title_str = (title or "").strip()
+    jd_str = (raw_jd or "").strip()
+    if not title_str and not jd_str:
+        return None
+
+    title_norm = _strip_accents(title_str).casefold()
+    combined_norm = _strip_accents(f"{title_str}\n{jd_str}").casefold()
+
+    # 1) PcD exclusiva (quando is_pcd é False)
+    if not diversity.is_pcd:
+        title_pcd = _first_non_negated_match(_PCD_EXCLUSIVE_TITLE_RE, title_norm)
+        if title_pcd is not None:
+            return (
+                f"Vaga exclusiva para PcD detectada no título ({title_pcd.group(0).strip()!r}) "
+                "e perfil indica is_pcd=False."
+            )
+        text_pcd = _first_non_negated_match(_PCD_EXCLUSIVE_TEXT_RE, combined_norm)
+        if text_pcd is not None:
+            return (
+                f"Vaga exclusiva/afirmativa para PcD ({text_pcd.group(0).strip()!r}) "
+                "e perfil indica is_pcd=False."
+            )
+
+    # 2) Gênero exclusivo (somente quando gender_identity está explicitamente preenchido)
+    gender = diversity.gender_identity
+    if gender is not None and gender != "prefer_not_to_say":
+        women_match = _first_non_negated_match(_WOMEN_EXCLUSIVE_RE, combined_norm)
+        trans_women_match = _first_non_negated_match(_TRANS_WOMEN_EXCLUSIVE_RE, combined_norm)
+        trans_match = _first_non_negated_match(_TRANS_EXCLUSIVE_RE, combined_norm)
+
+        matched_gender_groups: list[tuple[str, set[str]]] = []
+        if women_match is not None:
+            matched_gender_groups.append(
+                (women_match.group(0).strip(), {"homem_cis", "homem_trans"})
+            )
+        if trans_women_match is not None:
+            matched_gender_groups.append(
+                (trans_women_match.group(0).strip(), {"homem_cis", "mulher_cis", "homem_trans"})
+            )
+        if trans_match is not None:
+            matched_gender_groups.append(
+                (trans_match.group(0).strip(), {"homem_cis", "mulher_cis"})
+            )
+
+        if matched_gender_groups and all(
+            gender in incompatible for _, incompatible in matched_gender_groups
+        ):
+            snippet = matched_gender_groups[0][0]
+            return (
+                f"Vaga afirmativa/exclusiva de gênero ({snippet!r}) incompatível com "
+                f"gender_identity={gender!r}."
+            )
+
+    # 3) Raça/etnia exclusiva (somente quando race_ethnicity está explicitamente preenchido)
+    race = diversity.race_ethnicity
+    if race is not None and race != "prefer_not_to_say":
+        black_match = _first_non_negated_match(_BLACK_EXCLUSIVE_RE, combined_norm)
+        indigenous_match = _first_non_negated_match(_INDIGENOUS_EXCLUSIVE_RE, combined_norm)
+
+        allowed_races: set[str] = set()
+        snippets: list[str] = []
+        if black_match is not None:
+            allowed_races |= {"preta", "parda"}
+            snippets.append(black_match.group(0).strip())
+        if indigenous_match is not None:
+            allowed_races.add("indigena")
+            snippets.append(indigenous_match.group(0).strip())
+
+        if allowed_races and race not in allowed_races:
+            return (
+                f"Vaga afirmativa/exclusiva de raça/etnia ({snippets[0]!r}) incompatível com "
+                f"race_ethnicity={race!r}."
+            )
+
+    return None
+
+
 def check_hard_disqualifiers(
     title: str | None,
     profile: CandidateProfile,
@@ -1095,6 +1287,10 @@ def check_hard_disqualifiers(
     loc_violation = detect_location_work_model_violation(title, raw_jd, profile)
     if loc_violation is not None:
         return loc_violation
+
+    diversity_violation = detect_diversity_exclusivity_violation(title, raw_jd, profile)
+    if diversity_violation is not None:
+        return diversity_violation
 
     return None
 
@@ -1509,11 +1705,16 @@ class JobTriageClassifier:
 
         return _Stage1Outcome(result=None, rejected_by_jev=False, failed_open=False)
 
-    async def _evaluate_stage2_llm(self, job: JobPosting) -> tuple[TriageResult, bool]:
+    async def _evaluate_stage2_llm(
+        self,
+        job: JobPosting,
+        *,
+        repository: JobRepository | None = None,
+    ) -> tuple[TriageResult, bool]:
         patterns = self._settings.TITLE_EXCLUDE_PATTERNS
         max_years = self._settings.TRIAGE_MAX_REQUIRED_YEARS
 
-        result = await self._call_llm(job)
+        result = await self._call_llm(job, repository=repository)
 
         # Travas determinísticas pós-LLM (independentemente do match_score retornado):
         post_reason = check_hard_disqualifiers(
@@ -1555,7 +1756,12 @@ class JobTriageClassifier:
 
         return result, False
 
-    async def classify_job(self, job: JobPosting) -> tuple[TriageResult, bool]:
+    async def classify_job(
+        self,
+        job: JobPosting,
+        *,
+        repository: JobRepository | None = None,
+    ) -> tuple[TriageResult, bool]:
         """Retorna ``(TriageResult, rejected_by_rule)``."""
         stage0_result = self._evaluate_stage0(job)
         if stage0_result is not None:
@@ -1566,9 +1772,14 @@ class JobTriageClassifier:
             if outcome.result is not None:
                 return outcome.result, False
 
-        return await self._evaluate_stage2_llm(job)
+        return await self._evaluate_stage2_llm(job, repository=repository)
 
-    async def _call_llm(self, job: JobPosting) -> TriageResult:
+    async def _call_llm(
+        self,
+        job: JobPosting,
+        *,
+        repository: JobRepository | None = None,
+    ) -> TriageResult:
         jd_excerpt = (job.raw_jd or "")[:_MAX_JD_PROMPT_CHARS]
         system_prompt = build_system_prompt(
             self._profile.target_seniority,
@@ -1618,17 +1829,88 @@ class JobTriageClassifier:
                     if hasattr(raw_usage, "model_dump")
                     else (dict(raw_usage) if isinstance(raw_usage, dict) else None)
                 )
+                latency_ms = round((time.perf_counter() - call_started) * 1000.0, 1)
+                cost_usd: float | None = None
+                input_tokens: int | None = None
+                output_tokens: int | None = None
+                cached_tokens: int | None = None
+                if isinstance(usage_dump, dict):
+                    raw_cost = usage_dump.get("cost")
+                    if raw_cost is not None and not isinstance(raw_cost, bool):
+                        try:
+                            parsed_cost = float(raw_cost)
+                            if math.isfinite(parsed_cost) and parsed_cost > 0.0:
+                                cost_usd = parsed_cost
+                        except (TypeError, ValueError):
+                            cost_usd = None
+                    for key in ("prompt_tokens", "input_tokens"):
+                        val = usage_dump.get(key)
+                        if isinstance(val, int) and not isinstance(val, bool):
+                            input_tokens = val
+                            break
+                    for key in ("completion_tokens", "output_tokens"):
+                        val = usage_dump.get(key)
+                        if isinstance(val, int) and not isinstance(val, bool):
+                            output_tokens = val
+                            break
+                    raw_cached = usage_dump.get("cached_tokens")
+                    if raw_cached is None and isinstance(
+                        usage_dump.get("prompt_tokens_details"), dict
+                    ):
+                        raw_cached = usage_dump["prompt_tokens_details"].get("cached_tokens")
+                    if isinstance(raw_cached, int) and not isinstance(raw_cached, bool):
+                        cached_tokens = raw_cached
+
+                active_session = get_active_session()
+                session_id = active_session.session_id if active_session is not None else None
+                completion_id = getattr(completion, "id", None)
+                if isinstance(completion_id, str) and completion_id.strip():
+                    source_key = f"triage:{completion_id.strip()}"
+                else:
+                    source_key = f"triage:{session_id or 'nosession'}:{job.id}:attempt:{attempt}"
+
+                log_extra: dict[str, Any] = {
+                    "job_id": job.id,
+                    "model": self._settings.TRIAGE_MODEL,
+                    "attempt": attempt,
+                    "latency_ms": latency_ms,
+                    "usage": usage_dump,
+                    "parsed": parsed,
+                }
+                if cost_usd is not None and cost_usd > 0.0:
+                    log_extra["cost_usd"] = cost_usd
+                    log_extra["source_key"] = source_key
+
                 logger.debug(
                     "triagem Stage 2 LLM resposta",
-                    extra={
-                        "job_id": job.id,
-                        "model": self._settings.TRIAGE_MODEL,
-                        "attempt": attempt,
-                        "latency_ms": round((time.perf_counter() - call_started) * 1000.0, 1),
-                        "usage": usage_dump,
-                        "parsed": parsed,
-                    },
+                    extra=log_extra,
                 )
+                if (
+                    cost_usd is not None
+                    and cost_usd > 0.0
+                    and repository is not None
+                    and hasattr(repository, "record_llm_usage")
+                ):
+                    try:
+                        repository.record_llm_usage(
+                            session_id=session_id,
+                            stage="triage",
+                            event_name="triage_llm",
+                            job_id=job.id,
+                            model=self._settings.TRIAGE_MODEL,
+                            provider="openrouter",
+                            input_tokens=input_tokens,
+                            output_tokens=output_tokens,
+                            cached_tokens=cached_tokens,
+                            cost_usd=cost_usd,
+                            latency_ms=latency_ms,
+                            source_key=source_key,
+                        )
+                    except Exception:
+                        logger.debug(
+                            "falha não-crítica ao registrar custo da triagem no repositório",
+                            exc_info=True,
+                        )
                 return validated
             except BadRequestError as exc:
                 if use_json_mode and "response_format" in str(exc).lower():
@@ -1830,7 +2112,7 @@ class JobTriageClassifier:
         ) -> tuple[JobPosting, tuple[TriageResult, bool] | None, Exception | None]:
             async with llm_sem:
                 try:
-                    return job, await self._evaluate_stage2_llm(job), None
+                    return job, await self._evaluate_stage2_llm(job, repository=repository), None
                 except Exception as exc:
                     return job, None, exc
 

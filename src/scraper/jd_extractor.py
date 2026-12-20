@@ -17,12 +17,15 @@ Regras de transição de status:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import random
 import re
 import time
+import unicodedata
 from dataclasses import asdict, dataclass
+from datetime import date, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -46,6 +49,7 @@ from src.config import (
     SourcePlatform,
     match_excluded_title,
     matches_included_title,
+    utcnow,
 )
 from src.db import JobRepository
 from src.logging_utils import save_session_artifact
@@ -322,6 +326,179 @@ _LINKEDIN_TOP_CARD_SELECTORS: tuple[str, ...] = (
     ".top-card-layout__first-subline",
 )
 
+_LINKEDIN_SDUI_UI_NOISE_EXACT: frozenset[str] = frozenset(
+    {
+        "compartilhar",
+        "share",
+        "denunciar",
+        "report",
+        "mais",
+        "more",
+        "seguir",
+        "follow",
+        "seguindo",
+        "following",
+        "mostrar mais",
+        "exibir detalhes",
+        "ver detalhes",
+        "candidatar-se agora",
+        "premium",
+        "experimente o premium",
+        "try premium",
+    }
+)
+
+_LINKEDIN_SDUI_WORK_MODE_RE = re.compile(
+    r"^(?:presencial|h[ií]brid[oa]|remot[oa]|trabalho\s+remoto"
+    r"|on[\s-]*site|onsite|hybrid|remote(?:\s+work)?)"
+    r"(?:\s*\([^)]{1,40}\))?$",
+    re.IGNORECASE,
+)
+
+_LINKEDIN_SDUI_EMPLOYMENT_TYPE_RE = re.compile(
+    r"^(?:tempo\s+integral|meio\s+per[ií]odo|contrato|tempor[aá]ri[oa]"
+    r"|est[aá]gio|volunt[aá]ri[oa]|aut[oô]nom[oa]|aprendiz"
+    r"|full[\s-]*time|part[\s-]*time|contract|temporary|internship|volunteer|freelance)$",
+    re.IGNORECASE,
+)
+
+_LINKEDIN_SDUI_LOCATION_GEO_RE = re.compile(
+    r"(?:"
+    r"\b(?:brasil|brazil|estados\s+unidos|united\s+states|usa|portugal|canad[aá]|canada"
+    r"|argentina|m[eé]xico|mexico|chile|col[oô]mbia|colombia|uruguai|uruguay"
+    r"|espanha|spain|reino\s+unido|united\s+kingdom|uk|alemanha|germany"
+    r"|fran[cç]a|france|irlanda|ireland|holanda|netherlands|europa|europe"
+    r"|am[eé]rica\s+latina|latin\s+america|latam|emea|apac|worldwide)\b"
+    r"|\be\s+regi[aã]o\b"
+    r"|\bregi[aã]o\s+metropolitana\b"
+    r"|\band\s+area\b"
+    r"|\bmetropolitan\s+area\b"
+    r"|\bgreater\s+[a-zà-ÿ][a-zà-ÿ\s.-]{1,40}\s+area\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_LINKEDIN_SDUI_COMMA_LOCATION_RE = re.compile(
+    r"^[A-ZÀ-Ý][^\d,;:!?]{1,45},\s*[A-ZÀ-Ý][^\d,;:!?]{1,45}(?:,\s*[A-ZÀ-Ý][^\d,;:!?]{1,45})?$"
+)
+
+_MONTH_NAME_MAP: dict[str, int] = {
+    # PT-BR (sem acento e abreviações)
+    "jan": 1,
+    "janeiro": 1,
+    "fev": 2,
+    "fevereiro": 2,
+    "mar": 3,
+    "marco": 3,
+    "abr": 4,
+    "abril": 4,
+    "mai": 5,
+    "maio": 5,
+    "jun": 6,
+    "junho": 6,
+    "jul": 7,
+    "julho": 7,
+    "ago": 8,
+    "agosto": 8,
+    "set": 9,
+    "setembro": 9,
+    "out": 10,
+    "outubro": 10,
+    "nov": 11,
+    "novembro": 11,
+    "dez": 12,
+    "dezembro": 12,
+    # EN (full + abbreviated)
+    "january": 1,
+    "feb": 2,
+    "february": 2,
+    "march": 3,
+    "apr": 4,
+    "april": 4,
+    "may": 5,
+    "june": 6,
+    "july": 7,
+    "aug": 8,
+    "august": 8,
+    "sep": 9,
+    "sept": 9,
+    "september": 9,
+    "oct": 10,
+    "october": 10,
+    "november": 11,
+    "dec": 12,
+    "december": 12,
+}
+
+_ISO_DATE_PREFIX_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])")
+_GUPY_PUBLISHED_RE = re.compile(
+    r"\bpublicad[ao]\s+em\s+(\d{1,2})\s+de\s+([a-z]+)\.?\s+de\s+(\d{4})\b",
+    re.IGNORECASE,
+)
+_GUPY_EXPIRES_RE = re.compile(
+    r"\binscricoes\s+(?:abertas\s+)?ate\s+(\d{1,2})\s+de\s+([a-z]+)\.?\s+de\s+(\d{4})\b",
+    re.IGNORECASE,
+)
+_GLASSDOOR_EXPIRED_PT_RE = re.compile(
+    r"\besta\s+vaga\s+de\s+(\d{1,2})\s+de\s+([a-z]+)\.?\s+de\s+(\d{4})\b",
+    re.IGNORECASE,
+)
+_GLASSDOOR_EXPIRED_EN_MDY_RE = re.compile(
+    r"\bthis\s+job\s+from\s+([a-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})\b",
+    re.IGNORECASE,
+)
+_GLASSDOOR_EXPIRED_EN_DMY_RE = re.compile(
+    r"\bthis\s+job\s+from\s+(\d{1,2})\s+([a-z]+)\.?\s+(\d{4})\b",
+    re.IGNORECASE,
+)
+_RELATIVE_PT_RE = re.compile(
+    r"\b(?:(?:re)?publicad[ao]\s+|compartilhad[ao]\s+|anunciad[ao]\s+|postad[ao]\s+)?"
+    r"ha\s+(?:mais\s+de\s+)?(\d+)\s*\+?\s*(minutos?|horas?|dias?|semanas?|mes(?:es)?|anos?)\b",
+    re.IGNORECASE,
+)
+_RELATIVE_EN_RE = re.compile(
+    r"\b(?:(?:re)?posted\s+)?(\d+)\s*\+?\s*(minutes?|hours?|days?|weeks?|months?|years?)\s+ago\b",
+    re.IGNORECASE,
+)
+_RELATIVE_COMPACT_AGE_RE = re.compile(
+    r"^(?:(\d+)\s*\+?\s*(h|d|w|mo)\+?|(\d+)\s*(h|d|w|mo)\s*\+)$",
+    re.IGNORECASE,
+)
+_RELATIVE_TODAY_RE = re.compile(
+    r"^(?:hoje|agora(?:\s+mesmo)?|today|just\s+now)$",
+    re.IGNORECASE,
+)
+_RELATIVE_YESTERDAY_RE = re.compile(
+    r"^(?:ontem|yesterday)$",
+    re.IGNORECASE,
+)
+
+_GLASSDOOR_AGE_SELECTORS: tuple[str, ...] = (
+    "[data-test='job-age']",
+    "[data-test='detailAge']",
+    "[class*='JobDetails_jobAge']",
+)
+_GLASSDOOR_SIDEBAR_CARD_RE = re.compile(
+    r"(?:JobsList|JobCard|RecommendedJobs|SponsoredCard)",
+    re.IGNORECASE,
+)
+
+_MIN_DEDUP_JD_CHARS = 200
+_DEDUP_ACTIVE_STATUSES: tuple[JobStatus, ...] = (
+    JobStatus.APPLIED,
+    JobStatus.HITL_PENDING,
+    JobStatus.CV_READY,
+    JobStatus.TRIAGED_IN,
+    JobStatus.JD_FETCHED,
+)
+_DEDUP_STATUS_PRIORITY: dict[JobStatus, int] = {
+    JobStatus.APPLIED: 5,
+    JobStatus.HITL_PENDING: 4,
+    JobStatus.CV_READY: 3,
+    JobStatus.TRIAGED_IN: 2,
+    JobStatus.JD_FETCHED: 1,
+}
+
 _GLASSDOOR_HEADER_SELECTORS: tuple[str, ...] = (
     "[class*='JobDetails_jobDetailsHeader']",
     "[data-test='job-details-header']",
@@ -394,6 +571,9 @@ class ExtractedJobPage:
     company: str | None = None
     expired: bool = False
     expired_reason: str | None = None
+    posted_at: str | None = None
+    posted_at_source: str | None = None
+    expires_at: str | None = None
 
 
 @dataclass(slots=True)
@@ -401,6 +581,7 @@ class ExtractionReport:
     jobs_pending: int = 0
     jobs_fetched: int = 0
     jobs_triaged_out_title: int = 0
+    jobs_deduplicated: int = 0
     jobs_expired: int = 0
     jobs_failed: int = 0
     aborted_by_auth_block: bool = False
@@ -887,6 +1068,84 @@ def _parse_linkedin_page_title(raw_page_title: str) -> tuple[str | None, str | N
     return _clean_meta(core), None
 
 
+def _strip_accents(text: str) -> str:
+    return "".join(
+        ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch)
+    )
+
+
+def _extract_linkedin_sdui_pre_heading_lines(soup: BeautifulSoup) -> list[str]:
+    """Retorna linhas de ``<main>`` (ou ``<body>``) anteriores a 'Sobre a vaga' / 'About the job'."""
+    container = soup.find("main") or soup.select_one("[role='main']") or soup.body or soup
+    raw_lines = [
+        ln.strip()
+        for ln in clean_jd_text(container.get_text("\n", strip=True)).splitlines()
+        if ln.strip()
+    ]
+    if not raw_lines:
+        return []
+
+    jd_heading_idx = next(
+        (i for i, ln in enumerate(raw_lines) if ln.casefold() in _LINKEDIN_JD_HEADINGS),
+        None,
+    )
+    if jd_heading_idx is None:
+        exp_box = container.select_one("[data-testid='expandable-text-box']")
+        if exp_box is not None:
+            exp_lines = [
+                ln.strip()
+                for ln in clean_jd_text(exp_box.get_text("\n", strip=True)).splitlines()
+                if ln.strip()
+            ]
+            if exp_lines:
+                first_exp = exp_lines[0]
+                jd_heading_idx = next(
+                    (i for i, ln in enumerate(raw_lines) if ln == first_exp),
+                    None,
+                )
+    if jd_heading_idx is None or jd_heading_idx == 0:
+        return []
+
+    pre_lines: list[str] = []
+    for ln in raw_lines[:jd_heading_idx]:
+        low = ln.casefold()
+        if any(low.startswith(prefix) for prefix in _LINKEDIN_CONTACT_HEADINGS):
+            break
+        pre_lines.append(ln)
+    return pre_lines
+
+
+def _looks_like_linkedin_sdui_metadata(
+    cleaned: str,
+    *,
+    adjacent_meta_hint: bool = False,
+) -> bool:
+    if _LINKEDIN_SDUI_WORK_MODE_RE.match(cleaned):
+        return True
+    if _LINKEDIN_SDUI_EMPLOYMENT_TYPE_RE.match(cleaned):
+        return True
+    if len(cleaned) > 90 or any(ch in cleaned for ch in ("?", "!", ";", ":")):
+        return False
+    if ". " in cleaned or "..." in cleaned:
+        return False
+    words = cleaned.split()
+    if len(words) > 10:
+        return False
+    if _LINKEDIN_SDUI_COMMA_LOCATION_RE.match(cleaned):
+        return True
+    if _LINKEDIN_SDUI_LOCATION_GEO_RE.search(cleaned):
+        return True
+    if (
+        adjacent_meta_hint
+        and 2 <= len(cleaned) <= 65
+        and len(words) <= 6
+        and cleaned[0].isupper()
+        and not any(ch.isdigit() for ch in cleaned)
+    ):
+        return True
+    return False
+
+
 def _extract_linkedin_top_card_metadata(
     soup: BeautifulSoup,
     *,
@@ -894,7 +1153,7 @@ def _extract_linkedin_top_card_metadata(
     title: str | None = None,
     company: str | None = None,
 ) -> list[str]:
-    """Extrai cidade, modalidade e tipo de contrato do Top Card / JSON-LD do LinkedIn."""
+    """Extrai cidade, modalidade e tipo de contrato do Top Card / SDUI / JSON-LD do LinkedIn."""
     collected: list[str] = []
     seen_norms: set[str] = set()
     title_norm = _norm_simple(title)
@@ -930,6 +1189,39 @@ def _extract_linkedin_top_card_metadata(
                 for part in re.split(r"\s*[·•|]\s*", raw_line):
                     _try_add(part)
 
+    # Fallback para layout React/SDUI do LinkedIn logado (sem classes Ember .job-details-jobs-unified-top-card__*)
+    if not collected:
+        pre_lines = _extract_linkedin_sdui_pre_heading_lines(soup)
+        for line_idx, raw_line in enumerate(pre_lines):
+            next_line = pre_lines[line_idx + 1] if line_idx + 1 < len(pre_lines) else ""
+            next_is_meta_sep = next_line in {"·", "•", "|"} or bool(
+                _LINKEDIN_HEADER_NOISE_RE.search(next_line)
+            )
+            parts = [p for p in re.split(r"\s*[·•|]\s*", raw_line) if p.strip()]
+            for part_idx, part in enumerate(parts):
+                cleaned = " ".join(part.split()).strip(" ·•|-–—")
+                if len(cleaned) < 2:
+                    continue
+                low = cleaned.casefold()
+                if (
+                    low in _LINKEDIN_HEADER_NOISE_EXACT
+                    or low in _LINKEDIN_SDUI_UI_NOISE_EXACT
+                    or _LINKEDIN_HEADER_NOISE_RE.search(cleaned)
+                    or _LINKEDIN_TOP_CARD_NOISE_RE.search(cleaned)
+                ):
+                    continue
+                later_has_meta_noise = any(
+                    _LINKEDIN_HEADER_NOISE_RE.search(other.strip())
+                    for other in parts[part_idx + 1 :]
+                )
+                adjacent_hint = later_has_meta_noise or (
+                    part_idx == len(parts) - 1 and next_is_meta_sep
+                )
+                if _looks_like_linkedin_sdui_metadata(
+                    cleaned, adjacent_meta_hint=adjacent_hint
+                ):
+                    _try_add(cleaned)
+
     for ld_line in ld_meta_lines:
         # Evita duplicar localidade do JSON-LD quando o Top Card já trouxe a cidade.
         first_chunk = _norm_simple(ld_line.split(",", 1)[0])
@@ -938,6 +1230,332 @@ def _extract_linkedin_top_card_metadata(
         _try_add(ld_line)
 
     return collected
+
+
+# --------------------------------------------------------------------------- #
+# Extração de datas de publicação / expiração (posted_at, posted_at_source, expires_at)
+# --------------------------------------------------------------------------- #
+def _parse_iso_date(raw: str | None) -> str | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    match = _ISO_DATE_PREFIX_RE.match(cleaned)
+    if not match:
+        return None
+    try:
+        parsed = date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    except ValueError:
+        return None
+    return parsed.isoformat()
+
+
+def _parse_calendar_date_parts(
+    day_str: str, month_str: str, year_str: str
+) -> str | None:
+    month_key = _strip_accents(month_str).strip(".").casefold()
+    month_num = _MONTH_NAME_MAP.get(month_key)
+    if month_num is None:
+        return None
+    try:
+        parsed = date(int(year_str), month_num, int(day_str))
+    except ValueError:
+        return None
+    return parsed.isoformat()
+
+
+def _apply_relative_delta(
+    reference_dt: datetime, amount: int, unit_raw: str
+) -> str | None:
+    if amount < 0:
+        return None
+    unit = _strip_accents(unit_raw).casefold().strip()
+    if unit in {"minuto", "minutos", "minute", "minutes"}:
+        target = reference_dt - timedelta(minutes=amount)
+    elif unit in {"hora", "horas", "hour", "hours", "h"}:
+        target = reference_dt - timedelta(hours=amount)
+    elif unit in {"dia", "dias", "day", "days", "d"}:
+        target = reference_dt - timedelta(days=amount)
+    elif unit in {"semana", "semanas", "week", "weeks", "w"}:
+        target = reference_dt - timedelta(weeks=amount)
+    elif unit in {"mes", "meses", "month", "months", "mo"}:
+        target = reference_dt - timedelta(days=30 * amount)
+    elif unit in {"ano", "anos", "year", "years"}:
+        target = reference_dt - timedelta(days=365 * amount)
+    else:
+        return None
+    return target.date().isoformat()
+
+
+def parse_relative_date_to_iso(
+    text: str | None,
+    *,
+    reference_dt: datetime | None = None,
+) -> str | None:
+    """Converte uma idade relativa (PT/EN/Glassdoor compacto) para data ISO ``YYYY-MM-DD``."""
+    if not text or not text.strip():
+        return None
+    ref = reference_dt or utcnow()
+    cleaned = " ".join(_strip_accents(text).split()).strip(" ·•|-–—")
+    if not cleaned:
+        return None
+
+    if _RELATIVE_TODAY_RE.match(cleaned):
+        return ref.date().isoformat()
+    if _RELATIVE_YESTERDAY_RE.match(cleaned):
+        return (ref - timedelta(days=1)).date().isoformat()
+
+    if m := _RELATIVE_PT_RE.search(cleaned):
+        return _apply_relative_delta(ref, int(m.group(1)), m.group(2))
+    if m := _RELATIVE_EN_RE.search(cleaned):
+        return _apply_relative_delta(ref, int(m.group(1)), m.group(2))
+    if m := _RELATIVE_COMPACT_AGE_RE.match(cleaned):
+        num = m.group(1) or m.group(3)
+        unit = m.group(2) or m.group(4)
+        if num and unit:
+            return _apply_relative_delta(ref, int(num), unit)
+    return None
+
+
+def _extract_json_ld_dates(soup: BeautifulSoup) -> tuple[str | None, str | None]:
+    for script in soup.find_all("script", attrs={"type": re.compile(r"ld\+json", re.I)}):
+        raw = script.string or script.get_text()
+        if not raw or not raw.strip():
+            continue
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        for item in _iter_ld_objects(payload):
+            kind = item.get("@type")
+            types = {str(t).lower() for t in (kind if isinstance(kind, list) else [kind])}
+            if "jobposting" not in types:
+                continue
+            posted = _parse_iso_date(item.get("datePosted"))
+            expires = _parse_iso_date(item.get("validThrough"))
+            if posted or expires:
+                return posted, expires
+    return None, None
+
+
+def _extract_gupy_dates(text: str) -> tuple[str | None, str | None]:
+    normalized = " ".join(_strip_accents(text).split())
+    posted: str | None = None
+    expires: str | None = None
+    if m := _GUPY_PUBLISHED_RE.search(normalized):
+        posted = _parse_calendar_date_parts(m.group(1), m.group(2), m.group(3))
+    if m := _GUPY_EXPIRES_RE.search(normalized):
+        expires = _parse_calendar_date_parts(m.group(1), m.group(2), m.group(3))
+    return posted, expires
+
+
+def _extract_glassdoor_expired_date(text: str) -> str | None:
+    normalized = " ".join(_strip_accents(text).split())
+    if m := _GLASSDOOR_EXPIRED_PT_RE.search(normalized):
+        return _parse_calendar_date_parts(m.group(1), m.group(2), m.group(3))
+    if m := _GLASSDOOR_EXPIRED_EN_MDY_RE.search(normalized):
+        return _parse_calendar_date_parts(m.group(2), m.group(1), m.group(3))
+    if m := _GLASSDOOR_EXPIRED_EN_DMY_RE.search(normalized):
+        return _parse_calendar_date_parts(m.group(1), m.group(2), m.group(3))
+    return None
+
+
+def _is_inside_glassdoor_sidebar(node: Any) -> bool:
+    for parent in node.parents:
+        classes = parent.get("class")
+        if not classes:
+            continue
+        joined = " ".join(classes) if isinstance(classes, list) else str(classes)
+        if _GLASSDOOR_SIDEBAR_CARD_RE.search(joined):
+            return True
+    return False
+
+
+def _extract_glassdoor_relative_date(
+    soup: BeautifulSoup, reference_dt: datetime
+) -> str | None:
+    scopes: list[Any] = []
+    for header_sel in _GLASSDOOR_HEADER_SELECTORS:
+        header = soup.select_one(header_sel)
+        if header is not None:
+            scopes.append(header)
+    main_node = soup.find("main")
+    if main_node is not None and main_node not in scopes:
+        scopes.append(main_node)
+    scopes.append(soup)
+
+    for scope in scopes:
+        for sel in _GLASSDOOR_AGE_SELECTORS:
+            for node in scope.select(sel):
+                if scope is soup and _is_inside_glassdoor_sidebar(node):
+                    continue
+                txt = " ".join(node.get_text(" ", strip=True).split())
+                parsed = parse_relative_date_to_iso(txt, reference_dt=reference_dt)
+                if parsed:
+                    return parsed
+
+    # Fallback para texto dentro do cabeçalho do Glassdoor (ex.: span com "2d" ou "há 3 dias")
+    for header_sel in _GLASSDOOR_HEADER_SELECTORS:
+        header = soup.select_one(header_sel)
+        if header is None:
+            continue
+        for raw_line in header.get_text("\n", strip=True).splitlines():
+            for part in re.split(r"\s*[·•|]\s*", raw_line):
+                parsed = parse_relative_date_to_iso(part, reference_dt=reference_dt)
+                if parsed:
+                    return parsed
+    return None
+
+
+def _extract_linkedin_relative_date(
+    soup: BeautifulSoup, reference_dt: datetime
+) -> str | None:
+    for selector in _LINKEDIN_TOP_CARD_SELECTORS:
+        for node in soup.select(selector):
+            for raw_line in node.get_text("\n", strip=True).splitlines():
+                for part in re.split(r"\s*[·•|]\s*", raw_line):
+                    parsed = parse_relative_date_to_iso(part, reference_dt=reference_dt)
+                    if parsed:
+                        return parsed
+
+    for raw_line in _extract_linkedin_sdui_pre_heading_lines(soup):
+        for part in re.split(r"\s*[·•|]\s*", raw_line):
+            parsed = parse_relative_date_to_iso(part, reference_dt=reference_dt)
+            if parsed:
+                return parsed
+    return None
+
+
+def extract_job_dates_from_html(
+    html: str,
+    *,
+    platform: SourcePlatform = SourcePlatform.OTHER,
+    banner_text: str = "",
+    visible_text: str = "",
+    reference_dt: datetime | None = None,
+) -> tuple[str | None, str | None, str | None]:
+    """Extrai ``(posted_at, posted_at_source, expires_at)`` em ISO ``YYYY-MM-DD``.
+
+    Prioridade:
+    1. JSON-LD ``JobPosting`` (``datePosted`` -> ``json_ld``, ``validThrough`` -> ``expires_at``)
+    2. Gupy DOM exato (``Publicada em ...`` -> ``dom_exact``, ``Inscrições abertas até ...`` -> ``expires_at``)
+    3. Glassdoor banner expirado (``dom_exact``) ou idade relativa (``dom_relative``)
+    4. LinkedIn Top Card / ``<main>`` pré-'Sobre a vaga' (``dom_relative``)
+    """
+    ref_dt = reference_dt or utcnow()
+    soup = BeautifulSoup(html, "lxml")
+
+    posted_at: str | None = None
+    posted_at_source: str | None = None
+    expires_at: str | None = None
+
+    # 1) JSON-LD (maior prioridade)
+    ld_posted, ld_expires = _extract_json_ld_dates(soup)
+    if ld_posted:
+        posted_at = ld_posted
+        posted_at_source = "json_ld"
+    if ld_expires:
+        expires_at = ld_expires
+
+    for tag in soup.select(_STRUCTURAL_NOISE_SELECTORS):
+        tag.decompose()
+
+    dom_text = clean_jd_text(soup.get_text("\n", strip=True))
+    combined_text = "\n".join(part for part in (banner_text, visible_text, dom_text) if part)
+
+    # 2) Gupy (datas exatas no DOM)
+    if platform is SourcePlatform.GUPY or (posted_at is None or expires_at is None):
+        gupy_posted, gupy_expires = _extract_gupy_dates(combined_text)
+        if posted_at is None and gupy_posted:
+            posted_at = gupy_posted
+            posted_at_source = "dom_exact"
+        if expires_at is None and gupy_expires:
+            expires_at = gupy_expires
+
+    # 3) Glassdoor: banner de vaga expirada (dom_exact) ou idade relativa (dom_relative)
+    if posted_at is None:
+        gd_expired = _extract_glassdoor_expired_date(combined_text)
+        if gd_expired:
+            posted_at = gd_expired
+            posted_at_source = "dom_exact"
+
+    if posted_at is None and platform is SourcePlatform.GLASSDOOR:
+        gd_rel = _extract_glassdoor_relative_date(soup, ref_dt)
+        if gd_rel:
+            posted_at = gd_rel
+            posted_at_source = "dom_relative"
+
+    # 4) LinkedIn: idade relativa no Top Card ou <main> antes de "Sobre a vaga" / "About the job"
+    if posted_at is None and platform is SourcePlatform.LINKEDIN:
+        li_rel = _extract_linkedin_relative_date(soup, ref_dt)
+        if li_rel:
+            posted_at = li_rel
+            posted_at_source = "dom_relative"
+
+    return posted_at, posted_at_source, expires_at
+
+
+# --------------------------------------------------------------------------- #
+# Deduplicação por JD exata (mesma empresa + SHA-256 da JD normalizada)
+# --------------------------------------------------------------------------- #
+def normalize_company_for_dedup(company: str | None) -> str:
+    if not company:
+        return ""
+    stripped = _strip_accents(company)
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]+", " ", stripped.casefold())).strip()
+
+
+def normalize_jd_for_dedup(raw_jd: str | None) -> str:
+    if not raw_jd:
+        return ""
+    cleaned = clean_jd_text(raw_jd)
+    return re.sub(r"\s+", " ", cleaned).strip().casefold()
+
+
+def compute_jd_hash(raw_jd: str | None) -> str | None:
+    """Retorna SHA-256 da ``raw_jd`` normalizada quando comprimento >= 200 chars."""
+    normalized = normalize_jd_for_dedup(raw_jd)
+    if len(normalized) < _MIN_DEDUP_JD_CHARS:
+        return None
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def find_exact_jd_duplicate(
+    repository: JobRepository,
+    *,
+    job_id: str,
+    company: str | None,
+    raw_jd: str | None,
+) -> JobPosting | None:
+    """Procura vaga ativa/avançada distinta com mesma empresa normalizada e SHA-256 exato da JD."""
+    company_norm = normalize_company_for_dedup(company)
+    if not company_norm:
+        return None
+    jd_hash = compute_jd_hash(raw_jd)
+    if jd_hash is None:
+        return None
+    if not hasattr(repository, "list_by_status"):
+        return None
+
+    existing_jobs = repository.list_by_status(*_DEDUP_ACTIVE_STATUSES)
+    matches: list[JobPosting] = []
+    for existing in existing_jobs:
+        if existing.id == job_id:
+            continue
+        if normalize_company_for_dedup(existing.company) != company_norm:
+            continue
+        if compute_jd_hash(existing.raw_jd) == jd_hash:
+            matches.append(existing)
+
+    if not matches:
+        return None
+
+    matches.sort(
+        key=lambda j: (_DEDUP_STATUS_PRIORITY.get(j.status, 0), j.created_at),
+        reverse=True,
+    )
+    return matches[0]
 
 
 def _prepend_missing_lines(cleaned_jd: str, extra_lines: list[str]) -> str:
@@ -1311,7 +1929,19 @@ class JDExtractor:
             if extracted.expired:
                 if extracted.title or extracted.company:
                     repository.update_details(
-                        job.id, title=extracted.title, company=extracted.company
+                        job.id,
+                        title=extracted.title,
+                        company=extracted.company,
+                        posted_at=extracted.posted_at,
+                        posted_at_source=extracted.posted_at_source,
+                        expires_at=extracted.expires_at,
+                    )
+                elif extracted.posted_at or extracted.expires_at:
+                    repository.update_job_dates(
+                        job.id,
+                        posted_at=extracted.posted_at,
+                        posted_at_source=extracted.posted_at_source,
+                        expires_at=extracted.expires_at,
                     )
                 repository.update_status(job.id, JobStatus.EXPIRED)
                 report.jobs_expired += 1
@@ -1321,6 +1951,8 @@ class JDExtractor:
                         "job_id": job.id,
                         "canonical_url": job.canonical_url,
                         "reason": extracted.expired_reason,
+                        "posted_at": extracted.posted_at,
+                        "posted_at_source": extracted.posted_at_source,
                     },
                 )
                 continue
@@ -1356,6 +1988,9 @@ class JDExtractor:
                     status=JobStatus.TRIAGED_OUT,
                     match_score=0.0,
                     triage_reasoning=note,
+                    posted_at=extracted.posted_at,
+                    posted_at_source=extracted.posted_at_source,
+                    expires_at=extracted.expires_at,
                 )
                 report.jobs_triaged_out_title += 1
                 logger.info(
@@ -1370,11 +2005,49 @@ class JDExtractor:
                 )
                 continue
 
+            effective_company = extracted.company or job.company
+            duplicate = find_exact_jd_duplicate(
+                repository,
+                job_id=job.id,
+                company=effective_company,
+                raw_jd=extracted.raw_jd,
+            )
+            if duplicate is not None:
+                dup_note = (
+                    f"Duplicata exata da vaga {duplicate.id[:12]} ({duplicate.status.value})"
+                )
+                repository.save_extracted_jd(
+                    job.id,
+                    raw_jd=extracted.raw_jd,
+                    title=extracted.title,
+                    company=extracted.company,
+                    status=JobStatus.TRIAGED_OUT,
+                    match_score=0.0,
+                    triage_reasoning=dup_note,
+                    posted_at=extracted.posted_at,
+                    posted_at_source=extracted.posted_at_source,
+                    expires_at=extracted.expires_at,
+                )
+                report.jobs_deduplicated += 1
+                logger.info(
+                    "vaga duplicada exata descartada na extração (TRIAGED_OUT)",
+                    extra={
+                        "job_id": job.id,
+                        "duplicate_of": duplicate.id,
+                        "duplicate_status": duplicate.status.value,
+                        "company": effective_company,
+                    },
+                )
+                continue
+
             repository.save_extracted_jd(
                 job.id,
                 raw_jd=extracted.raw_jd,
                 title=extracted.title,
                 company=extracted.company,
+                posted_at=extracted.posted_at,
+                posted_at_source=extracted.posted_at_source,
+                expires_at=extracted.expires_at,
             )
             report.jobs_fetched += 1
             logger.info(
@@ -1385,6 +2058,9 @@ class JDExtractor:
                     "title": extracted.title,
                     "company": extracted.company,
                     "jd_chars": len(extracted.raw_jd),
+                    "posted_at": extracted.posted_at,
+                    "posted_at_source": extracted.posted_at_source,
+                    "expires_at": extracted.expires_at,
                 },
             )
 
@@ -1462,6 +2138,13 @@ class JDExtractor:
             html, platform=job.source_platform
         )
         visible_body = clean_jd_text(probes.get("body_text") or raw_jd)
+        banner_text = str(probes.get("banner_text") or "")
+        posted_at, posted_at_source, expires_at = extract_job_dates_from_html(
+            html,
+            platform=job.source_platform,
+            banner_text=banner_text,
+            visible_text=visible_body,
+        )
 
         block_reason = detect_auth_block(
             final_url=final_url,
@@ -1507,7 +2190,7 @@ class JDExtractor:
         expired_reason = detect_expired_job(
             visible_body,
             http_status=http_status,
-            banner_text=str(probes.get("banner_text") or ""),
+            banner_text=banner_text,
         )
         if expired_reason is not None:
             return ExtractedJobPage(
@@ -1516,6 +2199,9 @@ class JDExtractor:
                 company=company,
                 expired=True,
                 expired_reason=expired_reason,
+                posted_at=posted_at,
+                posted_at_source=posted_at_source,
+                expires_at=expires_at,
             )
 
         if http_status is not None and http_status >= 400 and len(raw_jd) < _MIN_JD_CHARS:
@@ -1552,7 +2238,14 @@ class JDExtractor:
                 f"descrição extraída muito curta ({len(raw_jd)} caracteres) em {final_url}"
             )
 
-        return ExtractedJobPage(raw_jd=raw_jd, title=title, company=company)
+        return ExtractedJobPage(
+            raw_jd=raw_jd,
+            title=title,
+            company=company,
+            posted_at=posted_at,
+            posted_at_source=posted_at_source,
+            expires_at=expires_at,
+        )
 
     @staticmethod
     async def _reset_page(
