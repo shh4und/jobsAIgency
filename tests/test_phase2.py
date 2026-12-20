@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sqlite3
 import sys
 import tempfile
@@ -116,12 +117,13 @@ class _LocalTestServer:
 # --------------------------------------------------------------------------- #
 class TestConfigAndTitlePatterns(unittest.TestCase):
     def test_headless_defaults_to_false(self) -> None:
-        clean_settings = Settings(
-            _env_file=None,
-            OPENROUTER_API_KEY="sk-test",
-            BROWSER_AGENT_MODEL="test/model",
-            CHROMIUM_USER_DATA_DIR="/tmp/chrome-test",
-        )
+        with patch.dict(os.environ, {}, clear=True):
+            clean_settings = Settings(
+                _env_file=None,
+                OPENROUTER_API_KEY="sk-test",
+                BROWSER_AGENT_MODEL="test/model",
+                CHROMIUM_USER_DATA_DIR="/tmp/chrome-test",
+            )
         self.assertFalse(clean_settings.HEADLESS)
         self.assertEqual(clean_settings.GMAIL_QUERY, "label:vagas is:unread")
         self.assertEqual(clean_settings.RESUMEMATCHER_PROMPT_ID, "nudge")

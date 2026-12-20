@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -395,6 +396,16 @@ class TestGupyPromptGuidance(unittest.TestCase):
 
 
 class TestApplyGuardrailsRealAgentIntegration(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        env_snapshot = os.environ.copy()
+
+        def _restore_environ() -> None:
+            os.environ.clear()
+            os.environ.update(env_snapshot)
+
+        self.addCleanup(_restore_environ)
+
     def _make_fake_browser(self) -> object:
         from browser_use import Browser
 
