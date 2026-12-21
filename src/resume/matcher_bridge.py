@@ -36,6 +36,7 @@ import subprocess
 import sys
 import time
 import zipfile
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -49,9 +50,11 @@ from playwright.async_api import Error as PlaywrightError
 
 from src.config import (
     DEFAULT_TITLE_EXCLUDE_PATTERNS,
+    CandidateProfile,
     JobPosting,
     JobStatus,
     Settings,
+    load_profile,
     match_excluded_title,
 )
 from src.db import JobRepository, record_usage_best_effort
@@ -68,7 +71,9 @@ _MD_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _MD_ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
 
 _HEADLINE_PREFIX_RE = re.compile(
-    r"^(?:\[[^\]]+\]\s*|(?:vaga|oportunidade|cargo|role|position)\s*[:\-–—]\s*)+",
+    r"^(?:\[[^\]]+\]\s*|"
+    r"(?:vaga|oportunidade|cargo|role|position|ti|it|tech|tecnologia|engenharia)"
+    r"\s*[:\-–—|]\s*)+",
     re.IGNORECASE,
 )
 _HEADLINE_PAREN_META_RE = re.compile(
@@ -570,16 +575,273 @@ def detect_job_language(title: str | None, raw_jd: str | None) -> Literal["pt", 
     return "pt"
 
 
+_HEADLINE_ACRONYM_CASE: dict[str, str] = {
+    "ai": "AI",
+    "ia": "IA",
+    "ml": "ML",
+    "llm": "LLM",
+    "llms": "LLMs",
+    "api": "API",
+    "apis": "APIs",
+    "aws": "AWS",
+    "gcp": "GCP",
+    "sql": "SQL",
+    "nosql": "NoSQL",
+    "html": "HTML",
+    "css": "CSS",
+    "ui": "UI",
+    "ux": "UX",
+    "qa": "QA",
+    "sre": "SRE",
+    "ci": "CI",
+    "cd": "CD",
+    "fde": "FDE",
+    "mcp": "MCP",
+    "rest": "REST",
+    "http": "HTTP",
+    "php": "PHP",
+    "c#": "C#",
+    "c++": "C++",
+    "ios": "iOS",
+    "go": "Go",
+    "sw": "SW",
+    "bi": "BI",
+    "etl": "ETL",
+    "erp": "ERP",
+    "crm": "CRM",
+    "sdk": "SDK",
+    "cli": "CLI",
+    "pl": "PL",
+    "jr": "Jr",
+    "sr": "Sr",
+    "devops": "DevOps",
+    "fullstack": "Full Stack",
+    "backend": "Backend",
+    "frontend": "Frontend",
+    "node.js": "Node.js",
+    "nodejs": "Node.js",
+    "next.js": "Next.js",
+    "nextjs": "Next.js",
+    "nest.js": "Nest.js",
+    "nestjs": "NestJS",
+    "vue.js": "Vue.js",
+    "fastapi": "FastAPI",
+    "postgresql": "PostgreSQL",
+    "mysql": "MySQL",
+    "sqlite": "SQLite",
+    "typescript": "TypeScript",
+    "javascript": "JavaScript",
+    "graphql": "GraphQL",
+    "pytorch": "PyTorch",
+    "tensorflow": "TensorFlow",
+    "mongodb": "MongoDB",
+    "github": "GitHub",
+    "dotnet": ".NET",
+    ".net": ".NET",
+}
+_HEADLINE_LOWER_CONNECTORS: frozenset[str] = frozenset(
+    {"de", "da", "do", "das", "dos", "e", "em", "para", "com", "of", "and", "for", "in", "with", "to"}
+)
+_KNOWN_HEADLINE_TECH_ALIASES: dict[str, tuple[str, ...]] = {
+    "python": ("python",),
+    "go": ("go", "golang"),
+    "golang": ("go", "golang"),
+    "java": ("java",),
+    "rust": ("rust",),
+    "typescript": ("typescript", "ts"),
+    "javascript": ("javascript", "js"),
+    "node": ("node.js", "nodejs", "node"),
+    "node.js": ("node.js", "nodejs", "node"),
+    "nodejs": ("node.js", "nodejs", "node"),
+    "react": ("react", "react.js", "reactjs"),
+    "next.js": ("next.js", "nextjs"),
+    "nextjs": ("next.js", "nextjs"),
+    "vue": ("vue", "vue.js", "vuejs", "vue 3"),
+    "vue.js": ("vue", "vue.js", "vuejs", "vue 3"),
+    "nest.js": ("nest.js", "nestjs"),
+    "nestjs": ("nest.js", "nestjs"),
+    "fastapi": ("fastapi",),
+    "flask": ("flask",),
+    "django": ("django",),
+    "spring": ("spring", "spring boot"),
+    "ruby": ("ruby",),
+    "rails": ("rails", "ruby on rails"),
+    "angular": ("angular",),
+    "kotlin": ("kotlin",),
+    "swift": ("swift",),
+    "flutter": ("flutter",),
+    "dart": ("dart",),
+    "c#": ("c#", "csharp"),
+    ".net": (".net", "dotnet"),
+    "dotnet": (".net", "dotnet"),
+    "c++": ("c++", "cpp"),
+    "elixir": ("elixir",),
+    "scala": ("scala",),
+    "php": ("php",),
+    "laravel": ("laravel",),
+    "symfony": ("symfony",),
+    "wordpress": ("wordpress",),
+    "drupal": ("drupal",),
+    "docker": ("docker",),
+    "kubernetes": ("kubernetes", "k8s"),
+    "k8s": ("kubernetes", "k8s"),
+    "aws": ("aws", "amazon web services"),
+    "aws bedrock": ("aws bedrock", "bedrock"),
+    "gcp": ("gcp", "google cloud", "google cloud platform"),
+    "azure": ("azure", "microsoft azure"),
+    "terraform": ("terraform",),
+    "bicep": ("bicep",),
+    "ansible": ("ansible",),
+    "postgresql": ("postgresql", "postgres"),
+    "postgres": ("postgresql", "postgres"),
+    "mysql": ("mysql",),
+    "sqlite": ("sqlite",),
+    "sql server": ("sql server", "mssql"),
+    "oracle": ("oracle",),
+    "mongodb": ("mongodb", "mongo"),
+    "redis": ("redis",),
+    "elasticsearch": ("elasticsearch",),
+    "kafka": ("kafka",),
+    "rabbitmq": ("rabbitmq",),
+    "graphql": ("graphql",),
+    "spark": ("spark", "pyspark", "apache spark"),
+    "airflow": ("airflow",),
+    "snowflake": ("snowflake",),
+    "databricks": ("databricks",),
+    "sap": ("sap",),
+    "abap": ("abap",),
+    "salesforce": ("salesforce",),
+    "mulesoft": ("mulesoft",),
+    "boomi": ("boomi",),
+    "langchain": ("langchain",),
+    "langgraph": ("langgraph",),
+    "crewai": ("crewai",),
+    "pytorch": ("pytorch",),
+    "tensorflow": ("tensorflow",),
+    "pandas": ("pandas",),
+    "solidity": ("solidity",),
+    "cobol": ("cobol",),
+    "delphi": ("delphi",),
+    "jquery": ("jquery",),
+    "rag": ("rag",),
+}
+
+
+def _strip_accents_lower(text: str) -> str:
+    return "".join(
+        ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch)
+    ).casefold()
+
+
+def _contains_tech_term(text: str, term: str) -> bool:
+    cleaned = term.strip()
+    if not cleaned:
+        return False
+    haystack = _strip_accents_lower(text)
+    needle = _strip_accents_lower(cleaned)
+    pattern = rf"(?<![a-z0-9_+#.]){re.escape(needle)}(?![a-z0-9_+#])"
+    return re.search(pattern, haystack) is not None
+
+
+def _resolve_gender_markers(text: str, gender_identity: str | None) -> str:
+    if not gender_identity:
+        return text
+    g = gender_identity.strip().casefold()
+    if g in {"homem_cis", "homem_trans"}:
+        out = re.sub(r"([A-Za-zÀ-ÿ]+?)[aA]\s*\(\s*o\s*\)", r"\1o", text)
+        out = re.sub(r"\s*\(\s*(?:a|o|a/o|o/a)\s*\)", "", out, flags=re.IGNORECASE)
+        return " ".join(out.split())
+    if g in {"mulher_cis", "mulher_trans"}:
+        out = re.sub(r"([A-Za-zÀ-ÿ]+?)[oO]\s*\(\s*a\s*\)", r"\1a", text)
+        out = re.sub(
+            r"([A-Za-zÀ-ÿ]+?)(?<![aA])\s*\(\s*a\s*\)",
+            r"\1a",
+            out,
+            flags=re.IGNORECASE,
+        )
+        out = re.sub(r"\s*\(\s*(?:a|o|a/o|o/a)\s*\)", "", out, flags=re.IGNORECASE)
+        return " ".join(out.split())
+    out = re.sub(r"\s*\(\s*(?:a|o|a/o|o/a)\s*\)", "", text, flags=re.IGNORECASE)
+    return " ".join(out.split())
+
+
+def _normalize_all_caps_headline(text: str) -> str:
+    letters = [ch for ch in text if ch.isalpha()]
+    if len(letters) < 4:
+        return text
+    upper_count = sum(1 for ch in letters if ch.isupper())
+    if upper_count / len(letters) < 0.85:
+        return text
+
+    def _cap_piece(piece: str, *, is_first: bool) -> str:
+        low = piece.casefold()
+        if low in _HEADLINE_ACRONYM_CASE:
+            return _HEADLINE_ACRONYM_CASE[low]
+        if not is_first and low in _HEADLINE_LOWER_CONNECTORS:
+            return low
+        return piece[:1].upper() + piece[1:].lower() if piece else piece
+
+    tokens = text.split()
+    out_tokens: list[str] = []
+    for idx, tok in enumerate(tokens):
+        low_tok = tok.casefold()
+        if low_tok in _HEADLINE_ACRONYM_CASE:
+            out_tokens.append(_HEADLINE_ACRONYM_CASE[low_tok])
+            continue
+        subparts = re.split(r"([/\-()])", tok)
+        rebuilt = "".join(
+            part
+            if part in {"/", "-", "(", ")"} or not part
+            else _cap_piece(part, is_first=(idx == 0 and sub_idx == 0))
+            for sub_idx, part in enumerate(subparts)
+        )
+        out_tokens.append(rebuilt)
+    return " ".join(out_tokens)
+
+
+def _headline_has_disallowed_tech(
+    candidate: str,
+    *,
+    never_claim_skills: Sequence[str] = (),
+    allowed_skills: Sequence[str] = (),
+) -> bool:
+    for forbidden in never_claim_skills:
+        if isinstance(forbidden, str) and forbidden.strip():
+            if _contains_tech_term(candidate, forbidden):
+                return True
+
+    if not allowed_skills:
+        return False
+
+    allowed_corpus = " | ".join(
+        s.strip() for s in allowed_skills if isinstance(s, str) and s.strip()
+    )
+    if not allowed_corpus:
+        return False
+
+    for tech_token, aliases in _KNOWN_HEADLINE_TECH_ALIASES.items():
+        if not _contains_tech_term(candidate, tech_token):
+            continue
+        if not any(_contains_tech_term(allowed_corpus, alias) for alias in aliases):
+            return True
+    return False
+
+
 def sanitize_headline_title(
     raw_title: str | None,
     *,
     company: str | None = None,
     exclude_patterns: Sequence[str] = DEFAULT_TITLE_EXCLUDE_PATTERNS,
+    gender_identity: str | None = None,
+    never_claim_skills: Sequence[str] = (),
+    allowed_skills: Sequence[str] = (),
 ) -> str | None:
     """Higieniza um título de vaga para uso seguro como ``personalInfo.title``.
 
-    Remove metadados de modalidade/localidade/salário/prefixos de portal/nome da empresa
-    e rejeita títulos sujos, longos demais (frases promocionais) ou de senioridade/área excluída.
+    Remove metadados de modalidade/localidade/salário/prefixos de portal/departamento/empresa,
+    resolve flexão de gênero ``(a)/(o)`` conforme ``gender_identity``, normaliza CAPS LOCK
+    e rejeita títulos sujos, longos demais, de senioridade/área excluída ou contendo
+    tecnologias proibidas (``never_claim_skills``) ou ausentes de ``allowed_skills``.
     """
     if not raw_title or not raw_title.strip():
         return None
@@ -615,8 +877,10 @@ def sanitize_headline_title(
             break
         candidate = updated
 
+    candidate = _resolve_gender_markers(candidate, gender_identity)
     candidate = candidate.strip(" \t-–—|/,:")
     candidate = " ".join(candidate.split())
+    candidate = _normalize_all_caps_headline(candidate)
 
     if len(candidate) < 3 or len(candidate) > 65:
         return None
@@ -627,6 +891,12 @@ def sanitize_headline_title(
     if _HEADLINE_INVALID_CONTENT_RE.search(candidate):
         return None
     if match_excluded_title(candidate, exclude_patterns) is not None:
+        return None
+    if _headline_has_disallowed_tech(
+        candidate,
+        never_claim_skills=never_claim_skills,
+        allowed_skills=allowed_skills,
+    ):
         return None
     return candidate
 
@@ -1177,11 +1447,15 @@ class ResumeMatcherBridge:
         self,
         settings: Settings,
         *,
+        profile: CandidateProfile | None = None,
         http_client: httpx.AsyncClient | None = None,
         frontend_http_client: httpx.AsyncClient | None = None,
         proxy_http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self._settings = settings
+        self._profile: CandidateProfile | None = profile
+        self._profile_loaded: bool = profile is not None
+        self._synced_content_language: str | None = None
         self._base_url = settings.RESUMEMATCHER_URL.rstrip("/")
         self._frontend_url = settings.RESUMEMATCHER_FRONTEND_URL.rstrip("/")
         proxy_parts = urlsplit(settings.OPENROUTER_PROXY_URL.strip())
@@ -1213,6 +1487,30 @@ class ResumeMatcherBridge:
         self._playwright: Playwright | None = None
         self._pdf_browser: Browser | None = None
         self._seen_usage_gen_ids: set[str] = set()
+
+    def _get_profile(self) -> CandidateProfile | None:
+        if not self._profile_loaded:
+            self._profile_loaded = True
+            profile_path = getattr(self._settings, "PROFILE_PATH", None)
+            if profile_path is not None and profile_path.exists():
+                try:
+                    self._profile = load_profile(profile_path)
+                except Exception as exc:
+                    logger.debug(
+                        "perfil indisponível para guardrails da ponte Resume-Matcher",
+                        extra={"profile_path": str(profile_path), "error": str(exc)[:200]},
+                    )
+        return self._profile
+
+    def _headline_guard_kwargs(self) -> dict[str, Any]:
+        profile = self._get_profile()
+        if profile is None:
+            return {}
+        return {
+            "gender_identity": profile.diversity.gender_identity,
+            "never_claim_skills": tuple(profile.strict_constraints.never_claim_skills),
+            "allowed_skills": tuple(s.name for s in profile.tech_stack.skills),
+        }
 
     def _proxy_usage_log_path(self) -> Path:
         return self._settings.DATA_DIR / "openrouter_proxy_usage.jsonl"
@@ -1724,6 +2022,41 @@ class ResumeMatcherBridge:
             json={"default_prompt_id": desired},
         )
 
+    async def _sync_content_language(self, lang: Literal["pt", "en"]) -> None:
+        """Sincroniza ``content_language`` no Resume-Matcher conforme o idioma da vaga (D3)."""
+        desired = "en" if str(lang).lower().startswith("en") else "pt"
+        if self._synced_content_language == desired:
+            return
+        try:
+            resp = await self._http.get("/api/v1/config/language", timeout=5.0)
+        except httpx.HTTPError:
+            return
+        if resp.status_code != 200:
+            return
+        try:
+            current = resp.json()
+        except ValueError:
+            return
+        if not isinstance(current, dict):
+            return
+        if str(current.get("content_language") or "").strip().lower() == desired:
+            self._synced_content_language = desired
+            return
+
+        logger.info(
+            "atualizando content_language do Resume-Matcher",
+            extra={
+                "previous_content_language": current.get("content_language"),
+                "content_language": desired,
+            },
+        )
+        await self._request_json(
+            "PUT",
+            "/api/v1/config/language",
+            json={"content_language": desired},
+        )
+        self._synced_content_language = desired
+
     # ------------------------------------------------------------------ #
     # Sincronização do currículo base (data/base_cv.md)
     # ------------------------------------------------------------------ #
@@ -1906,15 +2239,23 @@ class ResumeMatcherBridge:
                 raise ResumeMatcherError("resposta de /api/v1/jobs/upload sem job_id")
             rm_job_id = str(rm_job_ids[0])
 
+            await self._sync_content_language(effective_lang)
+
             prompt_id = self._settings.RESUMEMATCHER_PROMPT_ID
+            improve_payload: dict[str, Any] = {
+                "resume_id": master_resume_id,
+                "job_id": rm_job_id,
+                "prompt_id": prompt_id,
+            }
+            profile = self._get_profile()
+            if profile is not None and profile.strict_constraints.never_claim_skills:
+                improve_payload["forbidden_skills"] = list(
+                    profile.strict_constraints.never_claim_skills
+                )
             improved = await self._request_json(
                 "POST",
                 "/api/v1/resumes/improve",
-                json={
-                    "resume_id": master_resume_id,
-                    "job_id": rm_job_id,
-                    "prompt_id": prompt_id,
-                },
+                json=improve_payload,
             )
             data = improved.get("data") or {}
             tailored_resume_id = data.get("resume_id")
@@ -1935,10 +2276,12 @@ class ResumeMatcherBridge:
                         stored_resume = fetched["processed_resume"]
 
             extracted_role: str | None = None
+            headline_guards = self._headline_guard_kwargs()
             if not sanitize_headline_title(
                 job.title,
                 company=job.company,
                 exclude_patterns=self._settings.TITLE_EXCLUDE_PATTERNS,
+                **headline_guards,
             ):
                 extracted_role = await self._try_fetch_job_role(rm_job_id)
             headline_applied = await self._try_update_headline(
@@ -2068,11 +2411,13 @@ class ResumeMatcherBridge:
             return None
 
         target_headline: str | None = None
+        headline_guards = self._headline_guard_kwargs()
         for candidate in (fallback_title, extracted_role):
             cleaned = sanitize_headline_title(
                 candidate,
                 company=company,
                 exclude_patterns=self._settings.TITLE_EXCLUDE_PATTERNS,
+                **headline_guards,
             )
             if cleaned:
                 target_headline = cleaned
@@ -2441,10 +2786,11 @@ async def build_resumes_for_triaged_jobs(
     *,
     settings: Settings,
     repository: JobRepository,
+    profile: CandidateProfile | None = None,
     max_jobs: int | None = None,
 ) -> ResumeBuildReport:
     """Entry-point funcional da Fase 2.3."""
-    bridge = ResumeMatcherBridge(settings)
+    bridge = ResumeMatcherBridge(settings, profile=profile)
     try:
         return await bridge.run(repository, max_jobs=max_jobs)
     finally:

@@ -827,6 +827,7 @@ class TestResumeMatcherBridgeAndCLI(unittest.IsolatedAsyncioTestCase):
                     "/api/v1/config/llm-api-key",
                     "/api/v1/config/features",
                     "/api/v1/config/prompts",
+                    "/api/v1/config/language",
                 ):
                     return httpx.Response(404, json={"detail": "Not mocked"})
                 raise AssertionError(p)
@@ -1182,6 +1183,8 @@ Na CI&T, a inclusão começa no primeiro contato. Se você é pessoa com defici�
                             ],
                         },
                     )
+                if p == "/api/v1/config/language":
+                    return httpx.Response(200, json={"ui_language": "pt", "content_language": "pt"})
                 if p == "/api/v1/jobs/upload":
                     captured["uploaded_jd"] = json.loads(req.content.decode("utf-8"))["job_descriptions"][0]
                     return httpx.Response(200, json={"job_id": ["j1"]})
@@ -1296,10 +1299,13 @@ Na CI&T, a inclusão começa no primeiro contato. Se você é pessoa com defici�
                     captured["updated_prompt"],  # type: ignore[index]
                     {"default_prompt_id": "nudge"},
                 )
+                improve_body = captured["improve_body"]  # type: ignore[index]
                 self.assertEqual(
-                    captured["improve_body"],  # type: ignore[index]
+                    {k: improve_body[k] for k in ("resume_id", "job_id", "prompt_id")},
                     {"resume_id": "m1", "job_id": "j1", "prompt_id": "nudge"},
                 )
+                if "forbidden_skills" in improve_body:
+                    self.assertIsInstance(improve_body["forbidden_skills"], list)
                 self.assertNotIn("martech", str(captured["uploaded_jd"]))
                 self.assertNotIn("Plano de saúde", str(captured["uploaded_jd"]))
                 self.assertEqual(
@@ -1469,7 +1475,7 @@ Na CI&T, a inclusão começa no primeiro contato. Se você é pessoa com defici�
                         content=b"%PDF-1.4\n%mocked\n",
                         headers={"content-type": "application/pdf"},
                     )
-                if p in ("/api/v1/resumes", "/api/v1/jobs/j9", "/api/v1/resumes/t9/ats-score"):
+                if p in ("/api/v1/resumes", "/api/v1/jobs/j9", "/api/v1/resumes/t9/ats-score", "/api/v1/config/language"):
                     return httpx.Response(404, json={"detail": "Not mocked"})
                 raise AssertionError(f"Unexpected request: {req.method} {p}")
 
@@ -1489,9 +1495,10 @@ Na CI&T, a inclusão começa no primeiro contato. Se você é pessoa com defici�
             finally:
                 await b_imp.aclose()
                 await c_imp.aclose()
+            self.assertEqual(len(improve_payloads), 1)
             self.assertEqual(
-                improve_payloads,
-                [{"resume_id": "m9", "job_id": "j9", "prompt_id": "keywords"}],
+                {k: improve_payloads[0][k] for k in ("resume_id", "job_id", "prompt_id")},
+                {"resume_id": "m9", "job_id": "j9", "prompt_id": "keywords"},
             )
 
     async def test_ensure_proxy_running_and_startup_order_before_backend(self) -> None:
@@ -1733,6 +1740,8 @@ Na CI&T, a inclusão começa no primeiro contato. Se você é pessoa com defici�
                             ]
                         },
                     )
+                if p == "/api/v1/config/language":
+                    return httpx.Response(200, json={"ui_language": "pt", "content_language": "pt"})
                 if p == "/api/v1/jobs/upload":
                     counter += 1
                     return httpx.Response(200, json={"job_id": [f"j{counter}"]})
