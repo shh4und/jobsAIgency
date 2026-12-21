@@ -144,6 +144,8 @@ class Settings(BaseSettings):
     )
     TRIAGE_MIN_SCORE: float = Field(default=65.0, ge=0.0, le=100.0)
     TRIAGE_MAX_REQUIRED_YEARS: int = Field(default=4, ge=0, le=30)
+    TRIAGE_MIN_JD_CHARS_HITL: int = Field(default=1000, ge=0, le=10000)
+    TRIAGE_CROSS_CITY_DEDUP_SIMILARITY: float = Field(default=0.85, ge=0.0, le=1.0)
     MAX_DAILY_APPLICATIONS: int = Field(default=10, ge=1, le=500)
 
     # Persistência / arquivos locais

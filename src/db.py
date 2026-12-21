@@ -817,6 +817,8 @@ class JobRepository:
         company: str | None = None,
         missing_requirements: list[str] | None = None,
         reasoning: str | None = None,
+        hitl_reason: str | None = None,
+        hitl_url: str | None = None,
     ) -> bool:
         """Persiste o resultado da triagem LLM de forma atômica."""
         status = JobStatus(status)
@@ -837,6 +839,8 @@ class JobRepository:
                        company              = COALESCE(?, company),
                        missing_requirements = COALESCE(?, missing_requirements),
                        triage_reasoning     = COALESCE(?, triage_reasoning),
+                       hitl_reason          = COALESCE(?, hitl_reason),
+                       hitl_url             = COALESCE(?, hitl_url),
                        last_error           = NULL,
                        updated_at           = ?
                  WHERE id = ?
@@ -848,6 +852,8 @@ class JobRepository:
                     _clean_opt(company),
                     missing_json,
                     _clean_opt(reasoning),
+                    _clean_opt(hitl_reason),
+                    _clean_opt(hitl_url),
                     utcnow().isoformat(),
                     job_id,
                 ),

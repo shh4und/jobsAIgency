@@ -183,6 +183,7 @@ class TriageReport:
     jobs_evaluated: int = 0
     jobs_approved: int = 0
     jobs_rejected: int = 0
+    jobs_hitl: int = 0
     jobs_failed: int = 0
     auto_rejected_rules: int = 0
     stage0_rejected_rules: int = 0
@@ -1065,23 +1066,24 @@ _PCD_EXCLUSIVE_TEXT_RE = re.compile(
     r"(?:"
     r"\b(?:(?:vaga|oportunidade|posicao|posicoes|banco\s+de\s+talentos)\s+)?"
     r"(?:exclusiv[ao]s?|afirmativ[ao]s?)\s+(?:para\s+|p/\s*|a\s+)?"
-    r"(?:p\.?c\.?d\.?s?|pessoas?\s+com\s+deficiencia)\b"
+    r"(?:p\.?[cw]\.?d\.?s?|pessoas?\s+com\s+deficiencia)\b"
     r"|\b(?:somente|apenas)\s+(?:para\s+|p/\s*)?"
-    r"(?:p\.?c\.?d\.?s?|pessoas?\s+com\s+deficiencia)\b"
+    r"(?:p\.?[cw]\.?d\.?s?|pessoas?\s+com\s+deficiencia)\b"
     r"|\bdestinad[ao]\s+exclusivamente\s+(?:a|para)\s+"
-    r"(?:p\.?c\.?d\.?s?|pessoas?\s+com\s+deficiencia)\b"
-    r"|\b(?:pcd\s+only|exclusively?\s+for\s+(?:pcd|people\s+with\s+disabilities))\b"
+    r"(?:p\.?[cw]\.?d\.?s?|pessoas?\s+com\s+deficiencia)\b"
+    r"|\b(?:(?:pcd|pwd)\s+only|exclusively?\s+for\s+(?:pcd|pwd|people\s+with\s+disabilities|persons?\s+with\s+disabilities))\b"
+    r"|\baffirmative\s+(?:position|role|vacancy|job)\s+for\s+(?:pcd|pwd|people\s+with\s+disabilities|persons?\s+with\s+disabilities)\b"
     r")",
     re.IGNORECASE,
 )
 
 _PCD_EXCLUSIVE_TITLE_RE = re.compile(
     r"(?:"
-    r"\(\s*p\.?c\.?d\.?\s*\)"
-    r"|\[\s*p\.?c\.?d\.?\s*\]"
-    r"|(?:^|\s)[-–—|/]\s*p\.?c\.?d\.?(?:\s*$|\s+[-–—|/])"
-    r"|^p\.?c\.?d\.?\s*[-–—|/]"
-    r"|\bvaga\s+p\.?c\.?d\.?\b"
+    r"\(\s*[,;/\-–—]?\s*p\.?[cw]\.?d\.?\s*\)"
+    r"|\[\s*[,;/\-–—]?\s*p\.?[cw]\.?d\.?\s*\]"
+    r"|(?:^|\s)[-–—|/,]\s*p\.?[cw]\.?d\.?(?:\s*$|\s+[-–—|/,])"
+    r"|^p\.?[cw]\.?d\.?\s*[-–—|/]"
+    r"|\bvaga\s+p\.?[cw]\.?d\.?\b"
     r")",
     re.IGNORECASE,
 )
@@ -1239,6 +1241,324 @@ def detect_diversity_exclusivity_violation(
     return None
 
 
+_LANGUAGE_PROFICIENCY_RANK: dict[str, int] = {
+    "basic": 1,
+    "intermediate": 2,
+    "advanced": 3,
+    "fluent": 4,
+    "native": 5,
+}
+_ENGLISH_HIGH_REQ_RE = re.compile(
+    r"(?:"
+    r"\bingles\s+(?:fluente|avancad[oa]|nativ[oa]|c1|c2)\b"
+    r"|\bingles\s*[:\-–—]\s*(?:fluente|avancad[oa]|nativ[oa]|c1|c2)\b"
+    r"|\b(?:fluencia|dominio\s+avancado)\s+(?:em|no)\s+ingles\b"
+    r"|\bingles\s+(?:para\s+)?conversacao\s+(?:fluente|avancad[oa])\b"
+    r"|\b(?:fluent|advanced|native|c1|c2|business[\s-]fluent)\s+(?:in\s+)?(?:written\s+and\s+spoken\s+|spoken\s+and\s+written\s+)?english\b"
+    r"|\benglish\s*[:\-–—]\s*(?:fluent|advanced|native|c1|c2|full\s+professional)\b"
+    r"|\bfull\s+professional\s+proficiency\s+in\s+english\b"
+    r"|\benglish\s+(?:fluency|proficiency)\s+(?:is\s+)?(?:required|mandatory|essential)\b"
+    r")",
+    re.IGNORECASE,
+)
+_OPTIONAL_REQ_CONTEXT_RE = re.compile(
+    r"\b(?:diferencia(?:l|is)|desejav(?:el|eis)|plus|nice\s+to\s+have|bonus|"
+    r"nao\s+obrigatori[oa]|not\s+required|optional|opcional|preferencial|preferred|"
+    r"sera\s+um\s+diferencial|considerado\s+diferencial)\b",
+    re.IGNORECASE,
+)
+_INTERMEDIATE_ENGLISH_OK_RE = re.compile(
+    r"\b(?:intermediari[oa]\s*(?:/|a|ou|-|–)\s*(?:avancad[oa]|fluente)|"
+    r"intermediate\s*(?:/|to|or|-|–)\s*(?:advanced|fluent))\b",
+    re.IGNORECASE,
+)
+_OPTIONAL_SECTION_HEADING_RE = re.compile(
+    r"(?:^|\n)\s*(?:[#*\-•]+\s*)?(?:diferencia(?:l|is)|desejav(?:el|eis)|"
+    r"nice\s+to\s+have|preferred\s+qualifications|bonus\s+points|plus)\s*[:\-–—]?\s*(?:\n|$)",
+    re.IGNORECASE,
+)
+_MANDATORY_SECTION_HEADING_RE = re.compile(
+    r"(?:^|\n)\s*(?:[#*\-•]+\s*)?(?:requisitos(?:\s+obrigatorios)?|qualificacoes|"
+    r"requirements|mandatory|must\s+have|o\s+que\s+buscamos|perfil\s+desejado)\s*[:\-–—]?\s*(?:\n|$)",
+    re.IGNORECASE,
+)
+
+
+def _candidate_english_proficiency(profile: CandidateProfile) -> tuple[str | None, int | None]:
+    for lang in profile.languages:
+        norm = _strip_accents(lang.language).strip().casefold()
+        if norm in {"ingles", "english", "en"} or norm.startswith(("ingles ", "english ")):
+            prof = str(lang.proficiency).strip().casefold()
+            return prof, _LANGUAGE_PROFICIENCY_RANK.get(prof)
+    return None, None
+
+
+def _is_in_optional_section(text: str, pos: int) -> bool:
+    prefix = text[max(0, pos - 600) : pos]
+    opt_matches = list(_OPTIONAL_SECTION_HEADING_RE.finditer(prefix))
+    if not opt_matches:
+        return False
+    last_opt = opt_matches[-1].end()
+    mand_matches = list(_MANDATORY_SECTION_HEADING_RE.finditer(prefix))
+    last_mand = mand_matches[-1].end() if mand_matches else -1
+    return last_opt > last_mand
+
+
+def detect_language_requirement_violation(
+    title: str | None,
+    raw_jd: str | None,
+    profile: CandidateProfile,
+) -> str | None:
+    """Rejeita em Stage 0 exigência obrigatória de inglês avançado/fluente se perfil é básico/intermediário."""
+    prof_label, en_rank = _candidate_english_proficiency(profile)
+    if en_rank is None or en_rank >= 3:
+        return None
+
+    combined_norm = _strip_accents(f"{title or ''}\n{raw_jd or ''}").casefold()
+    if not combined_norm.strip():
+        return None
+
+    for match in _ENGLISH_HIGH_REQ_RE.finditer(combined_norm):
+        clause = _enclosing_clause(combined_norm, match.start(), match.end())
+        if _OPTIONAL_REQ_CONTEXT_RE.search(clause):
+            continue
+        if _INTERMEDIATE_ENGLISH_OK_RE.search(clause):
+            continue
+        if _is_in_optional_section(combined_norm, match.start()):
+            continue
+        snippet = match.group(0).strip()
+        return (
+            f"Vaga exige inglês avançado/fluente obrigatório ({snippet!r}) "
+            f"e perfil declara inglês={prof_label!r}."
+        )
+    return None
+
+
+_SALARY_CONTEXT_RE = re.compile(
+    r"\b(?:salari[oa]|remuneracao|faixa\s+salarial|salario\s+base|"
+    r"salary|compensation|base\s+pay|pay\s+range|annual\s+base|ote|"
+    r"por\s+mes|mensal|anual|/mes|/month|/mo|/year|/yr|per\s+year|annually|per\s+month)\b",
+    re.IGNORECASE,
+)
+_SALARY_NON_COMP_RE = re.compile(
+    r"\b(?:milhao|milhoes|bilhao|bilhoes|million|billion|funding|series\s+[a-f]|"
+    r"valuation|revenue|faturamento|investimento|vale[\s-]refeicao|vale[\s-]alimentacao|"
+    r"auxilio\s+home\s+office|bonus\s+de\s+indicacao)\b",
+    re.IGNORECASE,
+)
+_SALARY_AMOUNT_RE = re.compile(
+    r"(?P<curr>r\$|brl|us\$|usd|\$)\s*"
+    r"(?P<low>\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d{1,2})?)\s*(?P<low_k>k)?\b"
+    r"(?:\s*(?:-|–|—|a|to)\s*(?:r\$|brl|us\$|usd|\$)?\s*"
+    r"(?P<high>\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d{1,2})?)\s*(?P<high_k>k)?\b)?",
+    re.IGNORECASE,
+)
+_ANNUAL_PERIOD_RE = re.compile(
+    r"(?:/\s*(?:year|yr|ano)\b|\b(?:per\s+year|annually|annual|anual|por\s+ano|a\.a\.)\b)",
+    re.IGNORECASE,
+)
+_MONTHLY_PERIOD_RE = re.compile(
+    r"(?:/\s*(?:month|mo|mes)\b|\b(?:per\s+month|monthly|mensal|por\s+mes)\b)",
+    re.IGNORECASE,
+)
+_HOURLY_PERIOD_RE = re.compile(
+    r"(?:/\s*(?:hour|hr|hora|h)\b|\b(?:per\s+hour|hourly|por\s+hora)\b)",
+    re.IGNORECASE,
+)
+
+
+def _parse_salary_number(raw_num: str, has_k: bool) -> float | None:
+    s = raw_num.strip()
+    if not s:
+        return None
+    try:
+        if has_k:
+            return float(s.replace(",", ".")) * 1000.0
+        if re.match(r"^\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$", s):
+            return float(s.replace(".", "").replace(",", "."))
+        if re.match(r"^\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?$", s):
+            return float(s.replace(",", ""))
+        if re.match(r"^\d+,\d{1,2}$", s):
+            return float(s.replace(",", "."))
+        return float(s)
+    except ValueError:
+        return None
+
+
+def detect_salary_outlier_hitl_reason(
+    title: str | None,
+    raw_jd: str | None,
+    profile: CandidateProfile,
+) -> str | None:
+    """Sinaliza HITL quando a faixa salarial explícita da JD excede ``max_salary_multiplier_hitl``."""
+    multiplier = profile.salary.max_salary_multiplier_hitl
+    if multiplier is None or multiplier <= 0:
+        return None
+
+    target_brl: float | None = None
+    if profile.salary.target is not None and profile.salary.target > 0:
+        target_brl = (
+            float(profile.salary.target) / 12.0
+            if profile.salary.period == "yearly"
+            else float(profile.salary.target)
+        )
+    elif profile.salary.usd_target is not None and profile.salary.usd_target > 0:
+        usd_monthly = (
+            float(profile.salary.usd_target) / 12.0
+            if profile.salary.usd_period == "yearly"
+            else float(profile.salary.usd_target)
+        )
+        target_brl = usd_monthly * float(profile.salary.usd_brl_rate or 5.5)
+
+    if target_brl is None or target_brl <= 0:
+        return None
+
+    limit_brl = target_brl * float(multiplier)
+    text_norm = _strip_accents(f"{title or ''}\n{raw_jd or ''}").casefold()
+    if not text_norm.strip():
+        return None
+
+    usd_rate = float(profile.salary.usd_brl_rate or 5.5)
+    for match in _SALARY_AMOUNT_RE.finditer(text_norm):
+        window = text_norm[max(0, match.start() - 120) : min(len(text_norm), match.end() + 120)]
+        if _SALARY_NON_COMP_RE.search(window):
+            continue
+        if not _SALARY_CONTEXT_RE.search(window):
+            continue
+
+        val = _parse_salary_number(match.group("low"), bool(match.group("low_k")))
+        if val is None or val <= 0:
+            continue
+
+        curr = match.group("curr").lower()
+        is_usd = curr in {"$", "us$", "usd"}
+        after_window = text_norm[match.start() : min(len(text_norm), match.end() + 60)]
+
+        if _HOURLY_PERIOD_RE.search(after_window):
+            monthly_val = val * 160.0
+        elif _ANNUAL_PERIOD_RE.search(window):
+            monthly_val = val / 12.0
+        elif _MONTHLY_PERIOD_RE.search(window):
+            monthly_val = val
+        elif is_usd and val >= 25_000:
+            monthly_val = val / 12.0
+        elif not is_usd and val >= 80_000:
+            monthly_val = val / 12.0
+        else:
+            monthly_val = val
+
+        monthly_brl = monthly_val * usd_rate if is_usd else monthly_val
+        if monthly_brl > limit_brl:
+            return (
+                f"Salário outlier detectado ({match.group(0).strip()} ≈ R$ {monthly_brl:,.0f}/mês > "
+                f"{multiplier:g}x target R$ {target_brl:,.0f}/mês): revisar aderência/senioridade."
+            )
+    return None
+
+
+def detect_missing_work_model_hitl_reason(
+    title: str | None,
+    raw_jd: str | None,
+    profile: CandidateProfile,
+) -> str | None:
+    """Sinaliza HITL quando ``require_explicit_work_model_for_remote=True`` e a JD omite modalidade/local."""
+    if not profile.location.require_explicit_work_model_for_remote:
+        return None
+    if profile.location.willing_to_relocate:
+        return None
+
+    combined_norm = _strip_accents(f"{title or ''}\n{_prepare_location_jd_window(raw_jd)}").casefold()
+    if not combined_norm.strip():
+        return None
+
+    if (
+        _REMOTE_WORK_RE.search(combined_norm)
+        or _HYBRID_WORK_RE.search(combined_norm)
+        or _ONSITE_WORK_RE.search(combined_norm)
+    ):
+        return None
+
+    allowed_cities = _extract_allowed_city_tokens(
+        [*profile.location.hybrid_cities, *profile.location.onsite_cities]
+    )
+    if any(re.search(rf"\b{re.escape(city)}\b", combined_norm) for city in allowed_cities):
+        return None
+
+    return (
+        "Modalidade de trabalho/localização não informada explicitamente na JD "
+        "(require_explicit_work_model_for_remote=True): confirmar se é remota antes de gerar CV."
+    )
+
+
+_DEDUP_WORD_RE = re.compile(r"[a-z]{2,}")
+_DEDUP_CITY_STRIP_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(c) for c in _KNOWN_BR_CITIES_BY_LEN) + r")\b",
+    re.IGNORECASE,
+)
+_DEDUP_MIN_WORDS = 25
+
+
+def _jd_similarity_shingles(raw_jd: str | None, *, company: str | None = None) -> set[str]:
+    if not raw_jd or not raw_jd.strip():
+        return set()
+    norm = _strip_accents(raw_jd).casefold()
+    norm = _DEDUP_CITY_STRIP_RE.sub(" ", norm)
+    if company and company.strip():
+        comp_norm = _strip_accents(company).strip().casefold()
+        if len(comp_norm) >= 3:
+            norm = norm.replace(comp_norm, " ")
+    words = [
+        w
+        for w in _DEDUP_WORD_RE.findall(norm)
+        if w.upper() not in _BR_UF_TO_STATE
+    ]
+    if len(words) < _DEDUP_MIN_WORDS:
+        return set()
+    return {f"{words[i]} {words[i + 1]} {words[i + 2]}" for i in range(len(words) - 2)}
+
+
+def compute_cross_city_jd_similarity(
+    jd_a: str | None,
+    jd_b: str | None,
+    *,
+    company_a: str | None = None,
+    company_b: str | None = None,
+) -> float:
+    """Similaridade Jaccard de 3-grams ignorando cidades/UFs e nome de empresa."""
+    shingles_a = _jd_similarity_shingles(jd_a, company=company_a)
+    shingles_b = _jd_similarity_shingles(jd_b, company=company_b)
+    if not shingles_a or not shingles_b:
+        return 0.0
+    inter = len(shingles_a & shingles_b)
+    union = len(shingles_a | shingles_b)
+    return inter / union if union else 0.0
+
+
+def find_cross_city_similar_job(
+    job: JobPosting,
+    candidates: Sequence[tuple[str, str | None, str | None, set[str]]],
+    *,
+    threshold: float = 0.85,
+) -> tuple[str, str | None, str | None, float] | None:
+    """Localiza vaga clone cross-city cuja similaridade de texto atinja ``threshold``."""
+    if threshold <= 0.0:
+        return None
+    target_shingles = _jd_similarity_shingles(job.raw_jd, company=job.company)
+    if not target_shingles:
+        return None
+
+    best: tuple[str, str | None, str | None, float] | None = None
+    for other_id, other_title, other_company, other_shingles in candidates:
+        if other_id == job.id or not other_shingles:
+            continue
+        inter = len(target_shingles & other_shingles)
+        union = len(target_shingles | other_shingles)
+        sim = inter / union if union else 0.0
+        if sim >= threshold and (best is None or sim > best[3]):
+            best = (other_id, other_title, other_company, sim)
+    return best
+
+
 def check_hard_disqualifiers(
     title: str | None,
     profile: CandidateProfile,
@@ -1291,6 +1611,10 @@ def check_hard_disqualifiers(
     diversity_violation = detect_diversity_exclusivity_violation(title, raw_jd, profile)
     if diversity_violation is not None:
         return diversity_violation
+
+    lang_violation = detect_language_requirement_violation(title, raw_jd, profile)
+    if lang_violation is not None:
+        return lang_violation
 
     return None
 
@@ -1957,6 +2281,22 @@ class JobTriageClassifier:
             return JobStatus.TRIAGED_OUT
         return JobStatus.TRIAGED_IN
 
+    def _detect_post_approval_hitl_reason(
+        self, job: JobPosting, result: TriageResult
+    ) -> str | None:
+        reasons: list[str] = []
+        work_model_reason = detect_missing_work_model_hitl_reason(
+            result.title or job.title, job.raw_jd, self._profile
+        )
+        if work_model_reason:
+            reasons.append(work_model_reason)
+        salary_reason = detect_salary_outlier_hitl_reason(
+            result.title or job.title, job.raw_jd, self._profile
+        )
+        if salary_reason:
+            reasons.append(salary_reason)
+        return " | ".join(reasons) if reasons else None
+
     def _persist_result(
         self,
         repository: JobRepository,
@@ -1965,6 +2305,7 @@ class JobTriageClassifier:
         *,
         target_status: JobStatus,
         stage: str,
+        hitl_reason: str | None = None,
     ) -> None:
         # Chamado exclusivamente na thread principal do event loop (SQLite thread-safety).
         repository.save_triage_result(
@@ -1975,6 +2316,8 @@ class JobTriageClassifier:
             company=None if result.company == "Não informada" else result.company,
             missing_requirements=result.missing_requirements,
             reasoning=result.reasoning,
+            hitl_reason=hitl_reason,
+            hitl_url=job.canonical_url if target_status is JobStatus.HITL_PENDING else None,
         )
         logger.info(
             "vaga triada",
@@ -1987,6 +2330,7 @@ class JobTriageClassifier:
                 "title": result.title,
                 "company": result.company,
                 "missing": result.missing_requirements,
+                **({"hitl_reason": hitl_reason} if hitl_reason else {}),
             },
         )
 
@@ -1997,6 +2341,27 @@ class JobTriageClassifier:
         report: TriageReport,
     ) -> list[JobPosting]:
         """Executa travas determinísticas na thread principal e devolve sobreviventes."""
+        min_jd_chars = int(getattr(self._settings, "TRIAGE_MIN_JD_CHARS_HITL", 1000))
+        dedup_threshold = float(
+            getattr(self._settings, "TRIAGE_CROSS_CITY_DEDUP_SIMILARITY", 0.85)
+        )
+
+        # Carrega shingles de vagas já ativas/triadas para deduplicação cross-city.
+        dedup_corpus: list[tuple[str, str | None, str | None, set[str]]] = []
+        if dedup_threshold > 0.0:
+            existing_jobs = repository.list_by_status(
+                JobStatus.TRIAGED_IN,
+                JobStatus.CV_READY,
+                JobStatus.HITL_PENDING,
+                JobStatus.APPLIED,
+            )
+            for existing in existing_jobs:
+                shingles = _jd_similarity_shingles(existing.raw_jd, company=existing.company)
+                if shingles:
+                    dedup_corpus.append(
+                        (existing.id, existing.title, existing.company, shingles)
+                    )
+
         survivors: list[JobPosting] = []
         for job in jobs:
             if not job.raw_jd or not job.raw_jd.strip():
@@ -2021,6 +2386,52 @@ class JobTriageClassifier:
                 )
                 continue
 
+            # Guardas HITL determinísticas pré-LLM (JD curta / clone cross-city)
+            hitl_reasons: list[str] = []
+            jd_len = len(job.raw_jd.strip())
+            if min_jd_chars > 0 and jd_len < min_jd_chars:
+                hitl_reasons.append(
+                    f"JD insuficiente ({jd_len} chars < {min_jd_chars}): revisar manualmente antes de gerar CV."
+                )
+
+            similar = find_cross_city_similar_job(
+                job, dedup_corpus, threshold=dedup_threshold
+            )
+            if similar is not None:
+                other_id, other_title, other_company, sim = similar
+                hitl_reasons.append(
+                    f"Possível clone cross-city (similaridade={sim:.0%}) de "
+                    f"{other_id[:8]} ({other_title or 'sem título'} @ {other_company or 'sem empresa'})."
+                )
+
+            if hitl_reasons:
+                combined_hitl = " | ".join(hitl_reasons)
+                report.jobs_evaluated += 1
+                report.jobs_hitl += 1
+                hitl_result = TriageResult(
+                    title=job.title or "Vaga em revisão",
+                    company=job.company or "Não informada",
+                    match_score=0.0,
+                    decision="REJECT",
+                    missing_requirements=[],
+                    reasoning=f"[Stage 0 HITL] {combined_hitl}",
+                )
+                self._persist_result(
+                    repository,
+                    job,
+                    hitl_result,
+                    target_status=JobStatus.HITL_PENDING,
+                    stage="stage0_hitl",
+                    hitl_reason=combined_hitl,
+                )
+                shingles = _jd_similarity_shingles(job.raw_jd, company=job.company)
+                if shingles:
+                    dedup_corpus.append((job.id, job.title, job.company, shingles))
+                continue
+
+            shingles = _jd_similarity_shingles(job.raw_jd, company=job.company)
+            if shingles:
+                dedup_corpus.append((job.id, job.title, job.company, shingles))
             survivors.append(job)
         return survivors
 
@@ -2080,8 +2491,14 @@ class JobTriageClassifier:
             target_status = self._resolve_target_status(
                 outcome.result, jev_only=(jev_mode == "only")
             )
+            hitl_reason: str | None = None
             if target_status is JobStatus.TRIAGED_IN:
-                report.jobs_approved += 1
+                hitl_reason = self._detect_post_approval_hitl_reason(job, outcome.result)
+                if hitl_reason:
+                    target_status = JobStatus.HITL_PENDING
+                    report.jobs_hitl += 1
+                else:
+                    report.jobs_approved += 1
             else:
                 report.jobs_rejected += 1
             self._persist_result(
@@ -2090,6 +2507,7 @@ class JobTriageClassifier:
                 outcome.result,
                 target_status=target_status,
                 stage="stage1",
+                hitl_reason=hitl_reason,
             )
 
         return [job for job in candidates if job.id in passed_ids]
@@ -2138,8 +2556,14 @@ class JobTriageClassifier:
                 report.auto_rejected_rules += 1
 
             target_status = self._resolve_target_status(result)
+            hitl_reason: str | None = None
             if target_status is JobStatus.TRIAGED_IN:
-                report.jobs_approved += 1
+                hitl_reason = self._detect_post_approval_hitl_reason(job, result)
+                if hitl_reason:
+                    target_status = JobStatus.HITL_PENDING
+                    report.jobs_hitl += 1
+                else:
+                    report.jobs_approved += 1
             else:
                 report.jobs_rejected += 1
 
@@ -2149,6 +2573,7 @@ class JobTriageClassifier:
                 result,
                 target_status=target_status,
                 stage="stage2",
+                hitl_reason=hitl_reason,
             )
 
     async def run(

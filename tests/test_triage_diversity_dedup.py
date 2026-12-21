@@ -82,6 +82,7 @@ def _make_settings(tmp_path: Path) -> Settings:
         DB_PATH=data_dir / "jobs.db",
         PROFILE_PATH=data_dir / "perfil.json",
         BASE_CV_PATH=data_dir / "base_cv.md",
+        TRIAGE_MIN_JD_CHARS_HITL=0,
         RESUMES_DIR=data_dir / "resumes",
         SCRAPER_MIN_DELAY_SECONDS=0.0,
         SCRAPER_MAX_DELAY_SECONDS=0.0,

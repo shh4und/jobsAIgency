@@ -95,6 +95,7 @@ def _make_settings(tmp_dir: Path, **overrides: object) -> Settings:
         DB_PATH=tmp_dir / "jobs.db",
         PROFILE_PATH=tmp_dir / "perfil.json",
         BASE_CV_PATH=tmp_dir / "base_cv.md",
+        TRIAGE_MIN_JD_CHARS_HITL=0,
         RESUMES_DIR=tmp_dir / "resumes",
     )
     if overrides:

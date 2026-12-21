@@ -6,6 +6,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,16 @@ from src.config import (
     StrictConstraints,
     TechStack,
 )
+from src.db import JobRepository
 from src.resume.matcher_bridge import ResumeMatcherBridge, sanitize_headline_title
+from src.triage.classifier import (
+    JobTriageClassifier,
+    check_hard_disqualifiers,
+    compute_cross_city_jd_similarity,
+    detect_language_requirement_violation,
+    detect_missing_work_model_hitl_reason,
+    detect_salary_outlier_hitl_reason,
+)
 
 
 def _make_profile(
@@ -362,6 +372,266 @@ class TestPhase1BridgeLanguageAndForbiddenSkills(unittest.TestCase):
                 finally:
                     await bridge.aclose()
                     await client.aclose()
+
+        asyncio.run(_run())
+
+
+class TestPhase1TriageGuardsAndHitlD7(unittest.TestCase):
+    def test_pwd_exclusive_title_and_text_rejected_stage0(self) -> None:
+        profile = _make_profile(is_pcd=False)
+        # #21 Visa literal title format before any sanitization
+        for title in (
+            "Associate Software Engineer (, PWD)",
+            "Software Engineer (PWD)",
+            "Backend Developer [PWD]",
+            "Desenvolvedor Python - PWD",
+        ):
+            reason = check_hard_disqualifiers(
+                title, profile, raw_jd="Remote Python developer role with FastAPI and Docker."
+            )
+            self.assertIsNotNone(reason, msg=f"Esperava rejeição para {title!r}")
+
+        # Text-only affirmative PWD role
+        reason_text = check_hard_disqualifiers(
+            "Software Engineer",
+            profile,
+            raw_jd="This is an affirmative position for PWD candidates working remotely with Python.",
+        )
+        self.assertIsNotNone(reason_text)
+
+        # Inclusive EEO statement must NOT reject
+        inclusive = check_hard_disqualifiers(
+            "Software Engineer",
+            profile,
+            raw_jd="Remote Python role. All our vacancies are open to PWD / PcD candidates.",
+        )
+        self.assertIsNone(inclusive)
+
+        # Candidate with is_pcd=True is allowed
+        pcd_profile = _make_profile(is_pcd=True)
+        self.assertIsNone(
+            check_hard_disqualifiers(
+                "Associate Software Engineer (, PWD)",
+                pcd_profile,
+                raw_jd="Remote Python role.",
+            )
+        )
+
+    def test_english_proficiency_guard_respects_mandatory_vs_optional(self) -> None:
+        profile_inter = _make_profile(english_level="intermediate")
+
+        # Mandatory fluent/advanced English rejected (#2, #14, #23, #26, #28)
+        for title, jd in (
+            ("Desenvolvedor Fullstack - Remoto - Inglês Fluente", "Vaga remota com Python e React."),
+            ("Back End Developer", "Requisitos obrigatórios:\n- Python\n- Inglês avançado\n- Docker"),
+            ("Python Junior Developer", "Requirements: Python, SQL, and Advanced English communication."),
+            ("Forward Deployed Engineer", "Must have Fluent English and strong Python skills."),
+        ):
+            reason = detect_language_requirement_violation(title, jd, profile_inter)
+            self.assertIsNotNone(reason, msg=f"Esperava rejeição para {title!r} / {jd!r}")
+
+        # Optional / differential / intermediate-to-advanced NOT rejected
+        for jd in (
+            "Requisitos:\n- Python\n- FastAPI\nDiferenciais:\n- Inglês fluente ou avançado",
+            "Requisitos: Python, Docker. Inglês avançado será um diferencial.",
+            "Requisitos: Python, SQL, Inglês intermediário a avançado.",
+            "Requirements: Python, FastAPI. Nice to have: fluent English.",
+        ):
+            self.assertIsNone(
+                detect_language_requirement_violation("Desenvolvedor Python", jd, profile_inter),
+                msg=f"Não deveria rejeitar opcional: {jd!r}",
+            )
+
+        # Candidate with advanced English is NOT rejected
+        profile_adv = _make_profile(english_level="advanced")
+        self.assertIsNone(
+            detect_language_requirement_violation(
+                "Software Engineer",
+                "Requirements: Python and Advanced English.",
+                profile_adv,
+            )
+        )
+
+    def test_salary_outlier_and_missing_work_model_hitl_helpers(self) -> None:
+        profile = _make_profile(
+            salary_target=3500,
+            max_salary_multiplier_hitl=2.5,  # limit = R$ 8.750/mês
+            usd_brl_rate=5.5,
+            require_explicit_work_model_for_remote=True,
+        )
+
+        # #12 AlphaCrest annual USD salary -> outlier HITL
+        self.assertIsNotNone(
+            detect_salary_outlier_hitl_reason(
+                "Python Developer",
+                "Compensation: $150,000 - $200,000 per year plus benefits.",
+                profile,
+            )
+        )
+        # Monthly BRL outlier
+        self.assertIsNotNone(
+            detect_salary_outlier_hitl_reason(
+                "Desenvolvedor Python",
+                "Faixa salarial: R$ 15.000,00 - R$ 18.000,00 mensal CLT.",
+                profile,
+            )
+        )
+        # Normal BRL salary -> OK
+        self.assertIsNone(
+            detect_salary_outlier_hitl_reason(
+                "Desenvolvedor Python",
+                "Salário: R$ 4.500,00 a R$ 6.000,00/mês CLT.",
+                profile,
+            )
+        )
+        # Company funding / valuation must NOT trigger salary outlier
+        self.assertIsNone(
+            detect_salary_outlier_hitl_reason(
+                "Software Engineer",
+                "We raised $120 million in Series C funding with $1B valuation.",
+                profile,
+            )
+        )
+
+        # Missing work model (#17, #18, #24) -> HITL
+        self.assertIsNotNone(
+            detect_missing_work_model_hitl_reason(
+                "Analista de Vibe Coding",
+                "Buscamos profissional com Python, IA generativa e automação de workflows.",
+                profile,
+            )
+        )
+        # Explicit remote -> OK
+        self.assertIsNone(
+            detect_missing_work_model_hitl_reason(
+                "Desenvolvedor Python",
+                "Vaga 100% remota para atuar com Python e FastAPI.",
+                profile,
+            )
+        )
+        # Allowed city (Aracaju) -> OK
+        self.assertIsNone(
+            detect_missing_work_model_hitl_reason(
+                "Desenvolvedor Python",
+                "Atuação em Aracaju, SE com Python e PostgreSQL.",
+                profile,
+            )
+        )
+
+    def test_cross_city_clone_and_short_jd_and_post_approval_hitl_in_classifier(self) -> None:
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                settings = Settings(
+                    DATA_DIR=tmp_path,
+                    DB_PATH=tmp_path / "jobs.db",
+                    OPENROUTER_API_KEY="sk-or-test",
+                    JEV_ENABLED=False,
+                    TRIAGE_MIN_JD_CHARS_HITL=1000,
+                    TRIAGE_CROSS_CITY_DEDUP_SIMILARITY=0.85,
+                )
+                profile = _make_profile()
+
+                base_long_body = (
+                    "Buscamos pessoa desenvolvedora backend e full stack para atuar na construção "
+                    "de sistemas escaláveis em Python, FastAPI, Docker, PostgreSQL, APIs RESTful, "
+                    "automação de pipelines de dados, integração contínua com GitHub Actions, "
+                    "revisão de código, modelagem relacional e documentação técnica. "
+                    "Responsabilidades incluem projetar microsserviços e serviços modulares, "
+                    "garantir qualidade de entrega, monitorar desempenho em nuvem AWS e GCP, "
+                    "colaborar com produto e design em entregas quinzenais e manter boas práticas "
+                    "de engenharia de software, testes automatizados e segurança de aplicações. "
+                ) * 3
+                jd_cwb = f"Vaga 100% remota. Base operacional Curitiba, PR. Empresa Alpha. {base_long_body}"
+                jd_for = f"Vaga 100% remota. Base operacional Fortaleza, CE. Empresa Beta. {base_long_body}"
+                self.assertGreaterEqual(len(jd_cwb), 1000)
+                self.assertGreaterEqual(
+                    compute_cross_city_jd_similarity(
+                        jd_cwb, jd_for, company_a="Empresa Alpha", company_b="Empresa Beta"
+                    ),
+                    0.85,
+                )
+
+                jd_missing_work_model = (
+                    "Oportunidade para atuar com desenvolvimento de software em Python, FastAPI, "
+                    "TypeScript, React, Docker, PostgreSQL e integração com LLMs em projetos de "
+                    "engenharia de IA, automação de processos internos, modelagem de dados e "
+                    "construção de interfaces web modernas com foco em qualidade e manutenção. "
+                ) * 4
+                self.assertGreaterEqual(len(jd_missing_work_model), 1000)
+
+                jd_short = "Vaga remota Python FastAPI Docker PostgreSQL para time ágil."  # <1000 chars
+
+                llm_calls: list[str] = []
+
+                class _FakeCompletions:
+                    async def create(self, **kwargs: Any) -> Any:
+                        llm_calls.append("called")
+                        payload = {
+                            "title": "Desenvolvedor Python",
+                            "company": "Empresa",
+                            "match_score": 82.0,
+                            "decision": "APPROVE",
+                            "missing_requirements": [],
+                            "reasoning": "Bom alinhamento técnico.",
+                        }
+                        return SimpleNamespace(
+                            id=f"gen-{len(llm_calls)}",
+                            choices=[
+                                SimpleNamespace(
+                                    message=SimpleNamespace(content=json.dumps(payload))
+                                )
+                            ],
+                            usage=None,
+                        )
+
+                fake_client = SimpleNamespace(
+                    chat=SimpleNamespace(completions=_FakeCompletions()),
+                    close=lambda: asyncio.sleep(0),
+                )
+
+                with JobRepository(settings.DB_PATH) as repo:
+                    j_short = JobPosting(canonical_url="https://example.com/short-1")
+                    j_cwb = JobPosting(canonical_url="https://example.com/clone-cwb")
+                    j_for = JobPosting(canonical_url="https://example.com/clone-for")
+                    j_nomodel = JobPosting(canonical_url="https://example.com/nomodel-1")
+                    repo.insert_jobs([j_short, j_cwb, j_for, j_nomodel])
+                    repo.save_extracted_jd(j_short.id, raw_jd=jd_short, title="Dev Python", company="ShortCo")
+                    repo.save_extracted_jd(j_cwb.id, raw_jd=jd_cwb, title="Dev Python", company="Empresa Alpha")
+                    repo.save_extracted_jd(j_for.id, raw_jd=jd_for, title="Dev Python", company="Empresa Beta")
+                    repo.save_extracted_jd(
+                        j_nomodel.id,
+                        raw_jd=jd_missing_work_model,
+                        title="Engenheiro de Software",
+                        company="SemModalidade",
+                    )
+
+                    clf = JobTriageClassifier(
+                        settings, profile, client=fake_client  # type: ignore[arg-type]
+                    )
+                    report = await clf.run(repo, concurrency=1)
+
+                    # Only j_cwb and j_nomodel reach Stage 2 LLM (short & cross-city clone stopped in Stage 0)
+                    self.assertEqual(len(llm_calls), 2)
+                    self.assertEqual(report.jobs_approved, 1)
+                    self.assertEqual(report.jobs_hitl, 3)
+
+                    row_short = repo.get_job(j_short.id)
+                    row_cwb = repo.get_job(j_cwb.id)
+                    row_for = repo.get_job(j_for.id)
+                    row_nomodel = repo.get_job(j_nomodel.id)
+                    assert row_short and row_cwb and row_for and row_nomodel
+
+                    self.assertEqual(row_short.status, JobStatus.HITL_PENDING)
+                    self.assertIn("JD insuficiente", row_short.hitl_reason or "")
+
+                    self.assertEqual(row_cwb.status, JobStatus.TRIAGED_IN)
+
+                    self.assertEqual(row_for.status, JobStatus.HITL_PENDING)
+                    self.assertIn("clone cross-city", row_for.hitl_reason or "")
+
+                    self.assertEqual(row_nomodel.status, JobStatus.HITL_PENDING)
+                    self.assertIn("Modalidade de trabalho", row_nomodel.hitl_reason or "")
 
         asyncio.run(_run())
 

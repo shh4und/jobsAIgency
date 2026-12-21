@@ -755,7 +755,11 @@ class TestTriageClassifierSeniorityAndYears(unittest.IsolatedAsyncioTestCase):
             repo.save_extracted_jd(j_over.id, raw_jd="Software Engineer Python " * 5, title="Software Engineer")
             repo.save_extracted_jd(j_pre_sr.id, raw_jd="Vaga Python " * 5, title="Tech Lead Python")
 
-            clf = JobTriageClassifier(live, self.profile, client=fake_client)  # type: ignore[arg-type]
+            clf = JobTriageClassifier(
+                live.model_copy(update={"TRIAGE_MIN_JD_CHARS_HITL": 0}),
+                self.profile,
+                client=fake_client,  # type: ignore[arg-type]
+            )
             rep = await clf.run(repo)
 
             self.assertEqual(rep.jobs_evaluated, 3)
