@@ -40,6 +40,11 @@ class TestBenchmarkTriageModels(unittest.TestCase):
                 "company": "Acme",
                 "mandatory_requirements_audit": [
                     {"requirement": "Python", "status": "MET", "profile_evidence": "Python 3y"},
+                    {
+                        "requirement": "FastAPI ou Django",
+                        "status": "MET",
+                        "profile_evidence": "FastAPI 1y",
+                    },
                     {"requirement": "Django", "status": "MET", "profile_evidence": "Python web"},
                     {
                         "requirement": "Inglês Fluente",

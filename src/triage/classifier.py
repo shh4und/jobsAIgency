@@ -1763,17 +1763,17 @@ Analise o PERFIL DO CANDIDATO (JSON) e a DESCRIÇÃO DA VAGA e retorne EXCLUSIVA
   "work_model_stated": "remote | hybrid | onsite | unspecified (inclua cidade/país se mencionados, ex.: 'hybrid - São Paulo/SP')",
   "mandatory_requirements_audit": [
     {{
-      "requirement": "requisito obrigatório/central extraído da JD",
+      "requirement": "requisito obrigatório/central curto (máx. 8 palavras)",
       "status": "MET | PARTIAL | ADJACENT | MISSING",
-      "profile_evidence": "evidência literal presente no JSON do candidato ou null se ausente"
+      "profile_evidence": "evidência literal curta do JSON (máx. 12 palavras) ou null"
     }}
   ],
-  "missing_requirements": ["todos os requisitos obrigatórios com status MISSING ou PARTIAL relevante"],
-  "reasoning": "justificativa objetiva em português (2 a 5 frases) baseada estritamente na auditoria acima",
+  "missing_requirements": ["requisitos obrigatórios curtos com status MISSING ou PARTIAL relevante"],
+  "reasoning": "justificativa objetiva em português (2 a 4 frases) baseada estritamente na auditoria acima",
   "match_score": 0,
   "decision": "APPROVE ou REJECT"
 }}
-(`min_years_required` deve ser o número mínimo de anos de experiência exigido na vaga, ou `null` se não especificado).
+(`min_years_required` deve ser o número mínimo de anos de experiência exigido na vaga, ou `null` se não especificado. Em `mandatory_requirements_audit`, agrupe por eixo e liste apenas os **5 a 10 requisitos obrigatórios/centrais mais relevantes**, mantendo `requirement` e `profile_evidence` concisos para caber com folga no JSON).
 
 REGRAS DE VERACIDADE E POLÍTICA DE 3 CAMADAS (TOLERÂNCIA ZERO A ALUCINAÇÃO):
 - NUNCA atribua ao candidato tecnologias, frameworks, clouds, bancos NoSQL, metodologias ou experiências que estejam apenas na JD e ausentes do JSON do candidato.
@@ -1792,7 +1792,7 @@ REGRAS OBRIGATÓRIAS DE REJEIÇÃO AUTOMÁTICA (`decision = "REJECT"` e `match_s
 4. Vagas de SUPORTE TÉCNICO, Analista de Suporte, Help Desk, Service Desk, Field Service ou atendimento N1/N2.
 5. Vagas de ÁREAS NÃO-TI (vendas, RH, marketing, financeiro, jurídico, administrativo, etc.).
 6. Modelo de trabalho incompatível (ex.: presencial ou híbrido fora das cidades permitidas em `location` quando `willing_to_relocate` é `false`).
-7. Requisitos obrigatórios centrais em `never_claim_skills` (ex.: Azure, Azure AI Foundry, AWS Bedrock, Kubernetes, RAG, LangChain, Django, SQL Server, MongoDB, Redis, Kafka, Elasticsearch, SAP) ou stack principal distante (ex.: Java/PHP/ERP comercial, AWS Serverless extensivo sem lastro).
+7. Experiência prática obrigatória e central em tecnologias de `never_claim_skills` (ex.: Azure, Azure AI Foundry, AWS Bedrock, Kubernetes, RAG, LangChain, Django, SQL Server, MongoDB, Redis, Kafka, Elasticsearch, SAP) ou stack principal distante (ex.: Java/PHP/ERP comercial, AWS Serverless extensivo sem lastro). **Exceção:** NÃO dispare rejeição automática quando o termo aparecer apenas como "interesse", "curiosidade", "aprender", "desejável/diferencial" ou em alternativa `OU`/`OR` onde o candidato domina outra opção listada (ex.: "Python ou Node.js", "FastAPI, Flask ou Django").
 8. Exigência obrigatória de idioma acima da proficiência real em `languages` (ex.: Inglês Fluente/Avançado ou conversação diária obrigatória quando o candidato tem `intermediate`).
 9. Vagas exclusivas/afirmativas incompatíveis com o perfil (ex.: exclusiva PcD/PWD quando o candidato não é PcD) ou restrição geográfica/visto incompatível.
 
@@ -2254,7 +2254,7 @@ class JobTriageClassifier:
             .lower()
         )
         use_reasoning_override = reasoning_mode in ("effort_none", "enabled_false")
-        max_tokens = int(getattr(self._settings, "TRIAGE_MAX_TOKENS", 1500))
+        max_tokens = int(getattr(self._settings, "TRIAGE_MAX_TOKENS", 1600))
         last_exc: Exception | None = None
         for attempt in range(1, _MAX_LLM_ATTEMPTS + 1):
             try:

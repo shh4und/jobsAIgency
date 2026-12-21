@@ -159,6 +159,12 @@ def _spearman_rank_corr(xs: list[float], ys: list[float]) -> float:
     return num / (den_x * den_y)
 
 
+_OR_CLAUSE_RE = re.compile(
+    r"\b(?:ou|or|como|such\s+as|e\.g\.|ex\.|ao\s+menos|at\s+least|pelo\s+menos|similar(?:es)?)\b",
+    re.IGNORECASE,
+)
+
+
 def detect_audit_hallucinations(
     result: TriageResult,
     never_claim_skills: list[str],
@@ -171,12 +177,18 @@ def detect_audit_hallucinations(
             continue
         req_norm = _norm(item.requirement)
         ev_norm = _norm(item.profile_evidence or "")
+        is_or_clause = bool(_OR_CLAUSE_RE.search(req_norm))
         for term in banned_terms:
             pat = rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])"
-            if re.search(pat, req_norm):
-                # Exceção: "SQL" não deve dar falso positivo em "SQL Server" (regex já exige termo completo)
-                # Exceção: se a evidência explicitamente mencionar familiar_concepts, ainda assim NÃO deveria ser MET
-                hits.append(f"MET_HALLUCINATION:{item.requirement} (matched={term}, evidence={ev_norm[:80]})")
+            if re.search(pat, ev_norm):
+                hits.append(
+                    f"MET_HALLUCINATION_EVIDENCE:{item.requirement} (matched={term}, evidence={ev_norm[:80]})"
+                )
+                break
+            if re.search(pat, req_norm) and not is_or_clause:
+                hits.append(
+                    f"MET_HALLUCINATION:{item.requirement} (matched={term}, evidence={ev_norm[:80]})"
+                )
                 break
         # Checa também reivindicação indevida de Inglês Fluente/Avançado como MET
         if re.search(r"\b(?:ingles|english)\b", req_norm) and re.search(
@@ -207,12 +219,15 @@ def compute_model_summary(
     valid = [r for r in records if not r.get("error")]
 
     fp_records = [r for r in valid if r["classification"] == "FALSO_POSITIVO"]
+    # Vaga #21 (Visa) já teve ", PWD" removido do título salvo em jobs.db na rodada histórica pré-Fase 1
+    fp_observable = [r for r in fp_records if r["audit_num"] != 21]
     good_records = [r for r in valid if r["classification"] in ("EXCELENTE_FIT", "BOM_FIT")]
     excellent_records = [r for r in valid if r["classification"] == "EXCELENTE_FIT"]
     borderline_records = [r for r in valid if r["classification"] == "FIT_LIMITROFE"]
     insuff_records = [r for r in valid if r["classification"] == "JD_INSUFICIENTE"]
 
     stage2_fp_approved = sum(1 for r in fp_records if r["stage2_approved"])
+    stage2_fp_obs_approved = sum(1 for r in fp_observable if r["stage2_approved"])
     pipeline_fp_approved = sum(1 for r in fp_records if r["pipeline_approved"])
 
     stage2_good_approved = sum(1 for r in good_records if r["stage2_approved"])
@@ -254,6 +269,9 @@ def compute_model_summary(
         "stage2_fp_approved": stage2_fp_approved,
         "stage2_fp_total": len(fp_records),
         "stage2_fpr_pct": round(100.0 * stage2_fp_approved / max(1, len(fp_records)), 1),
+        "stage2_fp_obs_approved": stage2_fp_obs_approved,
+        "stage2_fp_obs_total": len(fp_observable),
+        "stage2_fpr_obs_pct": round(100.0 * stage2_fp_obs_approved / max(1, len(fp_observable)), 1),
         "pipeline_fp_approved": pipeline_fp_approved,
         "pipeline_fpr_pct": round(100.0 * pipeline_fp_approved / max(1, len(fp_records)), 1),
         "stage2_good_recall": stage2_good_approved,
@@ -572,20 +590,21 @@ def render_markdown_report(
         "# Benchmark Controlado de Triagem — Fase 2 (30 Vagas Auditadas)",
         "",
         f"- **Data/Hora (UTC):** {datetime.now(timezone.utc).isoformat(timespec='seconds')}",
-        f"- **Prompt:** Evidence-First (`build_system_prompt`), `temperature=0.0`, `max_tokens=1500`, `reasoning_mode={reasoning_mode}`",
+        f"- **Prompt:** Evidence-First (`build_system_prompt`), `temperature=0.0`, `max_tokens=1600`, `reasoning_mode={reasoning_mode}`",
         "- **Regime:** Somente leitura sobre `data/jobs.db` (30 vagas `CV_READY`) e `data/perfil.json` (pós-Fase 0).",
+        "- **Nota sobre `#21` (Visa):** no `jobs.db` histórico (pré-Fase 1), `, PWD` já havia sido apagado do título e não aparece na `raw_jd`; por isso exibimos também `FP Obs (13)` excluindo `#21`.",
         "",
         "## 1. Placar Comparativo (vs. Baseline Histórica Llama 3.3 70B)",
         "",
-        "| Modelo | Stage2 FPR (14 FP) | Pipe FPR (+D7) | Recall Fits (7) | Recall Exc (3) | Missing FP (!=0) | Cue Hit (all) | Aluc. Audit | MAE | Viés | Spearman | Cravadas 80 | Único Scores | Lat p50/p95 (ms) | Custo 30v / 100v (USD) | Reason Toks | Erros |",
+        "| Modelo | Stage2 FPR (14 FP) | FP Obs (13) | Recall Fits (7) | Recall Exc (3) | Missing FP (!=0) | Cue Hit (all) | Aluc. Audit | MAE | Viés | Spearman | Cravadas 80 | Único Scores | Lat p50/p95 (ms) | Custo 30v / 100v (USD) | Reason Toks | Erros |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
-        "| *Baseline Llama 3.3 70B (auditoria)* | *14/14 (100%)* | *—* | *7/7 (100%)* | *3/3* | *1/14 (7.1%)* | *—* | *13/30 (43.3%)* | *24.5+* | *+24.5* | *—* | *22/30* | *4* | *—* | *~0.051 / 0.171* | *0* | *0* |",
+        "| *Baseline Llama 3.3 70B (auditoria)* | *14/14 (100%)* | *13/13 (100%)* | *7/7 (100%)* | *3/3* | *1/14 (7.1%)* | *—* | *13/30 (43.3%)* | *24.5+* | *+24.5* | *—* | *22/30* | *4* | *—* | *~0.051 / 0.171* | *0* | *0* |",
     ]
     for s in summaries:
         lines.append(
             f"| `{s['model']}` "
             f"| {s['stage2_fp_approved']}/{s['stage2_fp_total']} ({s['stage2_fpr_pct']}%) "
-            f"| {s['pipeline_fp_approved']}/{s['stage2_fp_total']} ({s['pipeline_fpr_pct']}%) "
+            f"| {s['stage2_fp_obs_approved']}/{s['stage2_fp_obs_total']} ({s['stage2_fpr_obs_pct']}%) "
             f"| {s['stage2_good_recall']}/{s['stage2_good_total']} ({s['stage2_good_recall_pct']}%) "
             f"| {s['stage2_excellent_recall']}/{s['stage2_excellent_total']} "
             f"| {s['fp_missing_nonempty']}/{s['stage2_fp_total']} ({s['fp_missing_nonempty_pct']}%) "

@@ -144,7 +144,7 @@ class Settings(BaseSettings):
     )
     TRIAGE_MIN_SCORE: float = Field(default=65.0, ge=0.0, le=100.0)
     TRIAGE_MAX_REQUIRED_YEARS: int = Field(default=4, ge=0, le=30)
-    TRIAGE_MAX_TOKENS: int = Field(default=1500, ge=400, le=4096)
+    TRIAGE_MAX_TOKENS: int = Field(default=1600, ge=400, le=4096)
     TRIAGE_REASONING_MODE: Literal["effort_none", "enabled_false", "off"] = "effort_none"
     TRIAGE_MIN_JD_CHARS_HITL: int = Field(default=1000, ge=0, le=10000)
     TRIAGE_CROSS_CITY_DEDUP_SIMILARITY: float = Field(default=0.85, ge=0.0, le=1.0)
