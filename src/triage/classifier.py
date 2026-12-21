@@ -34,7 +34,14 @@ from openai import (
     InternalServerError,
     RateLimitError,
 )
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from src.config import (
     DEFAULT_TITLE_EXCLUDE_PATTERNS,
@@ -131,6 +138,49 @@ _DISQUALIFIED_SENIORITY_LABELS_RE = re.compile(
 _JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 
 
+class RequirementAuditItem(BaseModel):
+    """Auditoria individual de um requisito obrigatório/central da JD contra o perfil."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    requirement: str = Field(min_length=1)
+    status: Literal["MET", "PARTIAL", "ADJACENT", "MISSING"]
+    profile_evidence: str | None = None
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _normalize_status(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            norm = value.strip().upper()
+            aliases = {
+                "ATENDIDO": "MET",
+                "OK": "MET",
+                "YES": "MET",
+                "SIM": "MET",
+                "PARCIAL": "PARTIAL",
+                "ADJACENTE": "ADJACENT",
+                "AUSENTE": "MISSING",
+                "FALTA": "MISSING",
+                "FALTANTE": "MISSING",
+                "NOT_MET": "MISSING",
+                "NOT MET": "MISSING",
+                "UNMET": "MISSING",
+                "NO": "MISSING",
+                "NAO": "MISSING",
+                "NÃO": "MISSING",
+            }
+            return aliases.get(norm, norm)
+        return value
+
+    @field_validator("profile_evidence", mode="before")
+    @classmethod
+    def _clean_evidence(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
+
+
 class TriageResult(BaseModel):
     """Saída estruturada e validada da avaliação de uma vaga."""
 
@@ -138,12 +188,15 @@ class TriageResult(BaseModel):
 
     title: str = Field(min_length=1)
     company: str = Field(default="Não informada", min_length=1)
-    match_score: float = Field(ge=0.0, le=100.0)
-    decision: Literal["APPROVE", "REJECT"]
-    missing_requirements: list[str] = Field(default_factory=list)
-    reasoning: str = Field(min_length=1)
     required_seniority: str | None = None
     min_years_required: float | None = Field(default=None, ge=0.0, le=50.0)
+    language_required: str | None = None
+    work_model_stated: str | None = None
+    mandatory_requirements_audit: list[RequirementAuditItem] = Field(default_factory=list)
+    missing_requirements: list[str] = Field(default_factory=list)
+    reasoning: str = Field(min_length=1)
+    match_score: float = Field(ge=0.0, le=100.0)
+    decision: Literal["APPROVE", "REJECT"]
 
     @field_validator("title", mode="before")
     @classmethod
@@ -159,12 +212,33 @@ class TriageResult(BaseModel):
             return "Não informada"
         return str(value)
 
+    @field_validator("language_required", "work_model_stated", mode="before")
+    @classmethod
+    def _clean_optional_text(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
+
     @field_validator("decision", mode="before")
     @classmethod
     def _normalize_decision(cls, value: Any) -> Any:
         if isinstance(value, str):
             return value.strip().upper()
         return value
+
+    @field_validator("mandatory_requirements_audit", mode="before")
+    @classmethod
+    def _coerce_audit(cls, value: Any) -> list[Any]:
+        if value is None or not isinstance(value, list):
+            return []
+        cleaned: list[Any] = []
+        for item in value:
+            if isinstance(item, RequirementAuditItem):
+                cleaned.append(item)
+            elif isinstance(item, dict) and str(item.get("requirement") or "").strip():
+                cleaned.append(item)
+        return cleaned
 
     @field_validator("missing_requirements", mode="before")
     @classmethod
@@ -176,6 +250,30 @@ class TriageResult(BaseModel):
         if isinstance(value, str) and value.strip():
             return [value.strip()]
         return []
+
+    @model_validator(mode="after")
+    def _sync_missing_from_audit(self) -> TriageResult:
+        if not self.mandatory_requirements_audit:
+            return self
+        existing = list(self.missing_requirements)
+        existing_norm = [_strip_accents(x).casefold() for x in existing]
+        for item in self.mandatory_requirements_audit:
+            if item.status not in ("MISSING", "PARTIAL"):
+                continue
+            req = item.requirement.strip()
+            if not req:
+                continue
+            req_norm = _strip_accents(req).casefold()
+            if any(
+                req_norm == ex or req_norm in ex or ex in req_norm
+                for ex in existing_norm
+                if ex
+            ):
+                continue
+            existing.append(req)
+            existing_norm.append(req_norm)
+        self.missing_requirements = existing
+        return self
 
 
 @dataclass(slots=True)
@@ -1628,6 +1726,7 @@ def _profile_for_prompt(profile: CandidateProfile) -> dict[str, Any]:
         "total_years_of_experience": profile.tech_stack.total_years_of_experience,
         "summary": profile.summary,
         "skills": [s.model_dump() for s in profile.tech_stack.skills],
+        "familiar_concepts": list(profile.tech_stack.familiar_concepts),
         "experience": [e.model_dump() for e in profile.experience],
         "education": [edu.model_dump() for edu in profile.education],
         "projects": [p.model_dump() for p in profile.projects],
@@ -1649,35 +1748,61 @@ Você é um recrutador técnico sênior e avaliador rigoroso de aderência entre
 
 CONFIGURAÇÃO ALVO DE SENIORIDADE DO CANDIDATO:
 target_seniority: {target_json}
-Experiência máxima exigida aceita: até {max_required_years} anos.
+Experiência máxima exigida aceita: até {max_required_years} anos (vagas de até {max_required_years} anos, inclusive 3+ anos, são aceitas quando os demais requisitos aderirem).
 
-Analise o PERFIL DO CANDIDATO (JSON) e a DESCRIÇÃO DA VAGA e retorne EXCLUSIVAMENTE um objeto JSON válido com exatamente estas chaves:
+PROTOCOLO EVIDENCE-FIRST (OBRIGATÓRIO):
+Primeiro extraia fatos objetivos da JD e audite cada requisito obrigatório contra o JSON do candidato; SÓ DEPOIS redija a justificativa, calcule o `match_score` e tome a `decision`.
+
+Analise o PERFIL DO CANDIDATO (JSON) e a DESCRIÇÃO DA VAGA e retorne EXCLUSIVAMENTE um objeto JSON válido seguindo EXATAMENTE esta ordem de chaves:
 {{
   "title": "título limpo da vaga extraído da descrição",
   "company": "nome da empresa (ou 'Não informada' se ausente)",
-  "match_score": 0,
-  "decision": "APPROVE ou REJECT",
-  "missing_requirements": ["requisito obrigatório ausente 1"],
-  "reasoning": "justificativa objetiva em português (2 a 4 frases)",
   "required_seniority": "Junior | Pleno | Mid-Level | Senior | Staff | Principal | Tech Lead | Especialista | Intern | Unspecified",
-  "min_years_required": null
+  "min_years_required": null,
+  "language_required": "idioma e nível exigidos na JD (ex.: 'Português', 'Inglês intermediário', 'Inglês fluente obrigatório', 'Inglês desejável', ou 'unspecified')",
+  "work_model_stated": "remote | hybrid | onsite | unspecified (inclua cidade/país se mencionados, ex.: 'hybrid - São Paulo/SP')",
+  "mandatory_requirements_audit": [
+    {{
+      "requirement": "requisito obrigatório/central extraído da JD",
+      "status": "MET | PARTIAL | ADJACENT | MISSING",
+      "profile_evidence": "evidência literal presente no JSON do candidato ou null se ausente"
+    }}
+  ],
+  "missing_requirements": ["todos os requisitos obrigatórios com status MISSING ou PARTIAL relevante"],
+  "reasoning": "justificativa objetiva em português (2 a 5 frases) baseada estritamente na auditoria acima",
+  "match_score": 0,
+  "decision": "APPROVE ou REJECT"
 }}
 (`min_years_required` deve ser o número mínimo de anos de experiência exigido na vaga, ou `null` se não especificado).
 
-REGRAS OBRIGATÓRIAS DE REJEIÇÃO AUTOMÁTICA (decision = "REJECT" e match_score <= 30, INDEPENDENTEMENTE do match de stack técnica):
-1. Vagas fora de `target_seniority` ({target_json}): REJEITE imediatamente qualquer vaga de nível Sênior, Sr., Staff, Principal, Tech Lead ou Especialista.
-2. Vagas que exijam MAIS DE {max_required_years} ANOS de experiência (ex.: 5+ anos, 6 anos, mais de {max_required_years} anos), mesmo que o candidato domine todas as tecnologias listadas.
+REGRAS DE VERACIDADE E POLÍTICA DE 3 CAMADAS (TOLERÂNCIA ZERO A ALUCINAÇÃO):
+- NUNCA atribua ao candidato tecnologias, frameworks, clouds, bancos NoSQL, metodologias ou experiências que estejam apenas na JD e ausentes do JSON do candidato.
+- NUNCA invente que a vaga é remota se a JD não declarar modalidade de trabalho; use `"work_model_stated": "unspecified"`.
+- Classifique cada requisito obrigatório em `mandatory_requirements_audit` usando estritamente:
+  - `MET`: evidência prática e literal em `skills`, `experience`, `projects`, `education` ou `languages` do candidato (cite em `profile_evidence`). Atenção: `skills` com `professional: false` ou nível `beginner`/`basic` quando a vaga exige domínio comercial principal devem ser `PARTIAL`, não `MET`.
+  - `ADJACENT`: tecnologia próxima ao que o candidato já domina ou presente em `familiar_concepts` (ex.: AWS Lambda/API Gateway/Terraform ao lado de AWS EC2 + Docker), desde que NÃO esteja em `never_claim_skills` e NÃO seja a stack eliminatória central da vaga.
+  - `PARTIAL`: atende apenas parcialmente (ex.: vaga exige amplo ecossistema AWS Serverless e o candidato só tem EC2; ou stack secundária de nível intermediário/não-profissional pedida como foco principal).
+  - `MISSING`: requisito obrigatório ausente do perfil, tecnologia listada em `never_claim_skills`, idioma obrigatório acima do declarado em `languages` (ex.: JD exige Inglês Fluente/Avançado obrigatório vs candidato `intermediate`), ou requisito eliminatório de elegibilidade/domínio (ex.: vaga exclusiva PcD/PWD com `is_pcd=false`, autorização de trabalho em outro país).
+- Preencha `missing_requirements` com TODOS os requisitos obrigatórios marcados como `MISSING` ou `PARTIAL` relevante. Nunca devolva `[]` quando houver lacunas obrigatórias reais. Diferenciais explicitamente opcionais ("desejável", "plus", "nice to have") não devem derrubar a aprovação sozinhos.
+
+REGRAS OBRIGATÓRIAS DE REJEIÇÃO AUTOMÁTICA (`decision = "REJECT"` e `match_score <= 35`, INDEPENDENTEMENTE do match parcial de stack):
+1. Vagas fora de `target_seniority` ({target_json}): Sênior, Sr., Staff, Principal, Tech Lead ou Especialista.
+2. Vagas que exijam MAIS DE {max_required_years} ANOS de experiência (ex.: 5+ anos, 6 anos).
 3. Vagas de ESTÁGIO, Estagiário(a) ou Jovem Aprendiz.
 4. Vagas de SUPORTE TÉCNICO, Analista de Suporte, Help Desk, Service Desk, Field Service ou atendimento N1/N2.
 5. Vagas de ÁREAS NÃO-TI (vendas, RH, marketing, financeiro, jurídico, administrativo, etc.).
-6. Modelo de trabalho incompatível (ex.: 100% presencial fora da localidade do candidato quando `willing_to_relocate` é false e `"onsite"` não está em `work_models`).
-7. Requisitos eliminatórios exigindo tecnologias em `never_claim_skills`.
+6. Modelo de trabalho incompatível (ex.: presencial ou híbrido fora das cidades permitidas em `location` quando `willing_to_relocate` é `false`).
+7. Requisitos obrigatórios centrais em `never_claim_skills` (ex.: Azure, Azure AI Foundry, AWS Bedrock, Kubernetes, RAG, LangChain, Django, SQL Server, MongoDB, Redis, Kafka, Elasticsearch, SAP) ou stack principal distante (ex.: Java/PHP/ERP comercial, AWS Serverless extensivo sem lastro).
+8. Exigência obrigatória de idioma acima da proficiência real em `languages` (ex.: Inglês Fluente/Avançado ou conversação diária obrigatória quando o candidato tem `intermediate`).
+9. Vagas exclusivas/afirmativas incompatíveis com o perfil (ex.: exclusiva PcD/PWD quando o candidato não é PcD) ou restrição geográfica/visto incompatível.
 
-CRITÉRIO DE PONTUAÇÃO (0 a 100):
-- 80–100: Vaga em {target_json} (<= {max_required_years} anos exigidos) com forte alinhamento de stack, idioma e modelo de trabalho -> APPROVE.
-- 65–79: Vaga em {target_json} (<= {max_required_years} anos exigidos) com bom alinhamento geral e lacunas não eliminatórias -> APPROVE.
-- 0–64: Qualquer violação de senioridade/anos acima, área incorreta ou lacunas técnicas críticas -> REJECT.
-Nunca invente habilidades que não estejam explícitas no perfil do candidato."""
+CALIBRAÇÃO CONTÍNUA DE `match_score` (0 a 100 — USE VALORES GRANULARES, NÃO ANCORE EM 80):
+Calcule `match_score` de forma contínua e proporcional à `mandatory_requirements_audit` (ex.: 28, 41, 53, 62, 74, 83, 91 — evite repetir 80 por padrão):
+- 85–95 (`APPROVE`): Excelente aderência — quase todos os requisitos obrigatórios `MET`, stack central alinhada, idioma e modalidade compatíveis.
+- 70–84 (`APPROVE`): Boa aderência — núcleo obrigatório `MET`, com no máximo lacunas `ADJACENT` ou 1 `PARTIAL` não eliminatório.
+- 55–69 (limítrofe — `APPROVE` apenas se >= 65 sem nenhum requisito eliminatório `MISSING`; caso contrário `REJECT`): Aderência parcial com lacunas relevantes ou JD rasa/genérica sem stack clara.
+- 36–54 (`REJECT`): Múltiplos requisitos obrigatórios `MISSING` ou forte desalinhamento de ecossistema/domínio.
+- 0–35 (`REJECT`): Violação de qualquer regra obrigatória de rejeição acima."""
 
 
 def _parse_llm_json(raw_content: str) -> dict[str, Any]:
@@ -2123,6 +2248,13 @@ class JobTriageClassifier:
         )
 
         use_json_mode = True
+        reasoning_mode = (
+            str(getattr(self._settings, "TRIAGE_REASONING_MODE", "effort_none"))
+            .strip()
+            .lower()
+        )
+        use_reasoning_override = reasoning_mode in ("effort_none", "enabled_false")
+        max_tokens = int(getattr(self._settings, "TRIAGE_MAX_TOKENS", 1500))
         last_exc: Exception | None = None
         for attempt in range(1, _MAX_LLM_ATTEMPTS + 1):
             try:
@@ -2132,11 +2264,19 @@ class JobTriageClassifier:
                         {"role": "system", "content": system_prompt},
                         {"role": "user", "content": user_payload},
                     ],
-                    "temperature": 0.1,
-                    "max_tokens": 900,
+                    "temperature": 0.0,
+                    "max_tokens": max_tokens,
                 }
                 if use_json_mode:
                     kwargs["response_format"] = {"type": "json_object"}
+                extra_body: dict[str, Any] = {"usage": {"include": True}}
+                if use_reasoning_override:
+                    extra_body["reasoning"] = (
+                        {"enabled": False}
+                        if reasoning_mode == "enabled_false"
+                        else {"effort": "none"}
+                    )
+                kwargs["extra_body"] = extra_body
 
                 call_started = time.perf_counter()
                 completion = await self._client.chat.completions.create(**kwargs)
@@ -2158,6 +2298,7 @@ class JobTriageClassifier:
                 input_tokens: int | None = None
                 output_tokens: int | None = None
                 cached_tokens: int | None = None
+                reasoning_tokens: int | None = None
                 if isinstance(usage_dump, dict):
                     raw_cost = usage_dump.get("cost")
                     if raw_cost is not None and not isinstance(raw_cost, bool):
@@ -2184,6 +2325,15 @@ class JobTriageClassifier:
                         raw_cached = usage_dump["prompt_tokens_details"].get("cached_tokens")
                     if isinstance(raw_cached, int) and not isinstance(raw_cached, bool):
                         cached_tokens = raw_cached
+                    raw_reasoning = usage_dump.get("reasoning_tokens")
+                    if raw_reasoning is None and isinstance(
+                        usage_dump.get("completion_tokens_details"), dict
+                    ):
+                        raw_reasoning = usage_dump["completion_tokens_details"].get(
+                            "reasoning_tokens"
+                        )
+                    if isinstance(raw_reasoning, int) and not isinstance(raw_reasoning, bool):
+                        reasoning_tokens = raw_reasoning
 
                 active_session = get_active_session()
                 session_id = active_session.session_id if active_session is not None else None
@@ -2201,6 +2351,8 @@ class JobTriageClassifier:
                     "usage": usage_dump,
                     "parsed": parsed,
                 }
+                if reasoning_tokens is not None:
+                    log_extra["reasoning_tokens"] = reasoning_tokens
                 if cost_usd is not None and cost_usd > 0.0:
                     log_extra["cost_usd"] = cost_usd
                     log_extra["source_key"] = source_key
@@ -2237,7 +2389,15 @@ class JobTriageClassifier:
                         )
                 return validated
             except BadRequestError as exc:
-                if use_json_mode and "response_format" in str(exc).lower():
+                err_lower = str(exc).lower()
+                if use_reasoning_override and "reasoning" in err_lower:
+                    logger.debug(
+                        "provedor rejeitou extra_body.reasoning; repetindo sem override de reasoning"
+                    )
+                    use_reasoning_override = False
+                    last_exc = exc
+                    continue
+                if use_json_mode and "response_format" in err_lower:
                     logger.debug("provedor rejeitou json_object; repetindo apenas via prompt")
                     use_json_mode = False
                     last_exc = exc
