@@ -751,7 +751,7 @@ class TestTriageClassifierSeniorityAndYears(unittest.IsolatedAsyncioTestCase):
             j_over = JobPosting(canonical_url="https://www.linkedin.com/jobs/view/700002")
             j_pre_sr = JobPosting(canonical_url="https://www.linkedin.com/jobs/view/700003")
             repo.insert_jobs([j_ok, j_over, j_pre_sr])
-            repo.save_extracted_jd(j_ok.id, raw_jd="Vaga Python Pleno 3 anos " * 5, title="Dev Python Pleno")
+            repo.save_extracted_jd(j_ok.id, raw_jd="Vaga remota Python Pleno 3 anos " * 5, title="Dev Python Pleno")
             repo.save_extracted_jd(j_over.id, raw_jd="Software Engineer Python " * 5, title="Software Engineer")
             repo.save_extracted_jd(j_pre_sr.id, raw_jd="Vaga Python " * 5, title="Tech Lead Python")
 
