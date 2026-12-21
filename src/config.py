@@ -107,7 +107,7 @@ class Settings(BaseSettings):
     # LLM / OpenRouter
     OPENROUTER_API_KEY: SecretStr
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
-    TRIAGE_MODEL: str = "meta-llama/llama-3.3-70b-instruct"
+    TRIAGE_MODEL: str = "deepseek/deepseek-v4.1-flash-1214"
     BROWSER_AGENT_MODEL: str
     BROWSER_AGENT_MODE: str = "ultrafast"
 

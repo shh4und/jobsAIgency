@@ -214,6 +214,14 @@ class TestPhase2EvidenceFirstPromptAndSchema(unittest.TestCase):
         self.assertEqual(item.status, "MISSING")
         self.assertIsNone(item.profile_evidence)
 
+    def test_settings_defaults_reflect_phase2_calibrated_triage_winner(self) -> None:
+        self.assertEqual(
+            Settings.model_fields["TRIAGE_MODEL"].default,
+            "deepseek/deepseek-v4.1-flash-1214",
+        )
+        self.assertEqual(Settings.model_fields["TRIAGE_MAX_TOKENS"].default, 1600)
+        self.assertEqual(Settings.model_fields["TRIAGE_REASONING_MODE"].default, "effort_none")
+
 
 class TestPhase2CallLlmParametersAndReasoningOff(unittest.IsolatedAsyncioTestCase):
     async def test_call_llm_uses_temp_zero_max_tokens_and_reasoning_effort_none(self) -> None:
