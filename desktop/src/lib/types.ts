@@ -354,6 +354,7 @@ export interface TechStack {
   seniority: SeniorityLevel;
   total_years_of_experience: number;
   skills: SkillItem[];
+  familiar_concepts?: string[];
   certifications: string[];
 }
 
@@ -407,6 +408,7 @@ export interface SalaryExpectation {
   usd_target?: number | null;
   usd_period?: SalaryPeriod;
   usd_brl_rate?: number | null;
+  max_salary_multiplier_hitl?: number | null;
 }
 
 export interface WorkAuthorization {
@@ -421,6 +423,8 @@ export interface LocationPreferences {
   hybrid_cities?: string[];
   onsite_cities?: string[];
   willing_to_relocate: boolean;
+  willing_to_travel?: boolean | "occasional";
+  require_explicit_work_model_for_remote?: boolean;
   relocation_targets: string[];
   accepted_timezones: string[];
   work_authorization: WorkAuthorization[];

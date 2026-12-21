@@ -3,7 +3,7 @@
 Endpoints reais mapeados em ``Resume-Matcher/apps/backend/app/routers``:
 - ``GET  /api/v1/health``                     -> ``{"status": "healthy"}``
 - ``GET  /api/v1/status``                     -> ``llm_configured``, ``has_master_resume``
-- ``PUT  /api/v1/config/api-keys``            -> ``{"openrouter": "<key>"}``
+- ``POST /api/v1/config/api-keys``            -> ``{"openrouter": "<key>"}``
 - ``PUT  /api/v1/config/llm-api-key``         -> ``{"provider": "openrouter", "model": "..."}``
 - ``GET  /api/v1/config/prompts``             -> ``{"default_prompt_id": "...", ...}``
 - ``PUT  /api/v1/config/prompts``             -> ``{"default_prompt_id": "nudge"}``
@@ -1609,7 +1609,7 @@ class ResumeMatcherBridge:
                 extra={"model": desired_model},
             )
             await self._request_json(
-                "PUT",
+                "POST",
                 "/api/v1/config/api-keys",
                 json={"openrouter": self._settings.OPENROUTER_API_KEY.get_secret_value()},
             )
@@ -1657,7 +1657,7 @@ class ResumeMatcherBridge:
         )
         if current_provider != "openrouter":
             await self._request_json(
-                "PUT",
+                "POST",
                 "/api/v1/config/api-keys",
                 json={"openrouter": self._settings.OPENROUTER_API_KEY.get_secret_value()},
             )

@@ -399,6 +399,10 @@ class TechStack(_StrictModel):
     seniority: Literal["intern", "junior", "mid", "senior", "staff", "principal", "lead"]
     total_years_of_experience: float = Field(ge=0, le=60)
     skills: list[SkillItem] = Field(default_factory=list)
+    familiar_concepts: list[str] = Field(
+        default_factory=list,
+        description="Camada 2: tecnologias/conceitos adjacentes de familiaridade conceitual (nunca atribuir a projetos passados)",
+    )
     certifications: list[str] = Field(default_factory=list)
 
 
@@ -454,6 +458,11 @@ class SalaryExpectation(_StrictModel):
     usd_target: float | None = Field(default=None, ge=0)
     usd_period: Literal["monthly", "yearly", "hourly"] = "monthly"
     usd_brl_rate: float | None = Field(default=None, gt=0.0)
+    max_salary_multiplier_hitl: float | None = Field(
+        default=None,
+        gt=1.0,
+        description="Multiplicador máximo sobre salary.target antes de sinalizar HITL para salário outlier",
+    )
 
     @model_validator(mode="after")
     def _check_range(self) -> SalaryExpectation:
@@ -482,6 +491,8 @@ class LocationPreferences(_StrictModel):
     hybrid_cities: list[str] = Field(default_factory=list)
     onsite_cities: list[str] = Field(default_factory=list)
     willing_to_relocate: bool = False
+    willing_to_travel: bool | Literal["occasional"] = False
+    require_explicit_work_model_for_remote: bool = False
     relocation_targets: list[str] = Field(default_factory=list)
     accepted_timezones: list[str] = Field(default_factory=list)
     work_authorization: list[WorkAuthorization] = Field(default_factory=list)

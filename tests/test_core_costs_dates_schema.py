@@ -126,6 +126,37 @@ class TestDiversitySchema(unittest.TestCase):
         with self.assertRaises(ValidationError):
             DiversityInfo(unknown_field="x")  # type: ignore[call-arg]
 
+    def test_phase0_operational_preferences_and_familiar_concepts(self) -> None:
+        legacy = CandidateProfile.model_validate(_minimal_profile_payload())
+        self.assertEqual(legacy.tech_stack.familiar_concepts, [])
+        self.assertIs(legacy.location.willing_to_travel, False)
+        self.assertIs(legacy.location.require_explicit_work_model_for_remote, False)
+        self.assertIsNone(legacy.salary.max_salary_multiplier_hitl)
+
+        enriched_payload = _minimal_profile_payload()
+        enriched_payload["tech_stack"]["familiar_concepts"] = [
+            "AWS Lambda",
+            "API Gateway",
+            "Terraform",
+        ]
+        enriched_payload["location"]["willing_to_travel"] = "occasional"
+        enriched_payload["location"]["require_explicit_work_model_for_remote"] = True
+        enriched_payload["salary"]["max_salary_multiplier_hitl"] = 2.5
+
+        enriched = CandidateProfile.model_validate(enriched_payload)
+        self.assertEqual(
+            enriched.tech_stack.familiar_concepts,
+            ["AWS Lambda", "API Gateway", "Terraform"],
+        )
+        self.assertEqual(enriched.location.willing_to_travel, "occasional")
+        self.assertTrue(enriched.location.require_explicit_work_model_for_remote)
+        self.assertEqual(enriched.salary.max_salary_multiplier_hitl, 2.5)
+
+        bad_multiplier = _minimal_profile_payload()
+        bad_multiplier["salary"]["max_salary_multiplier_hitl"] = 1.0
+        with self.assertRaises(ValidationError):
+            CandidateProfile.model_validate(bad_multiplier)
+
 
 class TestJobDatesAndMigration(unittest.TestCase):
     def test_legacy_db_migration_adds_date_columns_and_preserves_rows(self) -> None:
@@ -854,6 +885,44 @@ class TestOpenRouterProxyAndBridgeUsageCapture(unittest.IsolatedAsyncioTestCase)
             cost_logs = [r for r in captured_logs if r.getMessage() == "Resume-Matcher LLM custo"]
             self.assertEqual(len(cost_logs), 1)
             self.assertAlmostEqual(getattr(cost_logs[0], "cost_usd"), 0.0042, places=6)
+
+    async def test_ensure_llm_configured_uses_post_for_api_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _sample_settings(Path(tmp), RESUMEMATCHER_MODEL="deepseek/deepseek-chat-v3-0324")
+            calls: list[tuple[str, str, Any]] = []
+
+            def rm_handler(request: httpx.Request) -> httpx.Response:
+                body = json.loads(request.content.decode("utf-8")) if request.content else None
+                calls.append((request.method, request.url.path, body))
+                if request.url.path == "/api/v1/status":
+                    return httpx.Response(200, json={"llm_configured": False, "agent_mode": False})
+                if request.url.path == "/api/v1/config/api-keys":
+                    if request.method != "POST":
+                        return httpx.Response(405, json={"detail": "Method Not Allowed"})
+                    return httpx.Response(200, json={"updated": ["openrouter"]})
+                if request.url.path == "/api/v1/config/llm-api-key" and request.method == "PUT":
+                    return httpx.Response(200, json={"status": "ok"})
+                if request.url.path == "/api/v1/config/features":
+                    return httpx.Response(200, json={"enable_interview_prep": False})
+                if request.url.path == "/api/v1/config/prompts":
+                    return httpx.Response(200, json={"default_prompt_id": "nudge"})
+                return httpx.Response(404)
+
+            http_client = httpx.AsyncClient(
+                base_url="http://127.0.0.1:8000",
+                transport=httpx.MockTransport(rm_handler),
+            )
+            bridge = ResumeMatcherBridge(cfg, http_client=http_client)
+            try:
+                await bridge.ensure_llm_configured()
+            finally:
+                await bridge.aclose()
+                await http_client.aclose()
+
+            api_key_calls = [(m, p, b) for m, p, b in calls if p == "/api/v1/config/api-keys"]
+            self.assertEqual(len(api_key_calls), 1)
+            self.assertEqual(api_key_calls[0][0], "POST")
+            self.assertEqual(api_key_calls[0][2], {"openrouter": "sk-or-test-secret-0000"})
 
 
 if __name__ == "__main__":
