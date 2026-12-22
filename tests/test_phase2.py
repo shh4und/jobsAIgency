@@ -126,7 +126,9 @@ class TestConfigAndTitlePatterns(unittest.TestCase):
             )
         self.assertFalse(clean_settings.HEADLESS)
         self.assertEqual(clean_settings.GMAIL_QUERY, "label:vagas is:unread")
+        self.assertEqual(clean_settings.RESUMEMATCHER_MODEL, "anthropic/claude-haiku-5.5")
         self.assertEqual(clean_settings.RESUMEMATCHER_PROMPT_ID, "nudge")
+        self.assertEqual(clean_settings.OPENROUTER_PROXY_REASONING_MODE, "effort_none")
 
         env_settings = get_settings()
         self.assertFalse(env_settings.HEADLESS)

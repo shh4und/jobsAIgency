@@ -164,7 +164,7 @@ class Settings(BaseSettings):
     RESUMEMATCHER_BACKEND_DIR: Path = (
         PROJECT_ROOT.parent / "Resume-Matcher" / "apps" / "backend"
     )
-    RESUMEMATCHER_MODEL: str | None = None
+    RESUMEMATCHER_MODEL: str | None = "anthropic/claude-haiku-5.5"
     RESUMEMATCHER_MASTER_RESUME_ID_PT: str | None = None
     RESUMEMATCHER_MASTER_RESUME_ID_EN: str | None = None
     RESUMEMATCHER_PROMPT_ID: Literal["nudge", "keywords", "full", "heavy"] = "nudge"
@@ -184,7 +184,7 @@ class Settings(BaseSettings):
         PROJECT_ROOT / "scripts" / "openrouter_nothink_proxy.py"
     )
     OPENROUTER_PROXY_REASONING_MODE: Literal["enabled_false", "effort_none"] = (
-        "enabled_false"
+        "effort_none"
     )
     OPENROUTER_PROXY_STARTUP_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0)
 
