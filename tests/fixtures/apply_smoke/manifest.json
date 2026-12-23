@@ -1,0 +1,44 @@
+{
+  "generated_at": "2026-12-23T23:36:33.705269+00:00",
+  "synthetic_zero_pii": true,
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "fixtures": {
+    "ddi_flag": {
+      "filename": "probe_ddi_flag.png",
+      "scenario": "S2",
+      "ground_truth": {
+        "current_ddi": "+1",
+        "needs_switch_to_br": true,
+        "button_label_seen": "🇺🇸\n+1\n▾"
+      }
+    },
+    "disabled_button": {
+      "filename": "probe_disabled_submit.png",
+      "scenario": "S1",
+      "ground_truth": {
+        "submit_button_state": "disabled",
+        "ready_to_submit": false,
+        "button_label_seen": "Enviar candidatura"
+      }
+    },
+    "locate_iniciar": {
+      "filename": "probe_oopif_iniciar.png",
+      "scenario": "S3",
+      "ground_truth": {
+        "button_text": "Iniciar",
+        "bbox_px": {
+          "x": 303.0,
+          "y": 249.5,
+          "width": 98.2,
+          "height": 43.0,
+          "cx": 352.1,
+          "cy": 271.0
+        },
+        "tolerance_margin_px": 45
+      }
+    }
+  }
+}
