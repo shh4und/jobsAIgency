@@ -20,6 +20,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from src.config import Settings, get_settings
 from src.db import JobRepository
+from src.resume.matcher_bridge import ResumeMatcherError
 from src.server.events import EventHub
 from src.server.runner import PipelineConflictError, PipelineRunner
 from src.server.services import (
@@ -35,10 +36,13 @@ from src.server.services import (
     read_public_settings,
     read_session_artifact,
     read_session_detail,
+    reexport_job_pdf_service,
     resolve_job_pdf_path,
+    restart_local_service,
     save_candidate_profile,
     serialize_job,
     start_local_service,
+    stop_local_service,
     update_job_metadata,
     update_job_status,
 )
@@ -193,6 +197,31 @@ def create_app(
             },
         )
 
+    async def reexport_job_pdf(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        job_id = request.path_params["job_id"]
+        try:
+            body = await _read_json_body(request)
+            allow_local_fallback = bool(body.get("allow_local_fallback", False))
+            result = await reexport_job_pdf_service(
+                settings,
+                job_id,
+                allow_local_fallback=allow_local_fallback,
+            )
+        except FileNotFoundError as exc:
+            return _json_error(str(exc), status_code=404)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+        except ResumeMatcherError as exc:
+            return _json_error(str(exc), status_code=503)
+
+        db_summary = result.pop("summary", None)
+        event_hub.publish(
+            "db_updated",
+            {"job_id": job_id, "action": "pdf_reexported", "summary": db_summary},
+        )
+        return JSONResponse(result)
+
     async def pipeline_status(_request: Request) -> JSONResponse:
         return JSONResponse(task_runner.get_status())
 
@@ -306,6 +335,32 @@ def create_app(
             if not service:
                 return _json_error("Campo 'service' é obrigatório.", status_code=400)
             result = await start_local_service(settings, service)
+            return JSONResponse(result)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def services_stop(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        try:
+            body = await _read_json_body(request)
+            service = str(body.get("service", "")).strip()
+            if not service:
+                return _json_error("Campo 'service' é obrigatório.", status_code=400)
+            force = bool(body.get("force", False))
+            result = await stop_local_service(settings, service, force=force)
+            return JSONResponse(result)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def services_restart(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        try:
+            body = await _read_json_body(request)
+            service = str(body.get("service", "")).strip()
+            if not service:
+                return _json_error("Campo 'service' é obrigatório.", status_code=400)
+            force = bool(body.get("force", False))
+            result = await restart_local_service(settings, service, force=force)
             return JSONResponse(result)
         except (ValueError, json.JSONDecodeError) as exc:
             return _json_error(str(exc), status_code=400)
@@ -527,6 +582,7 @@ def create_app(
         Route("/api/jobs/{job_id:str}", patch_job_detail, methods=["PATCH"]),
         Route("/api/jobs/{job_id:str}/status", post_job_status, methods=["POST"]),
         Route("/api/jobs/{job_id:str}/pdf", get_job_pdf, methods=["GET"]),
+        Route("/api/jobs/{job_id:str}/pdf/reexport", reexport_job_pdf, methods=["POST"]),
         Route("/api/pipeline/status", pipeline_status, methods=["GET"]),
         Route("/api/pipeline/run", pipeline_run, methods=["POST"]),
         Route("/api/pipeline/cancel", pipeline_cancel, methods=["POST"]),
@@ -544,6 +600,8 @@ def create_app(
         Route("/api/accounts/status", accounts_status, methods=["GET"]),
         Route("/api/services/status", services_status, methods=["GET"]),
         Route("/api/services/start", services_start, methods=["POST"]),
+        Route("/api/services/stop", services_stop, methods=["POST"]),
+        Route("/api/services/restart", services_restart, methods=["POST"]),
         Route("/api/questions", list_questions, methods=["GET"]),
         Route("/api/questions", create_question, methods=["POST"]),
         Route("/api/questions/{question_id:str}", patch_question, methods=["PATCH"]),

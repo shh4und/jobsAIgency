@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import time
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -606,23 +609,368 @@ _ALLOWED_START_SERVICES = frozenset(
     }
 )
 
+_MANAGED_SERVICE_PIDS: dict[str, set[int]] = {}
+_SERVICE_LABELS: dict[str, str] = {
+    "openrouter_proxy": "Proxy OpenRouter",
+    "resumematcher_backend": "Resume-Matcher Backend",
+    "resumematcher_frontend": "Resume-Matcher Frontend",
+    "ollama": "Ollama",
+}
 
-async def start_local_service(settings: Settings, service: str) -> dict[str, Any]:
-    """Inicia de forma desacoplada um serviço local permitido (allowlist)."""
+
+def _canonical_service_id(service: str) -> str:
     normalized = service.strip().lower()
     if normalized not in _ALLOWED_START_SERVICES:
         raise ValueError(
             f"Serviço desconhecido ou não permitido: {service!r}. "
             f"Permitidos: {', '.join(sorted(_ALLOWED_START_SERVICES))}."
         )
+    if normalized == "resume_matcher":
+        return "resumematcher_backend"
+    return normalized
 
-    if normalized == "openrouter_proxy":
+
+def _service_port_and_probe(settings: Settings, canonical: str) -> tuple[int, str]:
+    if canonical == "openrouter_proxy":
+        parsed = urlsplit(settings.OPENROUTER_PROXY_URL)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        return port, settings.OPENROUTER_PROXY_URL.rstrip("/") + "/health"
+    if canonical == "resumematcher_backend":
+        parsed = urlsplit(settings.RESUMEMATCHER_URL)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        return port, settings.RESUMEMATCHER_URL.rstrip("/") + "/api/v1/health"
+    if canonical == "resumematcher_frontend":
+        parsed = urlsplit(settings.RESUMEMATCHER_FRONTEND_URL)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        return port, settings.RESUMEMATCHER_FRONTEND_URL.rstrip("/") + "/"
+    return 11434, "http://127.0.0.1:11434/api/tags"
+
+
+def _resolve_npm_binary() -> str | None:
+    found = shutil.which("npm")
+    if found:
+        return found
+    home = Path.home()
+    candidates: list[Path] = [
+        home / ".volta" / "bin" / "npm",
+        home / ".local" / "bin" / "npm",
+        Path("/usr/local/bin/npm"),
+        Path("/usr/bin/npm"),
+    ]
+    nvm_dir = home / ".nvm" / "versions" / "node"
+    if nvm_dir.is_dir():
+        for version_dir in sorted(nvm_dir.iterdir(), reverse=True):
+            candidates.append(version_dir / "bin" / "npm")
+    fnm_dir = home / ".local" / "share" / "fnm" / "node-versions"
+    if fnm_dir.is_dir():
+        for version_dir in sorted(fnm_dir.iterdir(), reverse=True):
+            candidates.append(version_dir / "installation" / "bin" / "npm")
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    # Detect Linux zombie process so we don't wait for it forever.
+    stat_path = Path(f"/proc/{pid}/stat")
+    try:
+        if stat_path.is_file():
+            content = stat_path.read_text(encoding="utf-8", errors="ignore")
+            rparen = content.rfind(")")
+            if rparen != -1:
+                state_fields = content[rparen + 2 :].split()
+                if state_fields and state_fields[0] == "Z":
+                    return False
+    except OSError:
+        pass
+    return True
+
+
+def _find_listening_pids_for_port(port: int) -> list[int]:
+    """Descobre PIDs locais escutando em ``port`` (TCP LISTEN) sem incluir o servidor atual."""
+    self_pid = os.getpid()
+    pids: set[int] = set()
+
+    ss_bin = shutil.which("ss")
+    if ss_bin:
+        try:
+            res = subprocess.run(
+                [ss_bin, "-ltnp", f"sport = :{port}"],
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+                check=False,
+            )
+            for match in re.finditer(r"pid=(\d+)", res.stdout or ""):
+                pid = int(match.group(1))
+                if pid > 1 and pid != self_pid:
+                    pids.add(pid)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    if not pids:
+        lsof_bin = shutil.which("lsof")
+        if lsof_bin:
+            try:
+                res = subprocess.run(
+                    [lsof_bin, "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
+                    capture_output=True,
+                    text=True,
+                    timeout=3.0,
+                    check=False,
+                )
+                for line in (res.stdout or "").splitlines():
+                    line = line.strip()
+                    if line.isdigit():
+                        pid = int(line)
+                        if pid > 1 and pid != self_pid:
+                            pids.add(pid)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    if not pids:
+        fuser_bin = shutil.which("fuser")
+        if fuser_bin:
+            try:
+                res = subprocess.run(
+                    [fuser_bin, f"{port}/tcp"],
+                    capture_output=True,
+                    text=True,
+                    timeout=3.0,
+                    check=False,
+                )
+                for tok in re.findall(r"\b\d+\b", (res.stdout or "") + " " + (res.stderr or "")):
+                    pid = int(tok)
+                    if pid > 1 and pid != self_pid:
+                        pids.add(pid)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    return sorted(pids)
+
+
+def _send_signal_to_pid(pid: int, sig: int) -> bool:
+    """Envia sinal ao grupo de processo (quando isolado) ou diretamente ao PID."""
+    if pid <= 1 or pid == os.getpid():
+        return False
+    try:
+        pgid = os.getpgid(pid)
+        if pgid > 1 and pgid != os.getpgrp():
+            os.killpg(pgid, sig)
+            return True
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+    try:
+        os.kill(pid, sig)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return False
+
+
+def _register_managed_pid(canonical: str, pid: int) -> None:
+    if pid > 1:
+        _MANAGED_SERVICE_PIDS.setdefault(canonical, set()).add(pid)
+
+
+async def stop_local_service(
+    settings: Settings,
+    service: str,
+    *,
+    force: bool = False,
+    grace_seconds: float = 4.0,
+) -> dict[str, Any]:
+    """Encerra (SIGTERM -> SIGKILL) o processo local de um serviço permitido."""
+    normalized = service.strip().lower()
+    canonical = _canonical_service_id(service)
+    label = _SERVICE_LABELS.get(canonical, canonical)
+    port, _probe_url = _service_port_and_probe(settings, canonical)
+
+    self_pid = os.getpid()
+    managed_alive = {
+        pid
+        for pid in _MANAGED_SERVICE_PIDS.get(canonical, set())
+        if pid != self_pid and _is_pid_alive(pid)
+    }
+    listening = set(_find_listening_pids_for_port(port))
+    target_pids = sorted((managed_alive | listening) - {self_pid})
+
+    if not target_pids:
+        _MANAGED_SERVICE_PIDS.pop(canonical, None)
+        return {
+            "ok": True,
+            "service": normalized,
+            "stopped": False,
+            "killed_pids": [],
+            "forced": False,
+            "message": f"{label} já está parado (nenhum processo ativo na porta :{port}).",
+        }
+
+    forced = bool(force)
+    first_sig = signal.SIGKILL if force else signal.SIGTERM
+    signaled: set[int] = set()
+    for pid in target_pids:
+        if _send_signal_to_pid(pid, first_sig):
+            signaled.add(pid)
+
+    deadline = time.monotonic() + (2.0 if force else max(0.5, grace_seconds))
+    while time.monotonic() < deadline:
+        still_alive = [pid for pid in target_pids if _is_pid_alive(pid)]
+        still_listening = _find_listening_pids_for_port(port)
+        if not still_alive and not still_listening:
+            break
+        await asyncio.sleep(0.15)
+
+    survivors = sorted(
+        (
+            {pid for pid in target_pids if _is_pid_alive(pid)}
+            | set(_find_listening_pids_for_port(port))
+        )
+        - {self_pid}
+    )
+    if survivors and not force:
+        forced = True
+        for pid in survivors:
+            if _send_signal_to_pid(pid, signal.SIGKILL):
+                signaled.add(pid)
+        kill_deadline = time.monotonic() + 2.0
+        while time.monotonic() < kill_deadline:
+            if not any(_is_pid_alive(pid) for pid in survivors) and not _find_listening_pids_for_port(port):
+                break
+            await asyncio.sleep(0.15)
+
+    remaining = sorted(
+        (
+            {pid for pid in (set(target_pids) | signaled) if _is_pid_alive(pid)}
+            | set(_find_listening_pids_for_port(port))
+        )
+        - {self_pid}
+    )
+    _MANAGED_SERVICE_PIDS.pop(canonical, None)
+
+    if remaining:
+        return {
+            "ok": False,
+            "service": normalized,
+            "stopped": False,
+            "killed_pids": sorted(signaled),
+            "forced": forced,
+            "message": (
+                f"Não foi possível encerrar todos os processos de {label} "
+                f"(PIDs restantes: {', '.join(str(p) for p in remaining)})."
+            ),
+        }
+
+    killed_list = sorted(signaled or set(target_pids))
+    suffix = " (SIGKILL)" if forced else ""
+    return {
+        "ok": True,
+        "service": normalized,
+        "stopped": True,
+        "killed_pids": killed_list,
+        "forced": forced,
+        "message": (
+            f"{label} encerrado{suffix} "
+            f"(PIDs: {', '.join(str(p) for p in killed_list)})."
+        ),
+    }
+
+
+async def restart_local_service(
+    settings: Settings,
+    service: str,
+    *,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Para (se ativo) e inicia novamente um serviço local permitido."""
+    normalized = service.strip().lower()
+    canonical = _canonical_service_id(service)
+    label = _SERVICE_LABELS.get(canonical, canonical)
+
+    stop_res = await stop_local_service(settings, normalized, force=force)
+    if not stop_res["ok"]:
+        return {
+            "ok": False,
+            "service": normalized,
+            "stopped": False,
+            "killed_pids": stop_res["killed_pids"],
+            "forced": stop_res["forced"],
+            "started": False,
+            "pid": None,
+            "message": stop_res["message"],
+            "command": "",
+        }
+    if stop_res["stopped"]:
+        await asyncio.sleep(0.25)
+
+    start_res = await start_local_service(settings, normalized)
+    action_desc = (
+        f"{label} reiniciado (PID {start_res['pid']})."
+        if start_res["ok"] and start_res.get("started")
+        else start_res["message"]
+    )
+    return {
+        "ok": start_res["ok"],
+        "service": normalized,
+        "stopped": stop_res["stopped"],
+        "killed_pids": stop_res["killed_pids"],
+        "forced": stop_res["forced"],
+        "started": start_res["started"],
+        "pid": start_res["pid"],
+        "message": action_desc,
+        "command": start_res["command"],
+    }
+
+
+async def reexport_job_pdf_service(
+    settings: Settings,
+    job_id: str,
+    *,
+    allow_local_fallback: bool = False,
+) -> dict[str, Any]:
+    """Re-exporta o PDF de uma vaga a partir do Resume-Matcher sem re-executar LLM."""
+    from src.resume.matcher_bridge import ResumeMatcherBridge
+
+    with JobRepository(settings.DB_PATH) as repo:
+        job = repo.get_job(job_id)
+        if job is None:
+            raise FileNotFoundError(f"Vaga não encontrada: {job_id}")
+        bridge = ResumeMatcherBridge(settings)
+        try:
+            result = await bridge.reexport_job_pdf(
+                job,
+                repository=repo,
+                allow_local_fallback=allow_local_fallback,
+            )
+            summary = repo.get_pipeline_summary()
+        finally:
+            await bridge.aclose()
+    return {**result, "summary": summary}
+
+
+async def start_local_service(settings: Settings, service: str) -> dict[str, Any]:
+    """Inicia de forma desacoplada um serviço local permitido (allowlist)."""
+    normalized = service.strip().lower()
+    canonical = _canonical_service_id(service)
+
+    if canonical == "openrouter_proxy":
         probe_url = settings.OPENROUTER_PROXY_URL.rstrip("/") + "/health"
         parsed = urlsplit(settings.OPENROUTER_PROXY_URL)
         host = parsed.hostname or "127.0.0.1"
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         script_path = settings.OPENROUTER_PROXY_SCRIPT
         reasoning_mode = settings.OPENROUTER_PROXY_REASONING_MODE
+        usage_log_path = settings.DATA_DIR / "openrouter_proxy_usage.jsonl"
         cmd = [
             sys.executable,
             str(script_path),
@@ -632,6 +980,8 @@ async def start_local_service(settings: Settings, service: str) -> dict[str, Any
             str(port),
             "--reasoning-mode",
             reasoning_mode,
+            "--usage-log",
+            str(usage_log_path),
         ]
         suggested = (
             f"python {script_path} --host {host} --port {port} "
@@ -665,6 +1015,7 @@ async def start_local_service(settings: Settings, service: str) -> dict[str, Any
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
+        _register_managed_pid(canonical, proc.pid)
         return {
             "ok": True,
             "service": normalized,
@@ -674,7 +1025,7 @@ async def start_local_service(settings: Settings, service: str) -> dict[str, Any
             "command": suggested,
         }
 
-    if normalized in ("resumematcher_backend", "resume_matcher"):
+    if canonical == "resumematcher_backend":
         probe_url = settings.RESUMEMATCHER_URL.rstrip("/") + "/api/v1/health"
         backend_dir = settings.RESUMEMATCHER_BACKEND_DIR
         if not backend_dir.exists():
@@ -720,6 +1071,7 @@ async def start_local_service(settings: Settings, service: str) -> dict[str, Any
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
+        _register_managed_pid(canonical, proc.pid)
         return {
             "ok": True,
             "service": normalized,
@@ -729,7 +1081,7 @@ async def start_local_service(settings: Settings, service: str) -> dict[str, Any
             "command": suggested,
         }
 
-    if normalized == "resumematcher_frontend":
+    if canonical == "resumematcher_frontend":
         probe_url = settings.RESUMEMATCHER_FRONTEND_URL.rstrip("/") + "/"
         frontend_dir = settings.RESUMEMATCHER_FRONTEND_DIR
         if not frontend_dir.exists():
@@ -757,7 +1109,7 @@ async def start_local_service(settings: Settings, service: str) -> dict[str, Any
                 "message": f"Diretório do Resume-Matcher Frontend não encontrado: {frontend_dir}",
                 "command": suggested,
             }
-        npm_bin = shutil.which("npm")
+        npm_bin = _resolve_npm_binary()
         if not npm_bin:
             return {
                 "ok": False,
@@ -769,6 +1121,9 @@ async def start_local_service(settings: Settings, service: str) -> dict[str, Any
             }
         parsed = urlsplit(settings.RESUMEMATCHER_FRONTEND_URL)
         env = dict(os.environ)
+        npm_dir = str(Path(npm_bin).parent)
+        if npm_dir not in env.get("PATH", "").split(os.pathsep):
+            env["PATH"] = npm_dir + os.pathsep + env.get("PATH", "")
         if parsed.port is not None:
             env["PORT"] = str(parsed.port)
         settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -782,6 +1137,7 @@ async def start_local_service(settings: Settings, service: str) -> dict[str, Any
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
+        _register_managed_pid(canonical, proc.pid)
         return {
             "ok": True,
             "service": normalized,
@@ -821,6 +1177,7 @@ async def start_local_service(settings: Settings, service: str) -> dict[str, Any
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
+    _register_managed_pid(canonical, proc.pid)
     return {
         "ok": True,
         "service": normalized,

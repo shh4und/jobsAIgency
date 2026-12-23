@@ -2362,6 +2362,94 @@ class ResumeMatcherBridge:
             llm_usage=captured_usage,
         )
 
+    async def reexport_job_pdf(
+        self,
+        job: JobPosting,
+        *,
+        repository: JobRepository | None = None,
+        allow_local_fallback: bool = False,
+    ) -> dict[str, Any]:
+        """Re-exporta o PDF de um currículo já adaptado no Resume-Matcher (sem custo LLM).
+
+        Usa o ``tailored_resume_id`` persistido em ``job.ats_details`` para baixar
+        novamente o PDF oficial pelo endpoint ``/api/v1/resumes/{id}/pdf`` do
+        Resume-Matcher e sobrescrever ``data/resumes/<job.id>.pdf``.
+        """
+        ats_details = job.ats_details if isinstance(job.ats_details, dict) else {}
+        tailored_resume_id = str(ats_details.get("tailored_resume_id") or "").strip()
+        if not tailored_resume_id:
+            raise ValueError(
+                "Esta vaga não possui tailored_resume_id vinculado no Resume-Matcher; "
+                "execute build-cv primeiro."
+            )
+
+        await self.ensure_backend_running()
+        if self._settings.RESUMEMATCHER_AUTOSTART_FRONTEND:
+            await self.ensure_frontend_running()
+
+        effective_lang = (
+            "en"
+            if detect_job_language(job.title, job.raw_jd).lower().startswith("en")
+            else "pt"
+        )
+        fetched = await self._try_fetch_resume(tailored_resume_id)
+        if fetched is None:
+            raise ResumeMatcherError(
+                f"Currículo adaptado '{tailored_resume_id}' não encontrado no Resume-Matcher."
+            )
+
+        template_settings = (
+            fetched.get("template_settings")
+            if isinstance(fetched.get("template_settings"), dict)
+            else self._master_template_settings
+        )
+        pdf_bytes = await self._try_backend_pdf_export(
+            tailored_resume_id,
+            template_settings=template_settings,
+            lang=effective_lang,
+        )
+        used_backend_pdf = pdf_bytes is not None
+
+        if pdf_bytes is None:
+            if not allow_local_fallback:
+                raise ResumeMatcherError(
+                    "O Resume-Matcher não conseguiu exportar o PDF oficial "
+                    "(verifique se o Resume-Matcher Frontend está saudável na porta configurada)."
+                )
+            processed = fetched.get("processed_resume")
+            raw_content = fetched.get("content")
+            html_doc = self._build_fallback_html(
+                processed if isinstance(processed, dict) else None,
+                raw_content if isinstance(raw_content, str) else None,
+                lang=effective_lang,
+            )
+            pdf_bytes = await self._render_html_to_pdf_bytes(html_doc)
+
+        self._settings.RESUMES_DIR.mkdir(parents=True, exist_ok=True)
+        pdf_path = self._settings.RESUMES_DIR / f"{job.id}.pdf"
+        _write_and_validate_pdf(pdf_path, pdf_bytes)
+
+        updated_at: str | None = None
+        if repository is not None:
+            repository.update_status(
+                job.id,
+                job.status,
+                pdf_path=pdf_path,
+            )
+            refreshed = repository.get_job(job.id)
+            if refreshed is not None and refreshed.updated_at is not None:
+                updated_at = refreshed.updated_at.isoformat()
+
+        return {
+            "ok": True,
+            "job_id": job.id,
+            "tailored_resume_id": tailored_resume_id,
+            "pdf_path": str(pdf_path),
+            "bytes": pdf_path.stat().st_size,
+            "used_backend_pdf": used_backend_pdf,
+            "updated_at": updated_at,
+        }
+
     async def _try_fetch_resume(self, resume_id: str) -> dict[str, Any] | None:
         try:
             resp = await self._http.get("/api/v1/resumes", params={"resume_id": resume_id}, timeout=10.0)
