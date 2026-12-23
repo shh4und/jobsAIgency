@@ -363,12 +363,14 @@ def build_pdf_query_params(
     template_settings: dict[str, Any] | None = None,
     *,
     lang: str = "pt",
+    content_lang: str | None = None,
 ) -> dict[str, str]:
     """Converte ``template_settings`` do Resume-Matcher na query de ``GET /pdf``."""
     ts = template_settings if isinstance(template_settings, dict) else {}
     margins = ts.get("margins") if isinstance(ts.get("margins"), dict) else {}
     spacing = ts.get("spacing") if isinstance(ts.get("spacing"), dict) else {}
     font_size = ts.get("fontSize") if isinstance(ts.get("fontSize"), dict) else {}
+    list_style = ts.get("listStyle") if isinstance(ts.get("listStyle"), dict) else {}
 
     def _int_str(raw: Any, default: int, min_v: int, max_v: int) -> str:
         try:
@@ -381,13 +383,19 @@ def build_pdf_query_params(
         val = default if raw is None else bool(raw)
         return "true" if val else "false"
 
+    def _choice_str(raw: Any, default: str, allowed: tuple[str, ...]) -> str:
+        val = str(raw).strip() if raw is not None else ""
+        return val if val in allowed else default
+
+    resolved_content_lang = (content_lang or lang).strip() or lang
+
     return {
         "template": str(ts.get("template") or "swiss-single"),
         "pageSize": str(ts.get("pageSize") or "A4"),
-        "marginTop": _int_str(margins.get("top"), 10, 5, 25),
-        "marginBottom": _int_str(margins.get("bottom"), 10, 5, 25),
-        "marginLeft": _int_str(margins.get("left"), 10, 5, 25),
-        "marginRight": _int_str(margins.get("right"), 10, 5, 25),
+        "marginTop": _int_str(margins.get("top"), 8, 5, 25),
+        "marginBottom": _int_str(margins.get("bottom"), 8, 5, 25),
+        "marginLeft": _int_str(margins.get("left"), 8, 5, 25),
+        "marginRight": _int_str(margins.get("right"), 8, 5, 25),
         "sectionSpacing": _int_str(spacing.get("section"), 3, 1, 5),
         "itemSpacing": _int_str(spacing.get("item"), 2, 1, 5),
         "lineHeight": _int_str(spacing.get("lineHeight"), 3, 1, 5),
@@ -398,7 +406,26 @@ def build_pdf_query_params(
         "compactMode": _bool_str(ts.get("compactMode"), True),
         "showContactIcons": _bool_str(ts.get("showContactIcons"), True),
         "accentColor": str(ts.get("accentColor") or "blue"),
+        "linkStyle": _choice_str(ts.get("linkStyle"), "chip", ("chip", "url", "text")),
+        "listSkills": _choice_str(
+            list_style.get("skills", ts.get("listSkills")), "comma", ("pills", "comma")
+        ),
+        "listLanguages": _choice_str(
+            list_style.get("languages", ts.get("listLanguages")),
+            "comma",
+            ("pills", "comma"),
+        ),
+        "listCertifications": _choice_str(
+            list_style.get("certifications", ts.get("listCertifications")),
+            "pills",
+            ("pills", "comma"),
+        ),
+        "listAwards": _choice_str(
+            list_style.get("awards", ts.get("listAwards")), "pills", ("pills", "comma")
+        ),
+        "photoSide": _choice_str(ts.get("photoSide"), "right", ("left", "right")),
         "lang": lang,
+        "contentLang": resolved_content_lang,
     }
 
 

@@ -896,7 +896,7 @@ class TestResumeMatcherBridgeAndCLI(unittest.IsolatedAsyncioTestCase):
             {
                 "template": "swiss-single",
                 "pageSize": "A4",
-                "margins": {"top": 10, "bottom": 10, "left": 10, "right": 10},
+                "margins": {"top": 8, "bottom": 8, "left": 8, "right": 8},
                 "spacing": {"section": 3, "item": 2, "lineHeight": 3},
                 "fontSize": {
                     "base": 2,
@@ -907,29 +907,71 @@ class TestResumeMatcherBridgeAndCLI(unittest.IsolatedAsyncioTestCase):
                 "compactMode": True,
                 "showContactIcons": True,
                 "accentColor": "blue",
+                "linkStyle": "chip",
+                "listStyle": {
+                    "skills": "comma",
+                    "languages": "comma",
+                    "certifications": "pills",
+                    "awards": "pills",
+                },
+                "photoSide": "right",
             },
             lang="pt",
         )
         self.assertEqual(params["fontSize"], "2")
         self.assertEqual(params["compactMode"], "true")
         self.assertEqual(params["showContactIcons"], "true")
-        self.assertEqual(params["marginTop"], "10")
+        self.assertEqual(params["marginTop"], "8")
+        self.assertEqual(params["marginBottom"], "8")
+        self.assertEqual(params["marginLeft"], "8")
+        self.assertEqual(params["marginRight"], "8")
         self.assertEqual(params["headerFont"], "serif")
+        self.assertEqual(params["linkStyle"], "chip")
+        self.assertEqual(params["listSkills"], "comma")
+        self.assertEqual(params["listLanguages"], "comma")
+        self.assertEqual(params["listCertifications"], "pills")
+        self.assertEqual(params["listAwards"], "pills")
+        self.assertEqual(params["photoSide"], "right")
         self.assertEqual(params["lang"], "pt")
+        self.assertEqual(params["contentLang"], "pt")
 
         defaults_en = build_pdf_query_params(None, lang="en")
         self.assertEqual(defaults_en["template"], "swiss-single")
+        self.assertEqual(defaults_en["marginTop"], "8")
+        self.assertEqual(defaults_en["marginBottom"], "8")
+        self.assertEqual(defaults_en["marginLeft"], "8")
+        self.assertEqual(defaults_en["marginRight"], "8")
         self.assertEqual(defaults_en["fontSize"], "2")
         self.assertEqual(defaults_en["compactMode"], "true")
         self.assertEqual(defaults_en["showContactIcons"], "true")
         self.assertEqual(defaults_en["accentColor"], "blue")
+        self.assertEqual(defaults_en["linkStyle"], "chip")
+        self.assertEqual(defaults_en["listSkills"], "comma")
+        self.assertEqual(defaults_en["listLanguages"], "comma")
+        self.assertEqual(defaults_en["listCertifications"], "pills")
+        self.assertEqual(defaults_en["listAwards"], "pills")
+        self.assertEqual(defaults_en["photoSide"], "right")
         self.assertEqual(defaults_en["lang"], "en")
+        self.assertEqual(defaults_en["contentLang"], "en")
 
         explicit_false = build_pdf_query_params(
-            {"compactMode": False, "showContactIcons": False}, lang="pt"
+            {
+                "compactMode": False,
+                "showContactIcons": False,
+                "linkStyle": "url",
+                "listStyle": {"skills": "pills", "awards": "comma"},
+                "photoSide": "left",
+            },
+            lang="pt",
+            content_lang="en",
         )
         self.assertEqual(explicit_false["compactMode"], "false")
         self.assertEqual(explicit_false["showContactIcons"], "false")
+        self.assertEqual(explicit_false["linkStyle"], "url")
+        self.assertEqual(explicit_false["listSkills"], "pills")
+        self.assertEqual(explicit_false["listAwards"], "comma")
+        self.assertEqual(explicit_false["photoSide"], "left")
+        self.assertEqual(explicit_false["contentLang"], "en")
 
         self.assertEqual(
             detect_job_language(

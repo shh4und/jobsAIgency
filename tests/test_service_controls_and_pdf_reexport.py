@@ -203,6 +203,8 @@ class TestReexportJobPdf(unittest.IsolatedAsyncioTestCase):
                 )
                 repo.insert_job(job)
 
+                captured_pdf_params: dict[str, str] = {}
+
                 def handler(req: httpx.Request) -> httpx.Response:
                     if req.url.path == "/api/v1/health":
                         return httpx.Response(200, json={"status": "healthy"})
@@ -218,6 +220,7 @@ class TestReexportJobPdf(unittest.IsolatedAsyncioTestCase):
                             },
                         )
                     if req.url.path == "/api/v1/resumes/tailored-abc/pdf":
+                        captured_pdf_params.update(dict(req.url.params))
                         return httpx.Response(
                             200,
                             content=pdf_payload,
@@ -239,6 +242,18 @@ class TestReexportJobPdf(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(res["ok"])
                 self.assertTrue(res["used_backend_pdf"])
                 self.assertEqual(res["tailored_resume_id"], "tailored-abc")
+                self.assertEqual(captured_pdf_params["marginTop"], "8")
+                self.assertEqual(captured_pdf_params["marginBottom"], "8")
+                self.assertEqual(captured_pdf_params["marginLeft"], "8")
+                self.assertEqual(captured_pdf_params["marginRight"], "8")
+                self.assertEqual(captured_pdf_params["linkStyle"], "chip")
+                self.assertEqual(captured_pdf_params["listSkills"], "comma")
+                self.assertEqual(captured_pdf_params["listLanguages"], "comma")
+                self.assertEqual(captured_pdf_params["listCertifications"], "pills")
+                self.assertEqual(captured_pdf_params["listAwards"], "pills")
+                self.assertEqual(captured_pdf_params["photoSide"], "right")
+                self.assertEqual(captured_pdf_params["lang"], "pt")
+                self.assertEqual(captured_pdf_params["contentLang"], "pt")
                 out_pdf = Path(res["pdf_path"])
                 self.assertTrue(out_pdf.is_file())
                 self.assertEqual(out_pdf.read_bytes(), pdf_payload)
