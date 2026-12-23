@@ -1804,6 +1804,37 @@ def build_preset_arms(preset: str, baseline_model: str) -> tuple[list[ArmConfig]
     raise ValueError(f"Preset desconhecido: {preset!r}")
 
 
+def load_arms_from_json(path: Path) -> list[ArmConfig]:
+    """Carrega lista heterogênea de ``ArmConfig`` de um JSON (ex.: política D3 por modelo)."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    items = raw.get("arms") if isinstance(raw, dict) else raw
+    if not isinstance(items, list) or not items:
+        raise ValueError(f"Arquivo --arms-json inválido ou vazio: {path}")
+    arms: list[ArmConfig] = []
+    for entry in items:
+        if not isinstance(entry, dict):
+            raise ValueError(f"Entrada inválida em --arms-json: {entry!r}")
+        model = str(entry["model"]).strip()
+        arm_id = str(entry.get("arm_id") or model).strip()
+        arms.append(
+            ArmConfig(
+                arm_id=arm_id,
+                model=model,
+                temperature=entry.get("temperature"),
+                reasoning=entry.get("reasoning"),
+                reasoning_mode=entry.get("reasoning_mode") or "effort_none",
+                use_vision=bool(entry.get("use_vision", True)),
+                prompt_profile=entry.get("prompt_profile") or "production",
+            )
+        )
+    return arms
+
+
+def _make_run_id(item: ScheduledRun) -> str:
+    raw = f"r{item.index:03d}_{item.arm.arm_id}_{item.effective_scenario_id}_rep{item.rep_index}"
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", raw)
+
+
 async def run_benchmark(
     *,
     arms: list[ArmConfig],
@@ -1819,6 +1850,7 @@ async def run_benchmark(
     n_resamples: int = 10_000,
     seed: int = 42,
     output_prefix: Path | None = None,
+    resume: bool = False,
     browser_factory_override: Any = None,
     llm_factory_override: Any = None,
     agent_factory_override: Any = None,
@@ -1826,10 +1858,36 @@ async def run_benchmark(
     """Orquestra o servidor dual-port, executa todas as runs intercaladas e gera o relatório."""
     settings = base_settings or get_settings()
     schedule = build_interleaved_schedule(arms, scenarios, k=k)
-    runs: list[dict[str, Any]] = []
+    runs_by_id: dict[str, dict[str, Any]] = {}
+
+    checkpoint_path: Path | None = None
+    if output_prefix is not None:
+        output_prefix.parent.mkdir(parents=True, exist_ok=True)
+        checkpoint_path = Path(f"{output_prefix}.runs.jsonl")
+        if resume and checkpoint_path.is_file():
+            for line in checkpoint_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                with contextlib.suppress(Exception):
+                    rec = json.loads(line)
+                    if isinstance(rec, dict) and rec.get("run_id"):
+                        runs_by_id[str(rec["run_id"])] = rec
+        elif not resume and checkpoint_path.exists():
+            checkpoint_path.unlink()
 
     with DualPortATSMockServer(primary_port=0, secondary_port=0) as server:
         for item in schedule:
+            rid = _make_run_id(item)
+            if rid in runs_by_id:
+                res = runs_by_id[rid]
+                print(
+                    f"[{item.index:03d}/{len(schedule):03d}] RESUMED arm={item.arm.arm_id} "
+                    f"sc={item.effective_scenario_id} rep={item.rep_index} "
+                    f"resolvido={res['resolvido']} cost=${res['cost_usd']:.4f}",
+                    flush=True,
+                )
+                continue
             res = await execute_single_run(
                 item,
                 server=server,
@@ -1843,7 +1901,11 @@ async def run_benchmark(
                 llm_factory_override=llm_factory_override,
                 agent_factory_override=agent_factory_override,
             )
-            runs.append(res)
+            runs_by_id[str(res["run_id"])] = res
+            if checkpoint_path is not None:
+                with checkpoint_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(res, ensure_ascii=False) + "\n")
+                    fh.flush()
             print(
                 f"[{item.index:03d}/{len(schedule):03d}] arm={item.arm.arm_id} "
                 f"sc={item.effective_scenario_id} rep={item.rep_index} "
@@ -1852,6 +1914,8 @@ async def run_benchmark(
                 f"err={res['error_taxonomy'] or '-'}",
                 flush=True,
             )
+
+    runs = [runs_by_id[_make_run_id(item)] for item in schedule if _make_run_id(item) in runs_by_id]
 
     runs_by_arm: dict[str, list[dict[str, Any]]] = {}
     for r in runs:
@@ -1928,7 +1992,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--models",
         nargs="+",
         default=None,
-        help="Lista de modelos OpenRouter para comparar (quando --preset não for usado).",
+        help="Lista de modelos OpenRouter para comparar (quando --preset/--arms-json não forem usados).",
+    )
+    parser.add_argument(
+        "--arms-json",
+        type=Path,
+        default=None,
+        help="Arquivo JSON com lista heterogênea de ArmConfig (ex.: política D3 específica por modelo).",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Retoma execução a partir de <output_prefix>.runs.jsonl pulando runs já concluídas.",
     )
     parser.add_argument(
         "--baseline",
@@ -2009,6 +2084,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.preset:
         arms, baseline_id = build_preset_arms(args.preset, args.baseline)
+    elif args.arms_json:
+        arms = load_arms_from_json(args.arms_json)
+        baseline_id = args.baseline
     elif args.models:
         arms = [
             ArmConfig(
@@ -2023,7 +2101,7 @@ def main(argv: list[str] | None = None) -> int:
         ]
         baseline_id = args.baseline
     else:
-        raise SystemExit("Informe --preset ou --models.")
+        raise SystemExit("Informe --preset, --arms-json ou --models.")
 
     source_db = args.source_db if args.source_db and args.source_db.is_file() else None
     asyncio.run(
@@ -2040,6 +2118,7 @@ def main(argv: list[str] | None = None) -> int:
             n_resamples=args.resamples,
             seed=args.seed,
             output_prefix=args.output_prefix,
+            resume=args.resume,
         )
     )
     return 0

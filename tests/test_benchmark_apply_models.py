@@ -875,9 +875,47 @@ class TestScheduleCloneCostCapAndEndToEndMock(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(run0["cost_usd"], 0.25)
             self.assertTrue(Path(f"{out_prefix}.json").is_file())
             self.assertTrue(Path(f"{out_prefix}.md").is_file())
+            self.assertTrue(Path(f"{out_prefix}.runs.jsonl").is_file())
             md = render_markdown_report(report)
             self.assertIn("Relatório de Benchmark", md)
             self.assertIn("`P`", md)
+
+    def test_load_arms_from_json_supports_heterogeneous_d3_policies(self) -> None:
+        from scripts.benchmark_apply_models import load_arms_from_json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "arms.json"
+            p.write_text(
+                json.dumps(
+                    {
+                        "arms": [
+                            {
+                                "arm_id": "google/gemma-4-31b-it",
+                                "model": "google/gemma-4-31b-it",
+                                "temperature": None,
+                                "reasoning": None,
+                                "reasoning_mode": "default",
+                                "prompt_profile": "production",
+                            },
+                            {
+                                "arm_id": "anthropic/claude-haiku-5.5",
+                                "model": "anthropic/claude-haiku-5.5",
+                                "temperature": None,
+                                "reasoning": "none",
+                                "reasoning_mode": "effort_none",
+                                "prompt_profile": "production",
+                            },
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            arms = load_arms_from_json(p)
+            self.assertEqual(len(arms), 2)
+            self.assertIsNone(arms[0].reasoning)
+            self.assertEqual(arms[0].reasoning_mode, "default")
+            self.assertEqual(arms[1].reasoning, "none")
+            self.assertEqual(arms[1].reasoning_mode, "effort_none")
 
 
 if __name__ == "__main__":
