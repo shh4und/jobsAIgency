@@ -661,6 +661,29 @@ class TestPhase4TelemetryExtraction(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(summary_events[0]["cache_write"], 30)
             self.assertEqual(summary_events[0]["reasoning_tokens"], 0)
 
+    def test_c1_surgical_vision_prompt_promoted_to_production(self) -> None:
+        from src.agent.applicator import _ULTRAFAST_SYSTEM_EXTENSION, build_application_prompt
+        from src.config import SourcePlatform
+
+        self.assertIn("9. **Uso cirúrgico de visão (`screenshot()`):**", _ULTRAFAST_SYSTEM_EXTENSION)
+        self.assertIn("request_human_review", _ULTRAFAST_SYSTEM_EXTENSION)
+        self.assertIn("loops de `screenshot()` continuem proibidos", _ULTRAFAST_SYSTEM_EXTENSION)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "cv.pdf"
+            pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+            job = JobPosting(
+                canonical_url="https://boards.greenhouse.io/acme/jobs/123",
+                source_platform=SourcePlatform.LINKEDIN,
+                title="Backend Engineer",
+                company="Acme",
+                status=JobStatus.CV_READY,
+                pdf_path=pdf,
+            )
+            prompt = build_application_prompt(job, _sample_profile(), auto_submit=False)
+            self.assertIn("evite loops de `screenshot()`", prompt)
+            self.assertIn("1x antes de `request_human_review`", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

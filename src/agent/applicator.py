@@ -1678,7 +1678,15 @@ _ULTRAFAST_SYSTEM_EXTENSION = (
     "`Apresente-se!`, priorize clicar em `Personalizar a minha candidatura` (quando presente) para escrever "
     "uma apresentação/carta curta, verídica e alinhada à vaga baseada estritamente no `perfil.json` + "
     "descrição da vaga ANTES de chamar `request_human_review` (NUNCA clique em `Finalizar candidatura` "
-    "quando `auto_submit=False`)."
+    "quando `auto_submit=False`).\n"
+    "9. **Uso cirúrgico de visão (`screenshot()`):** Embora o modo `ultrafast` seja "
+    "AX-tree first (e loops de `screenshot()` continuem proibidos), chame `screenshot()` "
+    "PONTUALMENTE (1 vez por situação) quando: (a) detectar seletor visual de bandeira/DDI "
+    "de telefone (`+1` vs `+55`), (b) ocorrer `Target hidden` / `Target disabled` em rádio, "
+    "select dependente ou botão, (c) interagir com `<iframe>` cross-origin (OOPIF), "
+    "(d) aparecer tela suspeita de CAPTCHA/anti-bot (`Verify you are human`), e "
+    "(e) 1 vez antes de acionar `request_human_review` como revisão final para confirmar "
+    "visualmente que todos os campos `*` estão corretos e o botão de envio não está travado."
 )
 _INTERACTIVE_BLOCKER_HINTS: tuple[str, ...] = (
     "captcha",
@@ -1906,7 +1914,10 @@ def build_application_prompt(
         f"nem `goto(...)`.\n"
         f"- Use sempre os helpers `bu.*` sobre os IDs numéricos exibidos por `bu.state(max=3000)`: "
         f"NUNCA invente seletores CSS inválidos como `span[textContent*=...]` ou "
-        f"`:has(span[textContent*=...])`, e evite loops de `screenshot()`.\n"
+        f"`:has(span[textContent*=...])`, e evite loops de `screenshot()` (use `screenshot()` "
+        f"pontualmente — 1x — em seletores de bandeira/DDI, erros `Target hidden`/`Target disabled`, "
+        f"iframes cross-origin/OOPIF, suspeita de CAPTCHA e 1x antes de `request_human_review` "
+        f"na revisão final).\n"
         f"- Para strings JS pontuais em `js(...)`, use aspas triplas `'''...'''`.\n"
         f"1. Abra a vaga com `new_tab({json.dumps(job.canonical_url)})`; `wait_for_load()`; e leia os "
         f"elementos com `bu.state(max=3000)`. ATENÇÃO: se aparecer `cut here` / `lines cut` (muito comum "
