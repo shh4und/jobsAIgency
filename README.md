@@ -162,7 +162,7 @@ Execute toda a suíte via `unittest`:
 
 ## 5. Versionamento
 
-- O projeto adota **Semantic Versioning (`MAJOR.MINOR.PATCH`)**, com a versão canônica definida em [`pyproject.toml`](pyproject.toml) (atual: **`0.1.1`**).
+- O projeto adota **Semantic Versioning (`MAJOR.MINOR.PATCH`)**, com a versão canônica definida em [`pyproject.toml`](pyproject.toml) (atual: **`0.2.0`**).
   - **`PATCH` (`0.1.x`):** correções de bugs, ajustes de seletores/prompts e melhorias sem quebra de fluxo ou schema.
   - **`MINOR` (`0.x.0`):** novas funcionalidades compatíveis (novos provedores ATS, flags CLI, estágios de triagem, tools MCP).
   - **`MAJOR` (`x.0.0`):** mudanças incompatíveis em schema de banco (`jobs.db`), formato de `CandidateProfile` ou contratos públicos da CLI/MCP.
