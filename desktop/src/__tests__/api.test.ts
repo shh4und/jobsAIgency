@@ -7,7 +7,10 @@ import {
   getJobPdfUrl,
   listJobs,
   patchSettings,
+  reexportJobPdf,
+  restartService,
   runPipelineStep,
+  stopService,
   updateJobStatus,
 } from "../lib/api";
 
@@ -191,6 +194,67 @@ describe("api client", () => {
     expect(fetchSpy.mock.calls[1][0]).toBe(`${API_BASE_URL}/api/pipeline/run`);
     expect((fetchSpy.mock.calls[1][1] as RequestInit).body).toBe(
       JSON.stringify({ step: "triage", max_jobs: 5, dry_run: true }),
+    );
+  });
+
+  it("calls stopService, restartService, and reexportJobPdf with expected paths and payloads", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        jsonResponse({
+          ok: true,
+          service: "openrouter_proxy",
+          stopped: true,
+          killed_pids: [1234],
+          forced: false,
+          message: "Encerrado",
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          ok: true,
+          service: "resumematcher_frontend",
+          stopped: true,
+          killed_pids: [2345],
+          forced: false,
+          started: true,
+          pid: 3456,
+          message: "Reiniciado",
+          command: "npm run dev",
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          ok: true,
+          job_id: "job/99",
+          tailored_resume_id: "rm-99",
+          pdf_path: "/tmp/job.pdf",
+          bytes: 93100,
+          used_backend_pdf: true,
+          updated_at: "2026-12-23T05:45:00Z",
+        }),
+      );
+
+    await stopService("openrouter_proxy", { force: true });
+    expect(fetchSpy.mock.calls[0][0]).toBe(`${API_BASE_URL}/api/services/stop`);
+    expect((fetchSpy.mock.calls[0][1] as RequestInit).body).toBe(
+      JSON.stringify({ service: "openrouter_proxy", force: true }),
+    );
+
+    await restartService("resumematcher_frontend");
+    expect(fetchSpy.mock.calls[1][0]).toBe(
+      `${API_BASE_URL}/api/services/restart`,
+    );
+    expect((fetchSpy.mock.calls[1][1] as RequestInit).body).toBe(
+      JSON.stringify({ service: "resumematcher_frontend", force: false }),
+    );
+
+    await reexportJobPdf("job/99");
+    expect(fetchSpy.mock.calls[2][0]).toBe(
+      `${API_BASE_URL}/api/jobs/job%2F99/pdf/reexport`,
+    );
+    expect((fetchSpy.mock.calls[2][1] as RequestInit).body).toBe(
+      JSON.stringify({ allow_local_fallback: false }),
     );
   });
 });

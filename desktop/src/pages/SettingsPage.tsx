@@ -23,6 +23,7 @@ import {
   ShieldAlert,
   Sliders,
   Sparkles,
+  Square,
   UserCheck,
   X,
   XCircle,
@@ -659,20 +660,32 @@ function ServiceHealthCard({
   probe,
   checking,
   starting,
+  stopping,
+  restarting,
   feedback,
   onTest,
   onStart,
+  onStop,
+  onRestart,
 }: {
   title: string;
   portHint: string;
   probe?: ServiceProbe;
   checking: boolean;
   starting: boolean;
+  stopping: boolean;
+  restarting: boolean;
   feedback?: ServiceActionFeedback | null;
   onTest: () => void;
   onStart: () => void;
+  onStop: () => void;
+  onRestart: () => void;
 }) {
   const healthy = probe?.healthy ?? false;
+  const processResponding = Boolean(
+    probe && (healthy || probe.status_code !== undefined),
+  );
+  const busy = checking || starting || stopping || restarting;
   return (
     <div className="flex flex-col rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-3.5">
       <div className="flex items-start justify-between gap-2">
@@ -735,11 +748,11 @@ function ServiceHealthCard({
         </div>
       )}
 
-      <div className="mt-auto flex items-center justify-end gap-1.5 pt-3">
+      <div className="mt-auto flex flex-wrap items-center justify-end gap-1.5 pt-3">
         <button
           type="button"
           onClick={onTest}
-          disabled={checking || starting}
+          disabled={busy}
           className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary disabled:opacity-50"
         >
           <RefreshCw className={`h-3 w-3 ${checking ? "animate-spin" : ""}`} />
@@ -749,7 +762,7 @@ function ServiceHealthCard({
           <button
             type="button"
             onClick={onStart}
-            disabled={starting}
+            disabled={busy}
             className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2.5 py-1 text-[11px] font-medium text-accent transition hover:border-accent hover:bg-accent hover:text-canvas disabled:opacity-50"
           >
             {starting ? (
@@ -759,6 +772,36 @@ function ServiceHealthCard({
             )}
             <span>{starting ? "Iniciando..." : "Iniciar"}</span>
           </button>
+        )}
+        {processResponding && (
+          <>
+            <button
+              type="button"
+              onClick={onRestart}
+              disabled={busy}
+              title="Encerrar processo atual e iniciar novamente"
+              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2 py-1 text-[11px] font-medium text-accent transition hover:border-accent hover:bg-accent hover:text-canvas disabled:opacity-50"
+            >
+              <RotateCcw
+                className={`h-3 w-3 ${restarting ? "animate-spin" : ""}`}
+              />
+              <span>{restarting ? "Reiniciando..." : "Reiniciar"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onStop}
+              disabled={busy}
+              title="Encerrar processo deste serviço (SIGTERM/SIGKILL)"
+              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/10 px-2 py-1 text-[11px] font-medium text-status-err transition hover:border-status-err hover:bg-status-err hover:text-canvas disabled:opacity-50"
+            >
+              {stopping ? (
+                <RefreshCw className="h-3 w-3 animate-spin" />
+              ) : (
+                <Square className="h-3 w-3" />
+              )}
+              <span>{stopping ? "Parando..." : "Parar"}</span>
+            </button>
+          </>
         )}
       </div>
     </div>
@@ -785,6 +828,8 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
   } | null>(null);
   const [testingServiceId, setTestingServiceId] = useState<LocalServiceId | null>(null);
   const [startingServiceId, setStartingServiceId] = useState<LocalServiceId | null>(null);
+  const [stoppingServiceId, setStoppingServiceId] = useState<LocalServiceId | null>(null);
+  const [restartingServiceId, setRestartingServiceId] = useState<LocalServiceId | null>(null);
   const [serviceFeedback, setServiceFeedback] = useState<
     Partial<Record<LocalServiceId, ServiceActionFeedback>>
   >({});
@@ -974,6 +1019,79 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
       }));
     } finally {
       setStartingServiceId(null);
+    }
+  };
+
+  const handleStopService = async (serviceId: LocalServiceId) => {
+    setStoppingServiceId(serviceId);
+    setServiceFeedback((prev) => {
+      const next = { ...prev };
+      delete next[serviceId];
+      return next;
+    });
+    try {
+      const res = await api.stopService(serviceId);
+      setServiceFeedback((prev) => ({
+        ...prev,
+        [serviceId]: {
+          ok: res.ok,
+          message: res.message,
+        },
+      }));
+      window.setTimeout(() => {
+        void handleTestService(serviceId);
+      }, 600);
+    } catch (err) {
+      const parsed = parseApiError(err);
+      setServiceFeedback((prev) => ({
+        ...prev,
+        [serviceId]: {
+          ok: false,
+          message: parsed.message,
+        },
+      }));
+    } finally {
+      setStoppingServiceId(null);
+    }
+  };
+
+  const handleRestartService = async (
+    serviceId: LocalServiceId,
+    fallbackCommand: string,
+  ) => {
+    setRestartingServiceId(serviceId);
+    setServiceFeedback((prev) => {
+      const next = { ...prev };
+      delete next[serviceId];
+      return next;
+    });
+    try {
+      const res = await api.restartService(serviceId);
+      setServiceFeedback((prev) => ({
+        ...prev,
+        [serviceId]: {
+          ok: res.ok,
+          message: res.message,
+          command: res.command || fallbackCommand,
+        },
+      }));
+      if (res.ok) {
+        window.setTimeout(() => {
+          void handleTestService(serviceId);
+        }, 2000);
+      }
+    } catch (err) {
+      const parsed = parseApiError(err);
+      setServiceFeedback((prev) => ({
+        ...prev,
+        [serviceId]: {
+          ok: false,
+          message: parsed.message,
+          command: fallbackCommand,
+        },
+      }));
+    } finally {
+      setRestartingServiceId(null);
     }
   };
 
@@ -1691,12 +1809,21 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                     statusLoading || testingServiceId === "openrouter_proxy"
                   }
                   starting={startingServiceId === "openrouter_proxy"}
+                  stopping={stoppingServiceId === "openrouter_proxy"}
+                  restarting={restartingServiceId === "openrouter_proxy"}
                   feedback={serviceFeedback.openrouter_proxy}
                   onTest={() => void handleTestService("openrouter_proxy")}
                   onStart={() =>
                     void handleStartService(
                       "openrouter_proxy",
-                      "python scripts/openrouter_proxy.py --host 127.0.0.1 --port 8787",
+                      "python scripts/openrouter_nothink_proxy.py --host 127.0.0.1 --port 8787",
+                    )
+                  }
+                  onStop={() => void handleStopService("openrouter_proxy")}
+                  onRestart={() =>
+                    void handleRestartService(
+                      "openrouter_proxy",
+                      "python scripts/openrouter_nothink_proxy.py --host 127.0.0.1 --port 8787",
                     )
                   }
                 />
@@ -1709,10 +1836,19 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                     testingServiceId === "resumematcher_backend"
                   }
                   starting={startingServiceId === "resumematcher_backend"}
+                  stopping={stoppingServiceId === "resumematcher_backend"}
+                  restarting={restartingServiceId === "resumematcher_backend"}
                   feedback={serviceFeedback.resumematcher_backend}
                   onTest={() => void handleTestService("resumematcher_backend")}
                   onStart={() =>
                     void handleStartService(
+                      "resumematcher_backend",
+                      "cd ../Resume-Matcher/apps/backend && uv run app",
+                    )
+                  }
+                  onStop={() => void handleStopService("resumematcher_backend")}
+                  onRestart={() =>
+                    void handleRestartService(
                       "resumematcher_backend",
                       "cd ../Resume-Matcher/apps/backend && uv run app",
                     )
@@ -1727,12 +1863,21 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                     testingServiceId === "resumematcher_frontend"
                   }
                   starting={startingServiceId === "resumematcher_frontend"}
+                  stopping={stoppingServiceId === "resumematcher_frontend"}
+                  restarting={restartingServiceId === "resumematcher_frontend"}
                   feedback={serviceFeedback.resumematcher_frontend}
                   onTest={() =>
                     void handleTestService("resumematcher_frontend")
                   }
                   onStart={() =>
                     void handleStartService(
+                      "resumematcher_frontend",
+                      "cd ../Resume-Matcher/apps/frontend && npm run dev",
+                    )
+                  }
+                  onStop={() => void handleStopService("resumematcher_frontend")}
+                  onRestart={() =>
+                    void handleRestartService(
                       "resumematcher_frontend",
                       "cd ../Resume-Matcher/apps/frontend && npm run dev",
                     )

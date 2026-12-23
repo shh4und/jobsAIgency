@@ -296,6 +296,7 @@ const apiMock = vi.hoisted(() => ({
     },
   ),
   fetchJobPdfBlob: vi.fn(),
+  reexportJobPdf: vi.fn(),
   getPipelineStatus: vi.fn(),
   runPipelineStep: vi.fn(),
   cancelPipeline: vi.fn(),
@@ -309,6 +310,8 @@ const apiMock = vi.hoisted(() => ({
   getAccountsStatus: vi.fn(),
   getServicesStatus: vi.fn(),
   startService: vi.fn(),
+  stopService: vi.fn(),
+  restartService: vi.fn(),
   launchBrowser: vi.fn(),
 }));
 

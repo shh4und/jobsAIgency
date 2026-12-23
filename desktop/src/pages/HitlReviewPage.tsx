@@ -247,6 +247,42 @@ export function HitlReviewPage({
     }
   }
 
+  const [reexportingPdf, setReexportingPdf] = useState(false);
+
+  async function handleReexportPdf() {
+    if (!detail) return;
+    setReexportingPdf(true);
+    setFeedback(null);
+    try {
+      const res = await api.reexportJobPdf(detail.id);
+      setPdfRefreshNonce((n) => n + 1);
+      await fetchDetail(detail.id, undefined, { forcePdfReload: true });
+      const kb = Math.max(1, Math.round(res.bytes / 1024));
+      setFeedback({
+        kind: "ok",
+        text: `PDF re-exportado pelo Resume-Matcher (${kb} KB).`,
+      });
+      onSummaryChanged();
+    } catch (err) {
+      setFeedback({
+        kind: "err",
+        text:
+          err instanceof ApiError
+            ? err.message
+            : "Não foi possível re-exportar o PDF pelo Resume-Matcher.",
+      });
+    } finally {
+      setReexportingPdf(false);
+    }
+  }
+
+  const tailoredResumeId = (() => {
+    const raw = detail?.ats_details;
+    if (!raw || typeof raw !== "object") return null;
+    const id = (raw as Record<string, unknown>).tailored_resume_id;
+    return typeof id === "string" && id.trim() ? id.trim() : null;
+  })();
+
   const hitlCount = queue.filter((j) => j.status === "HITL_PENDING").length;
   const pdfCacheKey = detail
     ? pdfRefreshNonce > 0
@@ -644,16 +680,34 @@ export function HitlReviewPage({
                       Preview do Currículo (PDF)
                     </span>
                   </div>
-                  {detail.has_pdf && (
-                    <button
-                      type="button"
-                      onClick={() => void onLaunchBrowser(pdfUrl)}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[10.5px] text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
-                    >
-                      <Globe className="h-3 w-3" />
-                      <span>PDF no Chromium</span>
-                    </button>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {tailoredResumeId && (
+                      <button
+                        type="button"
+                        disabled={reexportingPdf}
+                        onClick={() => void handleReexportPdf()}
+                        title="Baixa novamente o PDF oficial do Resume-Matcher sem re-executar o LLM"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[10.5px] text-ink-secondary hover:border-accent/50 hover:text-ink-primary disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 text-accent ${reexportingPdf ? "animate-spin" : ""}`}
+                        />
+                        <span>
+                          {reexportingPdf ? "Re-exportando..." : "Re-exportar PDF"}
+                        </span>
+                      </button>
+                    )}
+                    {detail.has_pdf && (
+                      <button
+                        type="button"
+                        onClick={() => void onLaunchBrowser(pdfUrl)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[10.5px] text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
+                      >
+                        <Globe className="h-3 w-3" />
+                        <span>PDF no Chromium</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {detail.has_pdf ? (

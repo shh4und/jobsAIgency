@@ -32,6 +32,9 @@ const apiMock = vi.hoisted(() => ({
   getAccountsStatus: vi.fn(),
   getServicesStatus: vi.fn(),
   startService: vi.fn(),
+  stopService: vi.fn(),
+  restartService: vi.fn(),
+  reexportJobPdf: vi.fn(),
   launchBrowser: vi.fn(),
   getJobPdfUrl: vi.fn(
     (jobId: string) => `http://127.0.0.1:8788/api/jobs/${jobId}/pdf`,

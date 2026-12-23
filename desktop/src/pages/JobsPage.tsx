@@ -313,6 +313,7 @@ export function JobsPage({
   const [statusDraft, setStatusDraft] = useState<JobStatus>("NEW");
   const [statusNotes, setStatusNotes] = useState("");
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [reexportingPdf, setReexportingPdf] = useState(false);
   const [actionFeedback, setActionFeedback] = useState<{
     kind: "ok" | "err";
     text: string;
@@ -589,6 +590,34 @@ export function JobsPage({
     }
   }
 
+  async function handleReexportPdf() {
+    if (!detail) return;
+    setReexportingPdf(true);
+    setActionFeedback(null);
+    try {
+      const res = await api.reexportJobPdf(detail.id);
+      setPdfRefreshNonce((n) => n + 1);
+      await fetchDetail(detail.id, undefined, { forcePdfReload: true });
+      const kb = Math.max(1, Math.round(res.bytes / 1024));
+      setActionFeedback({
+        kind: "ok",
+        text: `PDF re-exportado pelo Resume-Matcher (${kb} KB).`,
+      });
+      onSummaryChanged();
+      void fetchList();
+    } catch (err) {
+      setActionFeedback({
+        kind: "err",
+        text:
+          err instanceof ApiError
+            ? err.message
+            : "Não foi possível re-exportar o PDF pelo Resume-Matcher.",
+      });
+    } finally {
+      setReexportingPdf(false);
+    }
+  }
+
   async function handleCopyJd() {
     if (!detail?.raw_jd) return;
     try {
@@ -599,6 +628,13 @@ export function JobsPage({
       // Clipboard may be unavailable
     }
   }
+
+  const tailoredResumeId = useMemo(() => {
+    const raw = detail?.ats_details;
+    if (!raw || typeof raw !== "object") return null;
+    const id = (raw as Record<string, unknown>).tailored_resume_id;
+    return typeof id === "string" && id.trim() ? id.trim() : null;
+  }, [detail?.ats_details]);
 
   const parsedAts = useMemo(
     () => parseAtsDetails(detail?.ats_details, detail?.ats_score ?? null),
@@ -1136,6 +1172,24 @@ export function JobsPage({
                       </button>
                     </>
                   )}
+                  {tailoredResumeId && (
+                    <button
+                      type="button"
+                      disabled={reexportingPdf}
+                      onClick={() => void handleReexportPdf()}
+                      title="Baixa novamente o PDF oficial do Resume-Matcher sem re-executar o LLM"
+                      className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-accent/50 hover:bg-surface-3 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {reexportingPdf ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5 text-accent" />
+                      )}
+                      <span>
+                        {reexportingPdf ? "Re-exportando..." : "Re-exportar PDF"}
+                      </span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Metadata row */}
@@ -1307,14 +1361,31 @@ export function JobsPage({
                     <span className="text-xs font-medium text-ink-primary">
                       Preview do Currículo (PDF)
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => void onLaunchBrowser(pdfUrl)}
-                      className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink-primary transition-colors hover:bg-surface-3"
-                    >
-                      <Globe className="h-3.5 w-3.5 text-accent" />
-                      <span>Abrir no Chromium</span>
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {tailoredResumeId && (
+                        <button
+                          type="button"
+                          disabled={reexportingPdf}
+                          onClick={() => void handleReexportPdf()}
+                          className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink-primary transition-colors hover:bg-surface-3 disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 text-accent ${reexportingPdf ? "animate-spin" : ""}`}
+                          />
+                          <span>
+                            {reexportingPdf ? "Re-exportando..." : "Re-exportar PDF"}
+                          </span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void onLaunchBrowser(pdfUrl)}
+                        className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink-primary transition-colors hover:bg-surface-3"
+                      >
+                        <Globe className="h-3.5 w-3.5 text-accent" />
+                        <span>Abrir no Chromium</span>
+                      </button>
+                    </div>
                   </div>
                   <PdfViewer url={pdfUrl} className="h-[600px]" />
                 </div>

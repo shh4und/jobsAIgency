@@ -572,6 +572,37 @@ export interface StartServiceResponse {
   command: string;
 }
 
+export interface StopServiceResponse {
+  ok: boolean;
+  service: string;
+  stopped: boolean;
+  killed_pids: number[];
+  forced: boolean;
+  message: string;
+}
+
+export interface RestartServiceResponse {
+  ok: boolean;
+  service: string;
+  stopped: boolean;
+  killed_pids: number[];
+  forced: boolean;
+  started: boolean;
+  pid: number | null;
+  message: string;
+  command: string;
+}
+
+export interface ReexportJobPdfResponse {
+  ok: boolean;
+  job_id: string;
+  tailored_resume_id: string;
+  pdf_path: string;
+  bytes: number;
+  used_backend_pdf: boolean;
+  updated_at: string | null;
+}
+
 export interface BrowserLaunchRequest {
   url?: string;
   cdp_port?: number | null;

@@ -21,10 +21,13 @@ import type {
   PipelineRunRequest,
   PipelineStatusResponse,
   PublicSettings,
+  ReexportJobPdfResponse,
+  RestartServiceResponse,
   ServicesHealth,
   SessionDetailResponse,
   SessionListResponse,
   StartServiceResponse,
+  StopServiceResponse,
   SummaryResponse,
   TaskRunState,
   UpdateFormQuestionRequest,
@@ -258,6 +261,23 @@ export async function fetchJobPdfBlob(
   return response.blob();
 }
 
+export function reexportJobPdf(
+  jobId: string,
+  options: { allowLocalFallback?: boolean } = {},
+  signal?: AbortSignal,
+): Promise<ReexportJobPdfResponse> {
+  return apiRequest<ReexportJobPdfResponse>(
+    `/api/jobs/${encodeURIComponent(jobId)}/pdf/reexport`,
+    {
+      method: "POST",
+      body: {
+        allow_local_fallback: Boolean(options.allowLocalFallback),
+      },
+      signal,
+    },
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Pipeline
 // ---------------------------------------------------------------------------
@@ -382,6 +402,30 @@ export function startService(
   return apiRequest<StartServiceResponse>("/api/services/start", {
     method: "POST",
     body: { service },
+    signal,
+  });
+}
+
+export function stopService(
+  service: string,
+  options: { force?: boolean } = {},
+  signal?: AbortSignal,
+): Promise<StopServiceResponse> {
+  return apiRequest<StopServiceResponse>("/api/services/stop", {
+    method: "POST",
+    body: { service, force: Boolean(options.force) },
+    signal,
+  });
+}
+
+export function restartService(
+  service: string,
+  options: { force?: boolean } = {},
+  signal?: AbortSignal,
+): Promise<RestartServiceResponse> {
+  return apiRequest<RestartServiceResponse>("/api/services/restart", {
+    method: "POST",
+    body: { service, force: Boolean(options.force) },
     signal,
   });
 }
@@ -549,6 +593,7 @@ export const api = {
   updateJobStatus,
   getJobPdfUrl,
   fetchJobPdfBlob,
+  reexportJobPdf,
   getPipelineStatus,
   runPipelineStep,
   cancelPipeline,
@@ -562,6 +607,8 @@ export const api = {
   getAccountsStatus,
   getServicesStatus,
   startService,
+  stopService,
+  restartService,
   launchBrowser,
   listQuestions,
   createQuestion,
