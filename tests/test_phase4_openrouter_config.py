@@ -1,0 +1,666 @@
+"""Testes unitários sem rede da Fase 4 — Fase A (OpenRouterModel nativo, use_vision e telemetria)."""
+
+from __future__ import annotations
+
+import inspect
+import json
+import logging
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from pydantic_ai.messages import (
+    BinaryContent,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+)
+from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.models.openrouter import OpenRouterModel
+from pydantic_ai.usage import RequestUsage
+
+from src.agent.applicator import (
+    JobApplicator,
+    _build_openrouter_reasoning_config,
+    _create_openrouter_llm,
+    _extract_final_ats_host,
+    _extract_response_cost_and_usage,
+    _extract_run_telemetry,
+    _serialize_agent_history,
+)
+from src.config import CandidateProfile, JobPosting, JobStatus, Settings
+from src.db import JobRepository
+from src.logging_utils import close_session_logging, start_session_logging
+
+
+def _sample_settings(tmp_path: Path, **overrides: object) -> Settings:
+    data_dir = tmp_path / "data"
+    resumes_dir = data_dir / "resumes"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    resumes_dir.mkdir(parents=True, exist_ok=True)
+    defaults: dict[str, object] = {
+        "_env_file": None,
+        "OPENROUTER_API_KEY": "sk-or-test-phase4-123456",
+        "OPENROUTER_BASE_URL": "https://openrouter.ai/api/v1",
+        "BROWSER_AGENT_MODEL": "google/gemma-4-31b-it",
+        "CHROMIUM_USER_DATA_DIR": tmp_path / "chromium-profile",
+        "DATA_DIR": data_dir,
+        "DB_PATH": data_dir / "jobs.db",
+        "PROFILE_PATH": Path("/home/dnxx/projects/job-agent/data/perfil.json"),
+        "BASE_CV_PATH": data_dir / "base_cv.md",
+        "RESUMES_DIR": resumes_dir,
+        "JEV_ENABLED": False,
+        "JEV_BROWSER_GUARD_ENABLED": False,
+    }
+    defaults.update(overrides)
+    return Settings(**defaults)  # type: ignore[arg-type]
+
+
+def _sample_profile() -> CandidateProfile:
+    raw = json.loads(
+        Path("/home/dnxx/projects/job-agent/data/perfil.json").read_text(encoding="utf-8")
+    )
+    return CandidateProfile.model_validate(raw)
+
+
+def _make_pdf(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"%PDF-1.4\n%phase4-unit-test\n")
+    return path
+
+
+class TestPhase4OpenRouterConfigAndModel(unittest.TestCase):
+    def test_settings_defaults_remain_backward_compatible(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _sample_settings(Path(tmp))
+            self.assertIsNone(cfg.BROWSER_AGENT_TEMPERATURE)
+            self.assertIsNone(cfg.BROWSER_AGENT_REASONING)
+            self.assertEqual(cfg.BROWSER_AGENT_REASONING_MODE, "effort_none")
+            self.assertTrue(cfg.BROWSER_AGENT_USE_VISION)
+
+            # Strings vazias de .env são normalizadas para None
+            cfg_empty = _sample_settings(
+                Path(tmp),
+                BROWSER_AGENT_TEMPERATURE="  ",
+                BROWSER_AGENT_REASONING="",
+            )
+            self.assertIsNone(cfg_empty.BROWSER_AGENT_TEMPERATURE)
+            self.assertIsNone(cfg_empty.BROWSER_AGENT_REASONING)
+
+            # Com defaults (temperature=None e reasoning=None), preserva ChatOpenAI
+            from browser_use import ChatOpenAI
+
+            llm = _create_openrouter_llm(cfg)
+            self.assertIsInstance(llm, ChatOpenAI)
+            self.assertEqual(llm.model, cfg.BROWSER_AGENT_MODEL)
+
+    def test_reasoning_config_follows_decision_d3_fallback_order(self) -> None:
+        self.assertEqual(_build_openrouter_reasoning_config(None, "effort_none"), (None, "default"))
+        self.assertEqual(
+            _build_openrouter_reasoning_config("none", "effort_none"),
+            ({"effort": "none"}, "effort_none"),
+        )
+        self.assertEqual(
+            _build_openrouter_reasoning_config("none", "enabled_false"),
+            ({"enabled": False}, "enabled_false"),
+        )
+        self.assertEqual(
+            _build_openrouter_reasoning_config("none", "default"),
+            (None, "default"),
+        )
+        self.assertEqual(
+            _build_openrouter_reasoning_config("low", "effort_none"),
+            ({"effort": "low", "enabled": True}, "effort_low"),
+        )
+        self.assertEqual(
+            _build_openrouter_reasoning_config("medium", "effort_none"),
+            ({"effort": "medium", "enabled": True}, "effort_medium"),
+        )
+
+    def test_create_openrouter_llm_builds_native_openrouter_model_with_settings(self) -> None:
+        from browser_use.agent.loop import _wants_cache, build_agent
+        from browser_use.llm import resolve_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _sample_settings(
+                Path(tmp),
+                BROWSER_AGENT_MODEL="anthropic/claude-haiku-4.5",
+                BROWSER_AGENT_TEMPERATURE=0.0,
+                BROWSER_AGENT_REASONING="none",
+                BROWSER_AGENT_REASONING_MODE="effort_none",
+            )
+            llm = _create_openrouter_llm(cfg)
+            self.assertIsInstance(llm, OpenRouterModel)
+            self.assertEqual(llm.model_name, "anthropic/claude-haiku-4.5")
+            self.assertEqual(
+                llm.settings,
+                {"temperature": 0.0, "openrouter_reasoning": {"effort": "none"}},
+            )
+
+            # browser_use.llm.resolve_model aceita diretamente pydantic_ai.models.Model
+            resolved, extra = resolve_model(llm)
+            self.assertIs(resolved, llm)
+            self.assertEqual(extra, {})
+
+            # Prompt caching do browser-use continua ativo para Claude em OpenRouterModel
+            self.assertTrue(_wants_cache(llm, "openrouter", None))
+            built = build_agent(llm, mode="ultrafast")
+            self.assertEqual(built.model_settings, {"cache": True})
+            self.assertEqual(llm.settings["temperature"], 0.0)
+            self.assertEqual(llm.settings["openrouter_reasoning"], {"effort": "none"})
+
+            # Fallback D3: enabled_false
+            cfg_en_false = _sample_settings(
+                Path(tmp),
+                BROWSER_AGENT_TEMPERATURE=0.0,
+                BROWSER_AGENT_REASONING="none",
+                BROWSER_AGENT_REASONING_MODE="enabled_false",
+            )
+            llm_ef = _create_openrouter_llm(cfg_en_false)
+            self.assertIsInstance(llm_ef, OpenRouterModel)
+            self.assertEqual(
+                llm_ef.settings,
+                {"temperature": 0.0, "openrouter_reasoning": {"enabled": False}},
+            )
+
+            # Fallback D3: default (omite openrouter_reasoning, mantém temperature)
+            cfg_default = _sample_settings(
+                Path(tmp),
+                BROWSER_AGENT_TEMPERATURE=0.0,
+                BROWSER_AGENT_REASONING="none",
+                BROWSER_AGENT_REASONING_MODE="default",
+            )
+            llm_def = _create_openrouter_llm(cfg_default)
+            self.assertIsInstance(llm_def, OpenRouterModel)
+            self.assertEqual(llm_def.settings, {"temperature": 0.0})
+
+    def test_create_openrouter_llm_rejects_local_proxy_when_using_native_model(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _sample_settings(
+                Path(tmp),
+                OPENROUTER_BASE_URL="http://127.0.0.1:8787/v1",
+                BROWSER_AGENT_TEMPERATURE=0.0,
+                BROWSER_AGENT_REASONING="none",
+            )
+            with self.assertRaisesRegex(ValueError, "openrouter.ai"):
+                _create_openrouter_llm(cfg)
+
+    def test_compatible_profile_signature_and_parity_with_chat_openai_pydantic_model(self) -> None:
+        """Teste de regressão: falha se browser-use alterar compatible_profile() ou o profile do OpenRouterModel."""
+        from browser_use import ChatOpenAI
+        from browser_use.llm import compatible_profile
+
+        sig = inspect.signature(compatible_profile)
+        self.assertEqual(
+            len(sig.parameters),
+            0,
+            f"Assinatura de browser_use.llm.compatible_profile mudou: {sig}",
+        )
+        compat = compatible_profile()
+        self.assertFalse(compat.get("openai_chat_supports_allowed_tools"))
+        self.assertFalse(compat.get("openai_supports_strict_tool_definition"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for model_id in ("google/gemma-4-31b-it", "anthropic/claude-haiku-4.5"):
+                ref_model = ChatOpenAI(
+                    model=model_id,
+                    base_url="https://openrouter.ai/api/v1",
+                    api_key="sk-or-test-parity",
+                ).pydantic_model()
+                cfg = _sample_settings(
+                    Path(tmp),
+                    BROWSER_AGENT_MODEL=model_id,
+                    BROWSER_AGENT_TEMPERATURE=0.0,
+                    BROWSER_AGENT_REASONING="none",
+                )
+                direct_model = _create_openrouter_llm(cfg)
+                self.assertIsInstance(direct_model, OpenRouterModel)
+                self.assertEqual(direct_model.profile, ref_model.profile)
+
+
+class TestPhase4UseVisionAndAgentBuild(unittest.TestCase):
+    def test_build_agent_forwards_use_vision_false_and_omits_when_true(self) -> None:
+        from browser_use import Agent, Browser
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            profile = _sample_profile()
+
+            # Caso 1: BROWSER_AGENT_USE_VISION=False -> passa use_vision=False ao Agent
+            cfg_no_vision = _sample_settings(tmp_path, BROWSER_AGENT_USE_VISION=False)
+            captured_kwargs: dict[str, object] = {}
+
+            def fake_factory(**kwargs: object) -> object:
+                captured_kwargs.update(kwargs)
+                return SimpleNamespace(**kwargs)
+
+            app_fake = JobApplicator(cfg_no_vision, profile, agent_factory=fake_factory)
+            app_fake._build_agent(task="teste", llm=object(), browser=object(), tools=None)
+            self.assertIn("use_vision", captured_kwargs)
+            self.assertIs(captured_kwargs["use_vision"], False)
+
+            # Também valida com browser_use.Agent real sem warning de argumento ignorado
+            app_real = JobApplicator(cfg_no_vision, profile, agent_factory=Agent)
+            real_llm = _create_openrouter_llm(cfg_no_vision)
+            with self.assertNoLogs("browser_use.agent.service", level="WARNING"):
+                real_agent = app_real._build_agent(
+                    task="teste sem visao",
+                    llm=real_llm,
+                    browser=Browser("chromium"),
+                    tools=None,
+                )
+            self.assertFalse(real_agent.use_vision)
+
+            # Caso 2: BROWSER_AGENT_USE_VISION=True (default) -> omite use_vision (sem warning 1.0)
+            cfg_default = _sample_settings(tmp_path, BROWSER_AGENT_USE_VISION=True)
+            captured_default: dict[str, object] = {}
+
+            def fake_factory_default(**kwargs: object) -> object:
+                captured_default.update(kwargs)
+                return SimpleNamespace(**kwargs)
+
+            app_default = JobApplicator(cfg_default, profile, agent_factory=fake_factory_default)
+            app_default._build_agent(task="teste", llm=object(), browser=object(), tools=None)
+            self.assertNotIn("use_vision", captured_default)
+
+            app_real_default = JobApplicator(cfg_default, profile, agent_factory=Agent)
+            with self.assertNoLogs("browser_use.agent.service", level="WARNING"):
+                real_agent_default = app_real_default._build_agent(
+                    task="teste com visao padrao",
+                    llm=real_llm,
+                    browser=Browser("chromium"),
+                    tools=None,
+                )
+            self.assertTrue(real_agent_default.use_vision)
+
+
+class TestPhase4TelemetryExtraction(unittest.IsolatedAsyncioTestCase):
+    def test_extract_response_cost_and_usage_captures_openrouter_fields(self) -> None:
+        resp = ModelResponse(
+            parts=[TextPart(content="ok")],
+            model_name="google/gemma-4-31b-it",
+            provider_name="openrouter",
+            provider_details={
+                "downstream_provider": "Inferact vLLM",
+                "cost": 0.001234,
+            },
+            usage=RequestUsage(
+                input_tokens=1500,
+                output_tokens=80,
+                cache_read_tokens=900,
+                cache_write_tokens=120,
+                details={"reasoning_tokens": 42},
+            ),
+        )
+        info = _extract_response_cost_and_usage(resp)
+        self.assertEqual(info["downstream_provider"], "Inferact vLLM")
+        self.assertAlmostEqual(info["openrouter_cost_usd"], 0.001234)
+        self.assertAlmostEqual(info["cost_usd"], 0.001234)
+        self.assertEqual(info["input_tokens"], 1500)
+        self.assertEqual(info["output_tokens"], 80)
+        self.assertEqual(info["cached_tokens"], 900)
+        self.assertEqual(info["cache_write_tokens"], 120)
+        self.assertEqual(info["reasoning_tokens"], 42)
+
+    def test_extract_final_ats_host_priority_and_normalization(self) -> None:
+        fake_rec = SimpleNamespace(
+            steps=[
+                SimpleNamespace(host="www.linkedin.com"),
+                SimpleNamespace(host="boards.greenhouse.io"),
+            ]
+        )
+        self.assertEqual(
+            _extract_final_ats_host(
+                "https://form-app.inhire.app/apply/123?utm=1",
+                "https://www.linkedin.com/jobs/view/1",
+                recorder=fake_rec,
+            ),
+            "form-app.inhire.app",
+        )
+        self.assertEqual(
+            _extract_final_ats_host("about:blank", "", None, recorder=fake_rec),
+            "boards.greenhouse.io",
+        )
+        self.assertEqual(
+            _extract_final_ats_host("http://127.0.0.1:41234/s3/form"),
+            "127.0.0.1",
+        )
+
+    def test_serialize_agent_history_includes_telemetry_from_messages_and_recorder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _sample_settings(
+                Path(tmp),
+                BROWSER_AGENT_TEMPERATURE=0.0,
+                BROWSER_AGENT_REASONING="none",
+                BROWSER_AGENT_REASONING_MODE="enabled_false",
+            )
+            messages = [
+                ModelResponse(
+                    parts=[
+                        ToolCallPart(
+                            tool_name="python",
+                            args={"code": "screenshot()\nbu.click(1)"},
+                            tool_call_id="call-1",
+                        )
+                    ],
+                    model_name="google/gemma-4-31b-it",
+                    provider_name="openrouter",
+                    provider_details={"downstream_provider": "Modal", "cost": 0.0015},
+                    usage=RequestUsage(
+                        input_tokens=1000,
+                        output_tokens=40,
+                        cache_read_tokens=600,
+                        cache_write_tokens=50,
+                        details={"reasoning_tokens": 0},
+                    ),
+                ),
+                ModelRequest(
+                    parts=[
+                        ToolReturnPart(
+                            tool_name="python",
+                            content=[
+                                "ok",
+                                BinaryContent(data=b"\x89PNG\r\n\x1a\n", media_type="image/png"),
+                            ],
+                            tool_call_id="call-1",
+                        )
+                    ]
+                ),
+                ModelResponse(
+                    parts=[TextPart(content="done")],
+                    model_name="google/gemma-4-31b-it",
+                    provider_name="openrouter",
+                    provider_details={"downstream_provider": "Modal", "cost": 0.0005},
+                    usage=RequestUsage(
+                        input_tokens=1200,
+                        output_tokens=20,
+                        cache_read_tokens=1000,
+                        cache_write_tokens=0,
+                        details={"reasoning_tokens": 12},
+                    ),
+                ),
+            ]
+            fake_rec = SimpleNamespace(
+                steps=[
+                    SimpleNamespace(
+                        inp=1000,
+                        out=40,
+                        cached=600,
+                        reason=0,
+                        imgs=1,
+                        helpers=["screenshot", "bu.click"],
+                        err="ElementNotFound",
+                        host="form-app.inhire.app",
+                    ),
+                    SimpleNamespace(
+                        inp=1200,
+                        out=20,
+                        cached=1000,
+                        reason=12,
+                        imgs=0,
+                        helpers=[],
+                        err="",
+                        host="form-app.inhire.app",
+                    ),
+                ],
+                attempts=2,
+                t0=0,
+            )
+            fake_agent = SimpleNamespace(_reports=SimpleNamespace(rec=fake_rec))
+            fake_result = SimpleNamespace(
+                status="completed",
+                success=True,
+                steps=2,
+                duration_s=3.2,
+                cost_usd=0.002,
+                usage={"input": 2200, "output": 60, "cache_read": 1600, "cache_write": 50},
+                text="done",
+                partial=False,
+                error=None,
+                messages=messages,
+            )
+
+            serialized = _serialize_agent_history(
+                fake_result,
+                fake_agent,
+                final_ats_host="https://form-app.inhire.app/apply/xyz",
+                settings=cfg,
+            )
+            tel = serialized["telemetry"]
+            self.assertEqual(tel["screenshot_calls"], 1)
+            self.assertEqual(tel["repl_errors"], 1)
+            self.assertEqual(tel["cache_read"], 1600)
+            self.assertEqual(tel["cache_write"], 50)
+            self.assertEqual(tel["reasoning_tokens"], 12)
+            self.assertEqual(tel["downstream_provider"], "Modal")
+            self.assertEqual(tel["downstream_providers"], ["Modal"])
+            self.assertAlmostEqual(tel["openrouter_cost_usd"], 0.002)
+            self.assertEqual(tel["final_ats_host"], "form-app.inhire.app")
+            self.assertEqual(tel["reasoning_mode_effective"], "enabled_false")
+            self.assertEqual(serialized["final_ats_host"], "form-app.inhire.app")
+            self.assertEqual(serialized["downstream_provider"], "Modal")
+            self.assertAlmostEqual(serialized["openrouter_cost_usd"], 0.002)
+
+    async def test_apply_job_records_downstream_provider_and_final_ats_host_in_transcript_and_logs(
+        self,
+    ) -> None:
+        from browser_use import Agent, Browser
+
+        class FakeRepl:
+            def __init__(self, workspace, env, **kwargs) -> None:
+                self.workspace = workspace
+                self.env = env
+                self.mode = kwargs.get("mode", "ultrafast")
+                self.secrets = kwargs.get("secrets") or {}
+                self.search = None
+                self.state = workspace / ".browser-use"
+                self.state.mkdir(parents=True, exist_ok=True)
+                self.start_ns = 0
+                self.calls = 0
+
+            async def close(self) -> None:
+                return None
+
+            async def call(
+                self, op: str, expr: str, timeout: float = 30.0
+            ) -> dict[str, object]:
+                self.calls += 1
+                if "screenshot(" in expr:
+                    return {
+                        "output": "URL: https://boards.greenhouse.io/acme/jobs/42\nscreenshot captured",
+                        "images": [
+                            {
+                                "data": "iVBORw0KGgo=",
+                                "media_type": "image/png",
+                            }
+                        ],
+                        "error": None,
+                        "stats": {
+                            "host": "boards.greenhouse.io",
+                            "helper_t": {"screenshot": [1, 1, 1000, 1000]},
+                        },
+                    }
+                return {
+                    "output": "Traceback (most recent call last):\nValueError: simulated repl error",
+                    "images": [],
+                    "error": "ValueError: simulated repl error",
+                    "error_type": "ValueError",
+                    "stats": {"host": "boards.greenhouse.io"},
+                }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = _sample_settings(
+                tmp_path,
+                SESSION_LOGS_DIR=tmp_path / "sessions",
+                BROWSER_AGENT_TEMPERATURE=0.0,
+                BROWSER_AGENT_REASONING="none",
+            )
+            profile = _sample_profile()
+            pdf = _make_pdf(cfg.RESUMES_DIR / "phase4_tel.pdf")
+            ctx = start_session_logging("apply", cfg.SESSION_LOGS_DIR)
+            self.addCleanup(close_session_logging)
+
+            step_idx = 0
+
+            def fake_model(messages, info):
+                nonlocal step_idx
+                step_idx += 1
+                if step_idx == 1:
+                    return ModelResponse(
+                        parts=[
+                            ToolCallPart(
+                                tool_name="python",
+                                args={"code": "screenshot()"},
+                                tool_call_id="c1",
+                            )
+                        ],
+                        model_name="google/gemma-4-31b-it",
+                        provider_name="openrouter",
+                        provider_details={
+                            "downstream_provider": "Inferact vLLM",
+                            "cost": 0.0011,
+                        },
+                        usage=RequestUsage(
+                            input_tokens=400,
+                            output_tokens=20,
+                            cache_read_tokens=250,
+                            cache_write_tokens=30,
+                            details={"reasoning_tokens": 0},
+                        ),
+                    )
+                if step_idx == 2:
+                    return ModelResponse(
+                        parts=[
+                            ToolCallPart(
+                                tool_name="python",
+                                args={"code": "raise ValueError('boom')"},
+                                tool_call_id="c2",
+                            )
+                        ],
+                        model_name="google/gemma-4-31b-it",
+                        provider_name="openrouter",
+                        provider_details={
+                            "downstream_provider": "Inferact vLLM",
+                            "cost": 0.0009,
+                        },
+                        usage=RequestUsage(
+                            input_tokens=600,
+                            output_tokens=25,
+                            cache_read_tokens=400,
+                            cache_write_tokens=0,
+                            details={"reasoning_tokens": 0},
+                        ),
+                    )
+                return ModelResponse(
+                    parts=[TextPart(content="Formulário pronto para revisão.")],
+                    model_name="google/gemma-4-31b-it",
+                    provider_name="openrouter",
+                    provider_details={
+                        "downstream_provider": "Modal",
+                        "cost": 0.0004,
+                    },
+                    usage=RequestUsage(
+                        input_tokens=700,
+                        output_tokens=15,
+                        cache_read_tokens=500,
+                        cache_write_tokens=0,
+                        details={"reasoning_tokens": 0},
+                    ),
+                )
+
+            browser = Browser("chromium")
+            with JobRepository(cfg.DB_PATH) as repo:
+                job = JobPosting(
+                    canonical_url="https://www.linkedin.com/jobs/view/999001",
+                    title="Engenheiro de Dados",
+                    company="Acme",
+                    status=JobStatus.CV_READY,
+                    pdf_path=pdf,
+                )
+                repo.insert_job(job)
+
+                applicator = JobApplicator(
+                    cfg,
+                    profile,
+                    auto_submit=False,
+                    browser_factory=lambda _: browser,
+                    llm_factory=lambda _: FunctionModel(fake_model),
+                    agent_factory=Agent,
+                )
+
+                fake_post_catalog = {
+                    "url": "https://boards.greenhouse.io/acme/jobs/42/application",
+                    "title": "Acme - Application",
+                    "visible_text": "Revisar candidatura",
+                }
+                with (
+                    patch("browser_use.agent.service.Repl", FakeRepl),
+                    patch("browser_use.agent.service.provider_preflight", return_value=None),
+                    patch(
+                        "browser_use.agent.service.Browser.start",
+                        new_callable=AsyncMock,
+                        return_value={},
+                    ),
+                    patch("browser_use.agent.service.Browser.stop", new_callable=AsyncMock),
+                    patch(
+                        "src.agent.applicator.JobApplicator._capture_page_catalog",
+                        new=AsyncMock(return_value=fake_post_catalog),
+                    ),
+                ):
+                    status = await applicator.apply_job(job, repo)
+
+            self.assertEqual(status, JobStatus.HITL_PENDING)
+            assert applicator.last_run_telemetry is not None
+            self.assertEqual(applicator.last_run_telemetry["final_ats_host"], "boards.greenhouse.io")
+            self.assertEqual(applicator.last_run_telemetry["downstream_provider"], "Inferact vLLM")
+            self.assertEqual(
+                applicator.last_run_telemetry["downstream_providers"],
+                ["Inferact vLLM", "Modal"],
+            )
+            self.assertAlmostEqual(applicator.last_run_telemetry["openrouter_cost_usd"], 0.0024)
+            self.assertEqual(applicator.last_run_telemetry["screenshot_calls"], 1)
+            self.assertEqual(applicator.last_run_telemetry["repl_errors"], 1)
+            self.assertEqual(applicator.last_run_telemetry["cache_read"], 1150)
+            self.assertEqual(applicator.last_run_telemetry["cache_write"], 30)
+            self.assertEqual(applicator.last_run_telemetry["reasoning_tokens"], 0)
+            self.assertEqual(
+                applicator.last_run_telemetry["reasoning_mode_effective"], "effort_none"
+            )
+
+            close_session_logging()
+
+            transcript = json.loads(
+                (ctx.pages_dir / f"{job.id[:12]}_transcript.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(transcript["final_ats_host"], "boards.greenhouse.io")
+            self.assertEqual(transcript["downstream_provider"], "Inferact vLLM")
+            self.assertAlmostEqual(transcript["openrouter_cost_usd"], 0.0024)
+            self.assertEqual(transcript["telemetry"]["screenshot_calls"], 1)
+            self.assertEqual(transcript["telemetry"]["repl_errors"], 1)
+
+            records = [
+                json.loads(line)
+                for line in ctx.jsonl_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            summary_events = [
+                r for r in records if r.get("event") == "apply: resumo da execução do agente"
+            ]
+            self.assertEqual(len(summary_events), 1)
+            self.assertEqual(summary_events[0]["final_ats_host"], "boards.greenhouse.io")
+            self.assertEqual(summary_events[0]["downstream_provider"], "Inferact vLLM")
+            self.assertAlmostEqual(summary_events[0]["openrouter_cost_usd"], 0.0024)
+            self.assertEqual(summary_events[0]["screenshot_calls"], 1)
+            self.assertEqual(summary_events[0]["repl_errors"], 1)
+            self.assertEqual(summary_events[0]["cache_read"], 1150)
+            self.assertEqual(summary_events[0]["cache_write"], 30)
+            self.assertEqual(summary_events[0]["reasoning_tokens"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

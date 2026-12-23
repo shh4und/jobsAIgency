@@ -110,6 +110,12 @@ class Settings(BaseSettings):
     TRIAGE_MODEL: str = "deepseek/deepseek-v4.1-flash-1214"
     BROWSER_AGENT_MODEL: str
     BROWSER_AGENT_MODE: str = "ultrafast"
+    BROWSER_AGENT_TEMPERATURE: float | None = Field(default=None, ge=0.0, le=2.0)
+    BROWSER_AGENT_REASONING: Literal["none", "low", "medium"] | None = None
+    BROWSER_AGENT_REASONING_MODE: Literal["effort_none", "enabled_false", "default"] = (
+        "effort_none"
+    )
+    BROWSER_AGENT_USE_VISION: bool = True
 
     # TypeSafe Jev (System 1) & Concorrência de Triagem
     TRIAGE_CONCURRENCY: int = Field(default=4, ge=1, le=32)
@@ -199,6 +205,16 @@ class Settings(BaseSettings):
     HTTP_MAX_REDIRECTS: int = Field(default=10, ge=1, le=30)
     HTTP_MAX_CONCURRENCY: int = Field(default=8, ge=1, le=64)
     HTTP_MAX_RETRIES: int = Field(default=2, ge=0, le=5)
+
+    @field_validator("BROWSER_AGENT_TEMPERATURE", "BROWSER_AGENT_REASONING", mode="before")
+    @classmethod
+    def _empty_browser_agent_opt_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned:
+                return None
+            return cleaned.lower()
+        return value
 
     @field_validator("TITLE_INCLUDE_PATTERNS", "TITLE_EXCLUDE_PATTERNS", mode="before")
     @classmethod

@@ -15,10 +15,11 @@ import re
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
 os.environ.setdefault("BROWSER_USE_SETUP_LOGGING", "false")
@@ -524,7 +525,7 @@ def _extract_response_cost_and_usage(
     *,
     default_model: str | None = None,
 ) -> dict[str, Any]:
-    """Extrai custo em USD e tokens de um ``ModelResponse`` (OpenRouter/gateway/usage)."""
+    """Extrai custo em USD, provider downstream e tokens de um ``ModelResponse``."""
     is_dict = isinstance(response, dict)
     provider_details = (
         response.get("provider_details") if is_dict else getattr(response, "provider_details", None)
@@ -538,17 +539,25 @@ def _extract_response_cost_and_usage(
         response.get("provider_name") if is_dict else getattr(response, "provider_name", None)
     )
 
+    downstream_provider: str | None = None
+    openrouter_cost_usd: float | None = None
     cost_usd: float | None = None
     if isinstance(provider_details, dict):
-        cost_usd = _parse_float_cost(provider_details.get("cost"))
-        if cost_usd is None and isinstance(provider_details.get("usage"), dict):
-            cost_usd = _parse_float_cost(provider_details["usage"].get("cost"))
+        raw_dp = provider_details.get("downstream_provider")
+        if isinstance(raw_dp, str) and raw_dp.strip():
+            downstream_provider = raw_dp.strip()
+        openrouter_cost_usd = _parse_float_cost(provider_details.get("cost"))
+        if openrouter_cost_usd is None and isinstance(provider_details.get("usage"), dict):
+            openrouter_cost_usd = _parse_float_cost(provider_details["usage"].get("cost"))
+        cost_usd = openrouter_cost_usd
         if cost_usd is None and isinstance(provider_details.get("browser_use"), dict):
             cost_usd = _parse_float_cost(provider_details["browser_use"].get("charge_usd"))
 
     input_tokens: int | None = None
     output_tokens: int | None = None
     cached_tokens: int | None = None
+    cache_write_tokens: int | None = None
+    reasoning_tokens: int | None = None
     if usage is not None:
         if isinstance(usage, dict):
             if cost_usd is None:
@@ -570,6 +579,20 @@ def _extract_response_cost_and_usage(
                 raw_cached = usage.get("cached_tokens")
             if raw_cached is None:
                 raw_cached = usage.get("cache_read")
+            raw_cache_write = usage.get("cache_write_tokens")
+            if raw_cache_write is None:
+                raw_cache_write = usage.get("cache_write")
+            details_dict = usage.get("details") if isinstance(usage.get("details"), dict) else {}
+            comp_details = (
+                usage.get("completion_tokens_details")
+                if isinstance(usage.get("completion_tokens_details"), dict)
+                else {}
+            )
+            raw_reasoning = details_dict.get("reasoning_tokens")
+            if raw_reasoning is None:
+                raw_reasoning = comp_details.get("reasoning_tokens")
+            if raw_reasoning is None:
+                raw_reasoning = usage.get("reasoning_tokens")
         else:
             if cost_usd is None:
                 cost_usd = _parse_float_cost(getattr(usage, "cost", None))
@@ -581,6 +604,12 @@ def _extract_response_cost_and_usage(
             raw_cached = getattr(usage, "cache_read_tokens", None)
             if raw_cached is None:
                 raw_cached = getattr(usage, "cached_tokens", None)
+            raw_cache_write = getattr(usage, "cache_write_tokens", None)
+            raw_reasoning = (
+                details.get("reasoning_tokens") if isinstance(details, dict) else None
+            )
+            if raw_reasoning is None:
+                raw_reasoning = getattr(usage, "reasoning_tokens", None)
 
         if isinstance(raw_in, (int, float)) and not isinstance(raw_in, bool):
             input_tokens = int(raw_in)
@@ -588,14 +617,316 @@ def _extract_response_cost_and_usage(
             output_tokens = int(raw_out)
         if isinstance(raw_cached, (int, float)) and not isinstance(raw_cached, bool):
             cached_tokens = int(raw_cached)
+        if isinstance(raw_cache_write, (int, float)) and not isinstance(raw_cache_write, bool):
+            cache_write_tokens = int(raw_cache_write)
+        if isinstance(raw_reasoning, (int, float)) and not isinstance(raw_reasoning, bool):
+            reasoning_tokens = int(raw_reasoning)
 
     return {
         "model": model_name,
         "provider": provider_name,
+        "downstream_provider": downstream_provider,
+        "openrouter_cost_usd": openrouter_cost_usd,
         "cost_usd": cost_usd,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "cached_tokens": cached_tokens,
+        "cache_write_tokens": cache_write_tokens,
+        "reasoning_tokens": reasoning_tokens,
+    }
+
+
+_SCREENSHOT_CALL_RE = re.compile(r"\b(?:bu\.)?screenshot\s*\(")
+_REPL_ERROR_MARKER_RE = re.compile(
+    r"(?:Traceback \(most recent call last\):|\bCellTimeout\b|\bWorkerExited\b|\bSyntaxError:|\bNameError:|\bTypeError:|\bValueError:|\bRuntimeError:)"
+)
+
+
+def _count_binary_image_parts(value: Any) -> int:
+    """Conta blocos binários de imagem em retornos de tool ``python``."""
+    if value is None:
+        return 0
+    if isinstance(value, (list, tuple)):
+        return sum(_count_binary_image_parts(item) for item in value)
+    if isinstance(value, dict):
+        if value.get("kind") == "binary":
+            media = str(value.get("media_type") or "")
+            return 1 if (not media or media.startswith("image/")) else 0
+        return 0
+    kind = getattr(value, "kind", None)
+    if kind == "binary":
+        media = str(getattr(value, "media_type", "") or "")
+        return 1 if (not media or media.startswith("image/")) else 0
+    if hasattr(value, "data") and hasattr(value, "media_type"):
+        media = str(getattr(value, "media_type", "") or "")
+        if media.startswith("image/"):
+            return 1
+    return 0
+
+
+def _extract_final_ats_host(
+    *candidate_urls: str | None,
+    recorder: Any = None,
+) -> str | None:
+    """Resolve o host final (ATS) da página de formulário pós-execução."""
+    for raw in candidate_urls:
+        if not isinstance(raw, str):
+            continue
+        cleaned = raw.strip()
+        if not cleaned or cleaned.startswith(("about:", "chrome:", "data:", "javascript:")):
+            continue
+        if "://" in cleaned:
+            host = (urlsplit(cleaned).hostname or "").strip().lower()
+        else:
+            host = (urlsplit(f"https://{cleaned}").hostname or "").strip().lower()
+        if host:
+            return host
+
+    rec_steps = getattr(recorder, "steps", None) if recorder is not None else None
+    if isinstance(rec_steps, list):
+        for step in reversed(rec_steps):
+            host_val = str(getattr(step, "host", "") or "").strip().lower()
+            if host_val:
+                return host_val
+    return None
+
+
+def _build_openrouter_reasoning_config(
+    reasoning: str | None,
+    reasoning_mode: str = "effort_none",
+) -> tuple[dict[str, Any] | None, str]:
+    """Traduz ``BROWSER_AGENT_REASONING`` + ``BROWSER_AGENT_REASONING_MODE`` (Decisão D3).
+
+    Retorna ``(openrouter_reasoning_dict | None, reasoning_mode_effective)``.
+    Ordem de fallback ao desligar reasoning (``reasoning == "none"``):
+      1. ``effort_none`` -> ``{"effort": "none"}``
+      2. ``enabled_false`` -> ``{"enabled": False}``
+      3. ``default`` -> ``None`` (executa no reasoning padrão do modelo)
+    """
+    if reasoning is None:
+        return None, "default"
+    normalized = str(reasoning).strip().lower()
+    if not normalized:
+        return None, "default"
+    if normalized == "none":
+        mode = str(reasoning_mode or "effort_none").strip().lower()
+        if mode == "enabled_false":
+            return {"enabled": False}, "enabled_false"
+        if mode == "default":
+            return None, "default"
+        if mode == "effort_none":
+            return {"effort": "none"}, "effort_none"
+        raise ValueError(f"BROWSER_AGENT_REASONING_MODE inválido: {reasoning_mode!r}")
+    if normalized in {"low", "medium"}:
+        return {"effort": normalized, "enabled": True}, f"effort_{normalized}"
+    raise ValueError(f"BROWSER_AGENT_REASONING inválido: {reasoning!r}")
+
+
+def _extract_run_telemetry(
+    result: Any,
+    agent: Any,
+    *,
+    raw_messages: list[Any] | None = None,
+    usage_dict: dict[str, Any] | None = None,
+    final_ats_host: str | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """Extrai métricas estruturadas da execução (Fase 4 — A.4 / Decisão D4)."""
+    rec = getattr(getattr(agent, "_reports", None), "rec", None) if agent is not None else None
+    rec_steps = getattr(rec, "steps", None) if rec is not None else None
+    rec_steps_list = rec_steps if isinstance(rec_steps, list) else []
+
+    step_telemetry = (
+        list(getattr(agent, "_step_telemetry", None) or ()) if agent is not None else []
+    )
+    live_telemetry = getattr(agent, "_live_telemetry", None) if agent is not None else None
+
+    messages = raw_messages if isinstance(raw_messages, list) else []
+
+    # 1. Coletar info por ModelResponse (provider_details + usage detalhado)
+    response_infos: list[dict[str, Any]] = []
+    for msg in messages:
+        if _is_response_message(msg):
+            response_infos.append(_extract_response_cost_and_usage(msg))
+    if not response_infos and step_telemetry:
+        response_infos = list(step_telemetry)
+
+    # 2. Downstream providers & OpenRouter cost
+    provider_counts: Counter[str] = Counter()
+    last_provider: str | None = None
+    openrouter_costs: list[float] = []
+    cache_read_vals: list[int] = []
+    cache_write_vals: list[int] = []
+    reasoning_vals: list[int] = []
+
+    for info in response_infos:
+        dp = info.get("downstream_provider")
+        if isinstance(dp, str) and dp.strip():
+            cleaned_dp = dp.strip()
+            provider_counts[cleaned_dp] += 1
+            last_provider = cleaned_dp
+        or_cost = info.get("openrouter_cost_usd")
+        if isinstance(or_cost, (int, float)) and not isinstance(or_cost, bool):
+            openrouter_costs.append(float(or_cost))
+        cr = info.get("cached_tokens")
+        if isinstance(cr, int):
+            cache_read_vals.append(cr)
+        cw = info.get("cache_write_tokens")
+        if isinstance(cw, int):
+            cache_write_vals.append(cw)
+        rt = info.get("reasoning_tokens")
+        if isinstance(rt, int):
+            reasoning_vals.append(rt)
+
+    # Complementar downstream_provider/cost a partir de step_telemetry se raw_messages não tiver
+    if not provider_counts and step_telemetry:
+        for info in step_telemetry:
+            dp = info.get("downstream_provider")
+            if isinstance(dp, str) and dp.strip():
+                cleaned_dp = dp.strip()
+                provider_counts[cleaned_dp] += 1
+                last_provider = cleaned_dp
+    if not openrouter_costs and step_telemetry:
+        for info in step_telemetry:
+            or_cost = info.get("openrouter_cost_usd")
+            if isinstance(or_cost, (int, float)) and not isinstance(or_cost, bool):
+                openrouter_costs.append(float(or_cost))
+
+    downstream_provider: str | None = None
+    if provider_counts:
+        max_count = max(provider_counts.values())
+        top_providers = [p for p, cnt in provider_counts.items() if cnt == max_count]
+        downstream_provider = last_provider if last_provider in top_providers else top_providers[0]
+
+    downstream_providers = sorted(provider_counts.keys())
+    openrouter_cost_usd = round(sum(openrouter_costs), 8) if openrouter_costs else None
+
+    # 3. cache_read, cache_write, reasoning_tokens
+    u_dict = usage_dict if isinstance(usage_dict, dict) else {}
+    if cache_read_vals:
+        cache_read = sum(cache_read_vals)
+    elif isinstance(u_dict.get("cache_read"), int):
+        cache_read = int(u_dict["cache_read"])
+    elif isinstance(u_dict.get("cache_read_tokens"), int):
+        cache_read = int(u_dict["cache_read_tokens"])
+    elif rec_steps_list:
+        cache_read = sum(int(getattr(s, "cached", 0) or 0) for s in rec_steps_list)
+    else:
+        cache_read = 0
+
+    if cache_write_vals:
+        cache_write = sum(cache_write_vals)
+    elif isinstance(u_dict.get("cache_write"), int):
+        cache_write = int(u_dict["cache_write"])
+    elif isinstance(u_dict.get("cache_write_tokens"), int):
+        cache_write = int(u_dict["cache_write_tokens"])
+    else:
+        cache_write = 0
+
+    if reasoning_vals:
+        reasoning_tokens = sum(reasoning_vals)
+    elif rec_steps_list:
+        reasoning_tokens = sum(
+            int(getattr(s, "reason", -1))
+            for s in rec_steps_list
+            if isinstance(getattr(s, "reason", None), int) and int(getattr(s, "reason", -1)) > 0
+        )
+    else:
+        reasoning_tokens = 0
+
+    # 4. screenshot_calls
+    screenshot_calls = 0
+    if isinstance(live_telemetry, dict) and live_telemetry.get("python_calls", 0) > 0:
+        screenshot_calls = int(live_telemetry.get("screenshot_calls", 0) or 0)
+    elif rec_steps_list:
+        for s in rec_steps_list:
+            imgs = int(getattr(s, "imgs", 0) or 0)
+            helpers = getattr(s, "helpers", None) or ()
+            has_helper = 1 if "screenshot" in helpers else 0
+            screenshot_calls += max(imgs, has_helper)
+    elif messages:
+        code_calls = 0
+        image_returns = 0
+        for msg in messages:
+            parts = msg.get("parts") if isinstance(msg, dict) else getattr(msg, "parts", None)
+            if not isinstance(parts, (list, tuple)):
+                continue
+            for part in parts:
+                is_p_dict = isinstance(part, dict)
+                t_name = part.get("tool_name") if is_p_dict else getattr(part, "tool_name", None)
+                if t_name != "python":
+                    continue
+                p_kind = part.get("part_kind") if is_p_dict else getattr(part, "part_kind", None)
+                args_val = part.get("args") if is_p_dict else getattr(part, "args", None)
+                if args_val is not None and p_kind in (None, "tool-call"):
+                    if isinstance(args_val, dict):
+                        code_txt = str(args_val.get("code") or "")
+                    elif isinstance(args_val, str):
+                        code_txt = args_val
+                    else:
+                        code_txt = ""
+                    if code_txt:
+                        code_calls += len(_SCREENSHOT_CALL_RE.findall(code_txt))
+                content_val = part.get("content") if is_p_dict else getattr(part, "content", None)
+                if content_val is not None and p_kind in (None, "tool-return"):
+                    image_returns += _count_binary_image_parts(content_val)
+        screenshot_calls = max(code_calls, image_returns)
+
+    # 5. repl_errors
+    repl_errors = 0
+    if rec_steps_list:
+        repl_errors = sum(1 for s in rec_steps_list if str(getattr(s, "err", "") or "").strip())
+    elif isinstance(live_telemetry, dict) and live_telemetry.get("python_calls", 0) > 0:
+        repl_errors = int(live_telemetry.get("repl_errors", 0) or 0)
+    elif messages:
+        for msg in messages:
+            parts = msg.get("parts") if isinstance(msg, dict) else getattr(msg, "parts", None)
+            if not isinstance(parts, (list, tuple)):
+                continue
+            for part in parts:
+                is_p_dict = isinstance(part, dict)
+                p_kind = part.get("part_kind") if is_p_dict else getattr(part, "part_kind", None)
+                t_name = part.get("tool_name") if is_p_dict else getattr(part, "tool_name", None)
+                if p_kind == "retry-prompt" and t_name == "python":
+                    repl_errors += 1
+                elif t_name == "python" and p_kind in (None, "tool-return"):
+                    content_val = (
+                        part.get("content") if is_p_dict else getattr(part, "content", None)
+                    )
+                    txt = _extract_text_from_tool_result(content_val)
+                    if txt and _REPL_ERROR_MARKER_RE.search(txt):
+                        repl_errors += 1
+
+    # 6. final_ats_host
+    form_state_url = None
+    if agent is not None:
+        fs = getattr(agent, "_form_state", None)
+        if isinstance(fs, dict):
+            form_state_url = fs.get("current_url")
+    resolved_final_host = _extract_final_ats_host(
+        final_ats_host,
+        form_state_url,
+        recorder=rec,
+    )
+
+    _, reasoning_mode_effective = _build_openrouter_reasoning_config(
+        getattr(settings, "BROWSER_AGENT_REASONING", None) if settings is not None else None,
+        getattr(settings, "BROWSER_AGENT_REASONING_MODE", "effort_none")
+        if settings is not None
+        else "effort_none",
+    )
+
+    return {
+        "screenshot_calls": screenshot_calls,
+        "repl_errors": repl_errors,
+        "cache_read": cache_read,
+        "cache_write": cache_write,
+        "reasoning_tokens": reasoning_tokens,
+        "downstream_provider": downstream_provider,
+        "downstream_providers": downstream_providers,
+        "openrouter_cost_usd": openrouter_cost_usd,
+        "final_ats_host": resolved_final_host,
+        "reasoning_mode_effective": reasoning_mode_effective,
     }
 
 
@@ -997,6 +1328,14 @@ def _install_live_history_tracker(
         agent._partial_started = time.monotonic()
     if not hasattr(agent, "_step_costs"):
         agent._step_costs = []
+    if not hasattr(agent, "_step_telemetry"):
+        agent._step_telemetry = []
+    if not hasattr(agent, "_live_telemetry"):
+        agent._live_telemetry = {
+            "python_calls": 0,
+            "screenshot_calls": 0,
+            "repl_errors": 0,
+        }
 
     tracked_form_state = form_state
     step_counter = 0
@@ -1022,6 +1361,7 @@ def _install_live_history_tracker(
             self._snapshot(ctx, extra_response=response)
             step_counter += 1
             info = _extract_response_cost_and_usage(response, default_model=model_name)
+            agent._step_telemetry.append(info)
             cost_usd = info.get("cost_usd")
             if cost_usd is not None:
                 agent._step_costs.append(cost_usd)
@@ -1031,10 +1371,14 @@ def _install_live_history_tracker(
                         "job_id": job_id,
                         "step": step_counter,
                         "model": info.get("model"),
+                        "downstream_provider": info.get("downstream_provider"),
                         "cost_usd": cost_usd,
+                        "openrouter_cost_usd": info.get("openrouter_cost_usd"),
                         "input_tokens": info.get("input_tokens"),
                         "output_tokens": info.get("output_tokens"),
                         "cached_tokens": info.get("cached_tokens"),
+                        "cache_write_tokens": info.get("cache_write_tokens"),
+                        "reasoning_tokens": info.get("reasoning_tokens"),
                     },
                 )
                 if repository is not None and hasattr(repository, "record_llm_usage"):
@@ -1090,12 +1434,30 @@ def _install_live_history_tracker(
             self, ctx: Any, *, call: Any, tool_def: Any, args: Any, result: Any
         ) -> Any:
             self._snapshot(ctx)
-            if tracked_form_state is not None:
-                tool_name = getattr(call, "tool_name", None) or getattr(tool_def, "name", None)
-                if tool_name == "python":
-                    output_text = _extract_text_from_tool_result(result)
-                    if output_text:
-                        _update_form_state_from_output(tracked_form_state, output_text)
+            tool_name = getattr(call, "tool_name", None) or getattr(tool_def, "name", None)
+            if tool_name == "python":
+                agent._live_telemetry["python_calls"] = (
+                    int(agent._live_telemetry.get("python_calls", 0) or 0) + 1
+                )
+                code = args.get("code") if isinstance(args, dict) else getattr(args, "code", None)
+                code_calls = (
+                    len(_SCREENSHOT_CALL_RE.findall(code))
+                    if isinstance(code, str) and code
+                    else 0
+                )
+                img_count = _count_binary_image_parts(result)
+                shot_delta = max(code_calls, img_count)
+                if shot_delta > 0:
+                    agent._live_telemetry["screenshot_calls"] = (
+                        int(agent._live_telemetry.get("screenshot_calls", 0) or 0) + shot_delta
+                    )
+                output_text = _extract_text_from_tool_result(result)
+                if output_text and _REPL_ERROR_MARKER_RE.search(output_text):
+                    agent._live_telemetry["repl_errors"] = (
+                        int(agent._live_telemetry.get("repl_errors", 0) or 0) + 1
+                    )
+                if tracked_form_state is not None and output_text:
+                    _update_form_state_from_output(tracked_form_state, output_text)
             return result
 
     _attach_agent_capability(agent, _PartialHistoryCapability())
@@ -1120,7 +1482,13 @@ def _is_response_message(msg: Any) -> bool:
     return getattr(msg, "kind", None) == "response"
 
 
-def _serialize_agent_history(result: Any, agent: Any) -> dict[str, Any]:
+def _serialize_agent_history(
+    result: Any,
+    agent: Any,
+    *,
+    final_ats_host: str | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
     """Serializa ``AgentHistoryList`` (ou estado parcial de ``agent`` em cancelamento) sem blobs base64."""
     session = getattr(agent, "_partial_session", None) if agent is not None else None
 
@@ -1242,13 +1610,26 @@ def _serialize_agent_history(result: Any, agent: Any) -> dict[str, Any]:
         if step_costs:
             cost_usd = round(sum(step_costs), 8)
 
+    telemetry = _extract_run_telemetry(
+        result,
+        agent,
+        raw_messages=raw_messages if isinstance(raw_messages, list) else None,
+        usage_dict=usage_dict,
+        final_ats_host=final_ats_host,
+        settings=settings,
+    )
+
     return {
         "status": status,
         "success": getattr(result, "success", None),
         "steps": steps,
         "duration_s": duration_s,
         "cost_usd": cost_usd,
+        "openrouter_cost_usd": telemetry["openrouter_cost_usd"],
+        "downstream_provider": telemetry["downstream_provider"],
+        "final_ats_host": telemetry["final_ats_host"],
         "usage": usage_dict,
+        "telemetry": telemetry,
         "text": getattr(result, "text", None),
         "partial": partial,
         "error": error,
@@ -1707,14 +2088,57 @@ def _create_chromium_browser(settings: Settings) -> Browser:
     return _wrap_browser_pt_br_locale(browser)
 
 
-def _create_openrouter_llm(settings: Settings) -> ChatOpenAI:
-    """Wrapper LLM compatível com OpenRouter para ``browser-use`` 1.x."""
-    from browser_use import ChatOpenAI
+def _create_openrouter_llm(settings: Settings) -> Any:
+    """Wrapper LLM compatível com OpenRouter para ``browser-use`` 1.x.
 
-    return ChatOpenAI(
-        model=settings.BROWSER_AGENT_MODEL,
-        base_url=settings.OPENROUTER_BASE_URL,
-        api_key=settings.OPENROUTER_API_KEY.get_secret_value(),
+    Quando ``BROWSER_AGENT_TEMPERATURE`` e ``BROWSER_AGENT_REASONING`` forem ``None``,
+    preserva o comportamento padrão via ``browser_use.ChatOpenAI``.
+    Quando algum deles estiver configurado, instancia ``pydantic_ai.models.openrouter.OpenRouterModel``
+    diretamente com ``OpenRouterProvider`` (sempre direto em ``openrouter.ai``, nunca pelo
+    proxy local ``127.0.0.1:8787``), replicando o ``profile`` de ``ChatOpenAI.pydantic_model()``
+    e preservando prompt caching + ``OpenRouterModelSettings``.
+    """
+    temperature = getattr(settings, "BROWSER_AGENT_TEMPERATURE", None)
+    reasoning = getattr(settings, "BROWSER_AGENT_REASONING", None)
+    reasoning_mode = getattr(settings, "BROWSER_AGENT_REASONING_MODE", "effort_none")
+    api_key = settings.OPENROUTER_API_KEY.get_secret_value()
+    model_name = settings.BROWSER_AGENT_MODEL
+    base_url = settings.OPENROUTER_BASE_URL
+
+    if temperature is None and reasoning is None:
+        from browser_use import ChatOpenAI
+
+        return ChatOpenAI(
+            model=model_name,
+            base_url=base_url,
+            api_key=api_key,
+        )
+
+    host = (urlsplit(base_url or "").hostname or "").strip().lower()
+    if host != "openrouter.ai":
+        raise ValueError(
+            "OpenRouterModel nativo na etapa apply exige OPENROUTER_BASE_URL em openrouter.ai "
+            f"(recebido: {base_url!r}); nunca roteie apply pelo proxy local."
+        )
+
+    from browser_use.llm import compatible_profile
+    from pydantic_ai.models.openrouter import OpenRouterModel, OpenRouterModelSettings
+    from pydantic_ai.providers.openrouter import OpenRouterProvider
+
+    reasoning_cfg, _ = _build_openrouter_reasoning_config(reasoning, reasoning_mode)
+    model_settings: dict[str, Any] = {}
+    if temperature is not None:
+        model_settings["temperature"] = float(temperature)
+    if reasoning_cfg is not None:
+        model_settings["openrouter_reasoning"] = reasoning_cfg
+
+    router = OpenRouterProvider(api_key=api_key)
+    profile = {**(router.model_profile(model_name) or {}), **compatible_profile()}
+    return OpenRouterModel(
+        model_name,
+        provider=router,
+        profile=cast(Any, profile),
+        settings=cast(OpenRouterModelSettings, model_settings) if model_settings else None,
     )
 
 
@@ -1755,6 +2179,7 @@ class JobApplicator:
         self._jev_client_factory = jev_client_factory
         self._guard_snapshot_fn = guard_snapshot_fn
         self._guard_min_confidence = guard_min_confidence
+        self.last_run_telemetry: dict[str, Any] | None = None
 
     async def apply_job(
         self,
@@ -1766,6 +2191,7 @@ class JobApplicator:
         jev_client_provider: Callable[[], Any] | None = None,
     ) -> JobStatus:
         """Executa (ou simula em ``dry_run``) a candidatura de uma vaga ``CV_READY``."""
+        self.last_run_telemetry = None
         validated_pdf = _validate_pdf_file(job.pdf_path)
         job_with_abs_pdf = job.model_copy(update={"pdf_path": validated_pdf})
         saved_answers = repository.list_answered_questions(limit=20)
@@ -2285,8 +2711,32 @@ class JobApplicator:
         finally:
             if agent is not None:
                 history_payload: dict[str, Any] | None = None
-                if get_active_session() is not None:
-                    history_payload = _serialize_agent_history(result, agent)
+                post_catalog: dict[str, Any] | None = captured_post_catalog
+                active_session = get_active_session()
+                if active_session is not None and post_catalog is None:
+                    post_catalog = await self._capture_page_catalog(browser, job.canonical_url)
+
+                rec = getattr(getattr(agent, "_reports", None), "rec", None)
+                form_url = form_state.get("current_url")
+                observed_form_url = (
+                    form_url if isinstance(form_url, str) and form_url != job.canonical_url else None
+                )
+                final_ats_host = _extract_final_ats_host(
+                    (post_catalog or {}).get("url") if isinstance(post_catalog, dict) else None,
+                    hitl_state.get("current_url"),
+                    already_applied_state.get("current_url"),
+                    observed_form_url,
+                    recorder=rec,
+                ) or _extract_final_ats_host(job.canonical_url)
+
+                if active_session is not None:
+                    history_payload = _serialize_agent_history(
+                        result,
+                        agent,
+                        final_ats_host=final_ats_host,
+                        settings=self._settings,
+                    )
+                    self.last_run_telemetry = dict(history_payload.get("telemetry") or {})
                     transcript_path = save_session_artifact(
                         f"{job.id[:12]}_transcript.json",
                         {
@@ -2303,11 +2753,6 @@ class JobApplicator:
                             **history_payload,
                         },
                     )
-                    post_catalog = (
-                        captured_post_catalog
-                        if captured_post_catalog is not None
-                        else await self._capture_page_catalog(browser, job.canonical_url)
-                    )
                     post_page_path: Path | None = None
                     if post_catalog is not None:
                         post_url = str(post_catalog.get("url") or job.canonical_url)
@@ -2316,9 +2761,11 @@ class JobApplicator:
                             {
                                 "job_id": job.id,
                                 "canonical_url": job.canonical_url,
+                                "final_ats_host": final_ats_host,
                                 **post_catalog,
                             },
                         )
+                    run_tel = history_payload.get("telemetry") or {}
                     logger.debug(
                         "apply: resumo da execução do agente",
                         extra={
@@ -2329,18 +2776,39 @@ class JobApplicator:
                             "duration_s": history_payload.get("duration_s"),
                             "usage": history_payload.get("usage"),
                             "cost_usd": history_payload.get("cost_usd"),
+                            "openrouter_cost_usd": run_tel.get("openrouter_cost_usd"),
+                            "downstream_provider": run_tel.get("downstream_provider"),
+                            "final_ats_host": run_tel.get("final_ats_host"),
+                            "screenshot_calls": run_tel.get("screenshot_calls"),
+                            "repl_errors": run_tel.get("repl_errors"),
+                            "cache_read": run_tel.get("cache_read"),
+                            "cache_write": run_tel.get("cache_write"),
+                            "reasoning_tokens": run_tel.get("reasoning_tokens"),
+                            "reasoning_mode_effective": run_tel.get("reasoning_mode_effective"),
                             "transcript_file": str(transcript_path) if transcript_path else None,
                             "post_page_file": str(post_page_path) if post_page_path else None,
                         },
                     )
+                else:
+                    history_payload = _serialize_agent_history(
+                        result,
+                        agent,
+                        final_ats_host=final_ats_host,
+                        settings=self._settings,
+                    )
+                    self.last_run_telemetry = dict(history_payload.get("telemetry") or {})
                 step_costs = list(getattr(agent, "_step_costs", None) or ())
                 if not step_costs and hasattr(repository, "record_llm_usage"):
                     if history_payload is None:
-                        history_payload = _serialize_agent_history(result, agent)
+                        history_payload = _serialize_agent_history(
+                            result,
+                            agent,
+                            final_ats_host=final_ats_host,
+                            settings=self._settings,
+                        )
                     summary_cost = _parse_float_cost(history_payload.get("cost_usd"))
                     if summary_cost is not None:
                         usage_dict = history_payload.get("usage") or {}
-                        active_session = get_active_session()
                         session_id = (
                             active_session.session_id if active_session is not None else None
                         )
@@ -2750,6 +3218,8 @@ class JobApplicator:
             "mode": browser_mode,
             "extend_system_message": _ULTRAFAST_SYSTEM_EXTENSION,
         }
+        if getattr(self._settings, "BROWSER_AGENT_USE_VISION", True) is False:
+            optional["use_vision"] = False
 
         try:
             sig = inspect.signature(factory)
