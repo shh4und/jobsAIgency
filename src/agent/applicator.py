@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import base64
 import concurrent.futures
 import contextlib
 import inspect
@@ -151,6 +152,10 @@ _SUBMISSION_CONFIRMATION_MARKERS: tuple[str, ...] = (
     "candidatura enviada com sucesso",
     "sua inscrição foi enviada",
     "inscrição enviada com sucesso",
+    "inscrição feita com sucesso",
+    "inscricao feita com sucesso",
+    "você se inscreveu na vaga",
+    "voce se inscreveu na vaga",
     "você se candidatou a esta vaga",
     "você se candidatou em",
     "sua candidatura foi registrada",
@@ -177,6 +182,10 @@ _FRESH_SUBMISSION_MARKERS: tuple[str, ...] = (
     "candidatura realizada com sucesso",
     "inscrição enviada",
     "inscricao enviada",
+    "inscrição feita com sucesso",
+    "inscricao feita com sucesso",
+    "você se inscreveu na vaga",
+    "voce se inscreveu na vaga",
     "inscrição concluída",
     "inscricao concluida",
     "inscrição finalizada",
@@ -1685,7 +1694,10 @@ _ULTRAFAST_SYSTEM_EXTENSION = (
     "PONTUALMENTE (1 vez por situação) quando: (a) detectar seletor visual de bandeira/DDI "
     "de telefone (`+1` vs `+55`), (b) ocorrer `Target hidden` / `Target disabled` em rádio, "
     "select dependente ou botão, (c) interagir com `<iframe>` cross-origin (OOPIF), "
-    "(d) aparecer tela suspeita de CAPTCHA/anti-bot (`Verify you are human`), e "
+    "(d) aparecer desafio anti-bot INTERATIVO bloqueando o acesso (`Verify you are human`, "
+    "grade de imagens, Cloudflare Turnstile/interstitial — ATENÇÃO: o selo/badge passivo "
+    "`protected by reCAPTCHA` no canto da tela ou input oculto `g-recaptcha-response` em "
+    "Greenhouse/Workable NÃO é bloqueio; preencha normalmente), e "
     "(e) 1 vez antes de acionar `request_human_review` como revisão final para confirmar "
     "visualmente que todos os campos `*` estão corretos e o botão de envio não está travado.\n"
     "10. **Sem re-triagem, 404 = EXPIRED e HITL sempre via tool:** A vaga já foi aprovada na "
@@ -1859,6 +1871,45 @@ def _format_saved_answers_block(saved_answers: list[dict[str, Any]] | None) -> s
     return "\n".join(lines) if len(lines) > 2 else ""
 
 
+_AUTO_SUBMIT_FORBIDDEN_ACTION_RE = re.compile(
+    r"(?:enviar|submeter|submit).*(?:\bhitl\b|revis[aã]o\s+humana|aprova[cç][aã]o\s+humana)",
+    re.IGNORECASE,
+)
+
+
+def _adapt_profile_payload_for_auto_submit(
+    profile_payload: dict[str, Any],
+    *,
+    auto_submit: bool,
+) -> dict[str, Any]:
+    """Remove a proibição genérica de envio sem HITL do payload quando ``auto_submit=True``.
+
+    Mantém intactas todas as demais ``forbidden_actions`` (criar conta, pagar/exclusividade,
+    resolver CAPTCHA) e toda a lista ``require_human_review_for`` (diversidade/EEO, termos
+    legais, perguntas abertas inéditas, campos obrigatórios ausentes).
+    """
+    if not auto_submit:
+        return profile_payload
+    constraints = profile_payload.get("strict_constraints")
+    if not isinstance(constraints, dict):
+        return profile_payload
+    forbidden = constraints.get("forbidden_actions")
+    if not isinstance(forbidden, list):
+        return profile_payload
+    filtered = [
+        item
+        for item in forbidden
+        if not (isinstance(item, str) and _AUTO_SUBMIT_FORBIDDEN_ACTION_RE.search(item))
+    ]
+    if len(filtered) == len(forbidden):
+        return profile_payload
+    adapted = dict(profile_payload)
+    adapted_constraints = dict(constraints)
+    adapted_constraints["forbidden_actions"] = filtered
+    adapted["strict_constraints"] = adapted_constraints
+    return adapted
+
+
 def build_application_prompt(
     job: JobPosting,
     profile: CandidateProfile,
@@ -1872,16 +1923,23 @@ def build_application_prompt(
         raise ApplicationError(f"vaga {job.id} sem pdf_path definido")
 
     abs_pdf = str(job.pdf_path.expanduser().resolve())
-    profile_payload = profile.model_dump(mode="json")
+    profile_payload = _adapt_profile_payload_for_auto_submit(
+        profile.model_dump(mode="json"),
+        auto_submit=auto_submit,
+    )
     profile_json = json.dumps(profile_payload, ensure_ascii=False, indent=2)
     derived_hints = _format_profile_hints(profile, usd_brl_fallback_rate=usd_brl_fallback_rate)
     saved_answers_block = _format_saved_answers_block(saved_answers)
     saved_answers_section = f"{saved_answers_block}\n\n" if saved_answers_block else ""
 
     submit_rule = (
-        "Como `auto_submit=True` está ativo, se você preencheu todo o formulário com "
-        "dados verificados do perfil e não há nenhuma pendência ou restrição, você pode "
-        "clicar no botão final de envio/submissão e encerrar com `finish`."
+        "Como `auto_submit=True` está ativo (com precedência sobre a exigência padrão de "
+        "revisão final para formulários completos), se você preencheu TODOS os campos "
+        "obrigatórios com dados verificados do perfil e NÃO há nenhum item de "
+        "`require_human_review_for` (perguntas abertas sem resposta aprovada, diversidade/EEO, "
+        "declarações legais/consentimento, pretensão fora do intervalo ou campo obrigatório "
+        "sem resposta), clique no botão final de envio/submissão, aguarde a confirmação na "
+        "página e encerre com `finish`."
         if auto_submit
         else "Como `auto_submit=False` (modo padrão seguro), ao alcançar a tela final de "
         "revisão ou antes de clicar no botão definitivo de envio/submissão da candidatura, "
@@ -1906,9 +1964,13 @@ def build_application_prompt(
         f"3. Acione OBRIGATORIAMENTE a action `request_human_review(reason, current_url)` e "
         f"pare imediatamente sempre que encontrar qualquer uma destas situações:\n"
         f"   (a) {submit_rule}\n"
-        f"   (b) CAPTCHA, desafio anti-bot ('verify you are human', Turnstile, reCAPTCHA), "
-        f"Cloudflare ('Humans only', 'Security | Glassdoor', URL com `__cf_chl_rt_tk`) "
-        f"ou tela de login/autenticação expirada ou ausente — pare IMEDIATAMENTE sem repetir cliques.\n"
+        f"   (b) CAPTCHA ou desafio anti-bot INTERATIVO bloqueando a página ('verify you are human', "
+        f"grade de imagens, Turnstile/Cloudflare interstitial, 'Humans only', 'Security | Glassdoor', "
+        f"URL com `__cf_chl_rt_tk`) ou tela de login/autenticação expirada ou ausente — pare "
+        f"IMEDIATAMENTE sem repetir cliques. ATENÇÃO: o badge/selo passivo `protected by reCAPTCHA` / "
+        f"`Protegido por reCAPTCHA` no canto inferior da tela ou campo oculto `g-recaptcha-response` "
+        f"(padrão invisível em Greenhouse/Workable) NÃO é bloqueio — preencha o formulário normalmente "
+        f"e só acione HITL se surgir um desafio interativo real.\n"
         f"   (c) Testes técnicos, desafios de código, testes lógicos ou questionários "
         f"comportamentais/psicométricos.\n"
         f"   (d) Perguntas dissertativas abertas ou eliminatórias que NÃO possuam base em "
@@ -3066,12 +3128,63 @@ class JobApplicator:
 
             screenshot_bytes: bytes | None = None
             if not pending_dialog:
+                shot_error: str | None = None
+                visibility_state: str | None = None
                 shot_fn = getattr(browser, "_screenshot", None)
                 if callable(shot_fn):
-                    with contextlib.suppress(Exception):
+                    try:
                         raw_shot = shot_fn(5.0)
                         if isinstance(raw_shot, (bytes, bytearray)) and raw_shot:
                             screenshot_bytes = bytes(raw_shot)
+                    except Exception as exc:
+                        shot_error = f"_screenshot: {exc}"
+
+                if screenshot_bytes is None:
+                    with contextlib.suppress(Exception):
+                        vis_res = _daemon_request(
+                            daemon_name,
+                            {
+                                "method": "Runtime.evaluate",
+                                "params": {
+                                    "expression": "document.visibilityState",
+                                    "returnByValue": True,
+                                },
+                                "session_id": None,
+                            },
+                            timeout=2.0,
+                        )
+                        visibility_state = str(
+                            ((vis_res.get("result") or {}).get("result") or {}).get("value")
+                            or ""
+                        ) or None
+                    try:
+                        cap_res = _daemon_request(
+                            daemon_name,
+                            {
+                                "method": "Page.captureScreenshot",
+                                "params": {"format": "jpeg", "quality": 70},
+                                "session_id": None,
+                            },
+                            timeout=3.0,
+                        )
+                        b64_data = (cap_res.get("result") or {}).get("data")
+                        if isinstance(b64_data, str) and b64_data:
+                            screenshot_bytes = base64.b64decode(b64_data)
+                        elif cap_res.get("error"):
+                            shot_error = f"Page.captureScreenshot: {cap_res.get('error')}"
+                    except Exception as exc:
+                        shot_error = f"Page.captureScreenshot: {exc}"
+
+                if screenshot_bytes is None:
+                    logger.debug(
+                        "guardrail Jev: screenshot indisponível; seguindo somente com texto",
+                        extra={
+                            "job_id": job.id,
+                            "url": str((probe_data or {}).get("url") or target_url),
+                            "visibility_state": visibility_state,
+                            "error": shot_error,
+                        },
+                    )
 
             cur_tab: dict[str, Any] = {}
             with contextlib.suppress(Exception):

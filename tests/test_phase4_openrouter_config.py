@@ -880,6 +880,143 @@ class TestPhase4TelemetryExtraction(unittest.IsolatedAsyncioTestCase):
             self.assertIn("página 404", prompt)
             self.assertIn("invoque OBRIGATORIAMENTE a tool `request_human_review`", prompt)
 
+    def test_inhire_fresh_submission_and_confirmation_markers(self) -> None:
+        from src.agent.applicator import (
+            detect_submission_confirmation,
+            is_fresh_submission_signal,
+        )
+
+        inhire_msg = (
+            "O InHire exibiu confirmação explícita: “Inscrição feita com sucesso! "
+            "Você se inscreveu na vaga Pessoa Desenvolvedora FullStack Pleno.”"
+        )
+        self.assertTrue(is_fresh_submission_signal(inhire_msg))
+        self.assertIsNotNone(
+            detect_submission_confirmation({"visible_text": inhire_msg})
+        )
+
+    def test_passive_recaptcha_badge_distinguished_from_active_challenge(self) -> None:
+        from src.agent.applicator import _ULTRAFAST_SYSTEM_EXTENSION, build_application_prompt
+        from src.config import SourcePlatform
+
+        self.assertIn("protected by reCAPTCHA", _ULTRAFAST_SYSTEM_EXTENSION)
+        self.assertIn("g-recaptcha-response", _ULTRAFAST_SYSTEM_EXTENSION)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "cv.pdf"
+            pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+            job = JobPosting(
+                canonical_url="https://job-boards.greenhouse.io/canonical/jobs/4394058",
+                source_platform=SourcePlatform.LINKEDIN,
+                title="Linux Engineer",
+                company="Canonical",
+                status=JobStatus.CV_READY,
+                pdf_path=pdf,
+            )
+            prompt = build_application_prompt(job, _sample_profile(), auto_submit=True)
+            self.assertIn("badge/selo passivo", prompt)
+            self.assertIn("g-recaptcha-response", prompt)
+
+    def test_auto_submit_precedence_filters_hitl_submit_forbidden_action(self) -> None:
+        from src.agent.applicator import build_application_prompt
+        from src.config import SourcePlatform, StrictConstraints
+
+        profile = _sample_profile().model_copy(
+            update={
+                "strict_constraints": StrictConstraints(
+                    forbidden_actions=[
+                        "criar contas novas em plataformas sem aprovação humana",
+                        "enviar a candidatura final sem status HITL aprovado",
+                        "resolver CAPTCHA por terceiros",
+                    ],
+                    require_human_review_for=[
+                        "perguntas sobre diversidade, deficiência, raça, gênero ou orientação",
+                    ],
+                )
+            }
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "cv.pdf"
+            pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+            job = JobPosting(
+                canonical_url="https://www.linkedin.com/jobs/view/4496337650",
+                source_platform=SourcePlatform.LINKEDIN,
+                title="Fullstack Engineer",
+                company="Huzzle",
+                status=JobStatus.CV_READY,
+                pdf_path=pdf,
+            )
+            prompt_auto = build_application_prompt(job, profile, auto_submit=True)
+            self.assertNotIn("enviar a candidatura final sem status HITL aprovado", prompt_auto)
+            self.assertIn("criar contas novas em plataformas sem aprovação humana", prompt_auto)
+            self.assertIn("perguntas sobre diversidade", prompt_auto)
+            self.assertIn("com precedência sobre a exigência padrão", prompt_auto)
+
+            prompt_safe = build_application_prompt(job, profile, auto_submit=False)
+            self.assertIn("enviar a candidatura final sem status HITL aprovado", prompt_safe)
+            self.assertIn("NÃO envie", prompt_safe)
+
+    async def test_guard_snapshot_cdp_screenshot_fallback_when_hidden_tab(self) -> None:
+        import base64
+        from src.config import SourcePlatform
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = _sample_settings(tmp_path)
+            job = JobPosting(
+                canonical_url="https://www.linkedin.com/jobs/view/123456",
+                source_platform=SourcePlatform.LINKEDIN,
+                title="Dev",
+                company="Acme",
+                status=JobStatus.CV_READY,
+            )
+            fake_jpeg = b"\xff\xd8\xff\xe0FAKEJPEG"
+            b64_jpeg = base64.b64encode(fake_jpeg).decode("ascii")
+
+            fake_browser = SimpleNamespace(
+                name="bu-test",
+                _env={"BROWSER_USE_DAEMON": "bu-test"},
+                start=AsyncMock(return_value={}),
+                _screenshot=lambda _timeout: None,  # simula visibilityState == 'hidden'
+            )
+
+            def fake_daemon_request(name: str, req: dict[str, Any], timeout: float = 30.0) -> dict[str, Any]:
+                if req.get("meta") == "current_tab":
+                    return {"url": "about:blank", "title": "Acme"}
+                if req.get("meta") == "pending_dialog":
+                    return {"dialog": None}
+                if req.get("method") == "Runtime.evaluate":
+                    return {"result": {"result": {"value": "hidden"}}}
+                if req.get("method") == "Page.captureScreenshot":
+                    return {"result": {"data": b64_jpeg}}
+                return {}
+
+            def fake_daemon_cdp(name: str, method: str, **_params: Any) -> dict[str, Any]:
+                if method == "Runtime.evaluate":
+                    return {
+                        "result": {
+                            "value": json.dumps(
+                                {
+                                    "url": job.canonical_url,
+                                    "title": "Dev | Acme",
+                                    "ready": "complete",
+                                    "text": "Apply now for Dev at Acme with plenty of visible text here",
+                                }
+                            )
+                        }
+                    }
+                return {}
+
+            applicator = JobApplicator(cfg, _sample_profile())
+            with (
+                patch("browser_use.browser.browser._daemon_request", side_effect=fake_daemon_request),
+                patch("browser_use.browser.browser._daemon_cdp", side_effect=fake_daemon_cdp),
+            ):
+                snap = await applicator._capture_guard_snapshot(fake_browser, job, navigate=False)
+
+            assert snap is not None
+            self.assertEqual(snap["screenshot"], fake_jpeg)
+
 
 if __name__ == "__main__":
     unittest.main()
