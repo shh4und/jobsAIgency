@@ -26,6 +26,15 @@ from urllib.parse import urlsplit
 
 os.environ.setdefault("BROWSER_USE_SETUP_LOGGING", "false")
 
+from src.agent.ats_playbooks import (
+    ATS_PLAYBOOKS,
+    all_fresh_submission_markers,
+    all_submission_confirmation_markers,
+    format_ats_playbook_block,
+    get_ats_playbook as lookup_ats_playbook,
+    match_ats_family,
+    normalize_ats_url,
+)
 from src.config import CandidateProfile, JobPosting, JobStatus, Settings, load_candidate_profile
 from src.db import JobRepository
 from src.logging_utils import (
@@ -146,7 +155,19 @@ _PAGE_CATALOG_JS = r"""(() => {
 })()"""
 
 
-_SUBMISSION_CONFIRMATION_MARKERS: tuple[str, ...] = (
+def _merge_unique_markers(*groups: tuple[str, ...]) -> tuple[str, ...]:
+    seen: set[str] = set()
+    merged: list[str] = []
+    for group in groups:
+        for marker in group:
+            norm = marker.strip().casefold()
+            if norm and norm not in seen:
+                seen.add(norm)
+                merged.append(norm)
+    return tuple(merged)
+
+
+_BASE_SUBMISSION_CONFIRMATION_MARKERS: tuple[str, ...] = (
     "sua candidatura foi enviada",
     "candidatura enviada agora",
     "candidatura enviada com sucesso",
@@ -169,7 +190,12 @@ _SUBMISSION_CONFIRMATION_MARKERS: tuple[str, ...] = (
     "applied to this job",
 )
 
-_FRESH_SUBMISSION_MARKERS: tuple[str, ...] = (
+_SUBMISSION_CONFIRMATION_MARKERS: tuple[str, ...] = _merge_unique_markers(
+    _BASE_SUBMISSION_CONFIRMATION_MARKERS,
+    all_submission_confirmation_markers(),
+)
+
+_BASE_FRESH_SUBMISSION_MARKERS: tuple[str, ...] = (
     "candidatura finalizada",
     "candidatura enviada",
     "enviada com sucesso",
@@ -203,6 +229,11 @@ _FRESH_SUBMISSION_MARKERS: tuple[str, ...] = (
     "thank you for applying",
     "obrigado por se candidatar",
     "obrigada por se candidatar",
+)
+
+_FRESH_SUBMISSION_MARKERS: tuple[str, ...] = _merge_unique_markers(
+    _BASE_FRESH_SUBMISSION_MARKERS,
+    all_fresh_submission_markers(),
 )
 
 _FINAL_SUBMIT_BUTTON_RE = re.compile(
@@ -258,6 +289,23 @@ _FORM_INPUT_ROLES = frozenset(
 _NON_CLICKABLE_SUBMIT_ROLES = frozenset({"textbox", "searchbox", "textarea"})
 
 _AX_STATE_HEADER_RE = re.compile(r"\[state\]\s+.*?\|\s+(https?://\S+)", re.IGNORECASE)
+_AX_FRAME_HEADER_RE = re.compile(r"---\s*frame\s+(https?://\S+?)\s*---", re.IGNORECASE)
+_CATHO_ONE_CLICK_BTN_RE = re.compile(r"\bquero\s+me\s+candidatar\b", re.IGNORECASE)
+_CATHO_ONE_CLICK_JS_RE = re.compile(
+    r"""(?:form-apply-simple|data-apply\s*=\s*['"]?normal['"]?|catho\.com\.br/apply)""",
+    re.IGNORECASE,
+)
+_INFOJOBS_APPLY_BTN_RE = re.compile(r"^\s*candidatar-me\s*$", re.IGNORECASE)
+_INFOJOBS_SIMILAR_JS_RE = re.compile(r"js_btnApplySimilar", re.IGNORECASE)
+_INFOJOBS_APPLY_JS_RE = re.compile(r"js_btApplyVacancy", re.IGNORECASE)
+_INFOJOBS_KILLER_Q_RE = re.compile(
+    r"""(?:data-)?haskillerquestions["']?\s*(?:[:=]|->)\s*["']?(true|false)["']?""",
+    re.IGNORECASE,
+)
+_INFOJOBS_KILLER_EXPANDED_RE = re.compile(
+    r"(?:responda\s+as\s+seguintes\s+perguntas|concluir\s+candidatura)",
+    re.IGNORECASE,
+)
 _AX_ELEMENT_LINE_RE = re.compile(
     r"^\s*\*?\[(\d+)\]\s+([A-Za-z0-9_-]+)(?:\s+(?:\"((?:[^\"\\]|\\.)*)\"|'((?:[^'\\]|\\.)*)'))?(.*)$",
     re.MULTILINE,
@@ -1063,6 +1111,8 @@ def _attach_agent_capability(agent: Any, capability: Any) -> bool:
 def _update_form_state_from_output(
     form_state: dict[str, Any],
     output_text: str,
+    *,
+    code_str: str = "",
 ) -> None:
     """Atualiza estado DOM/URL observado a partir do retorno textual do REPL ``python``."""
     if not output_text:
@@ -1072,17 +1122,27 @@ def _update_form_state_from_output(
         prev_url = str(form_state.get("current_url") or "")
         if prev_url and prev_url != latest_url:
             form_state["elements_by_id"] = {}
+            form_state["infojobs_has_killer_questions"] = None
         form_state["current_url"] = latest_url
     if parsed_elements:
         elements_map = form_state.setdefault("elements_by_id", {})
-        if "[state]" in output_text:
-            elements_map.update(parsed_elements)
-        else:
-            elements_map.update(parsed_elements)
+        elements_map.update(parsed_elements)
     if "[state]" in output_text or parsed_elements or not form_state.get("last_state_text"):
         form_state["last_state_text"] = output_text
     if is_gupy_url(form_state.get("current_url")) and _GUPY_PERSONALIZE_HINT_RE.search(output_text):
         form_state["gupy_personalize_visible"] = True
+
+    # Detecta se a vaga do InfoJobs possui killer questions inline (não 1-click)
+    if match_ats_family(str(form_state.get("current_url") or "")) == "infojobs" or "infojobs.com.br" in output_text.casefold():
+        kq_match = _INFOJOBS_KILLER_Q_RE.search(output_text)
+        if kq_match:
+            form_state["infojobs_has_killer_questions"] = kq_match.group(1).lower() == "true"
+        elif _INFOJOBS_KILLER_EXPANDED_RE.search(output_text):
+            form_state["infojobs_has_killer_questions"] = True
+        elif code_str and "haskillerquestions" in code_str.casefold():
+            bare_bool = re.search(r"\b(true|false)\b", output_text, re.IGNORECASE)
+            if bare_bool:
+                form_state["infojobs_has_killer_questions"] = bare_bool.group(1).lower() == "true"
 
 
 class SubmitGuardCapability(_CAPABILITY_BASE):
@@ -1156,8 +1216,8 @@ class SubmitGuardCapability(_CAPABILITY_BASE):
     def gupy_personalized(self, value: bool) -> None:
         self.form_state["gupy_personalized"] = bool(value)
 
-    def update_observed_state(self, output_text: str) -> None:
-        _update_form_state_from_output(self.form_state, output_text)
+    def update_observed_state(self, output_text: str, *, code_str: str = "") -> None:
+        _update_form_state_from_output(self.form_state, output_text, code_str=code_str)
 
     def _sync_from_ctx_messages(self, ctx: Any) -> None:
         msgs = getattr(ctx, "messages", None)
@@ -1307,7 +1367,286 @@ class SubmitGuardCapability(_CAPABILITY_BASE):
         result = await handler(args)
         output_text = _extract_text_from_tool_result(result)
         if output_text:
-            self.update_observed_state(output_text)
+            self.update_observed_state(output_text, code_str=code_str)
+        return result
+
+
+def _append_text_to_tool_result(result: Any, block: str) -> Any:
+    """Anexa texto em modo estritamente append-only preservando o tipo do retorno da tool."""
+    if not block:
+        return result
+    if isinstance(result, str):
+        return f"{result}\n\n{block}" if result else block
+    if isinstance(result, list):
+        return [*result, f"\n{block}"]
+    return result
+
+
+def _extract_observed_urls_from_output(output_text: str, current_url: str = "") -> list[str]:
+    urls: list[str] = []
+    if current_url:
+        urls.append(current_url)
+    if output_text:
+        for match in _AX_STATE_HEADER_RE.finditer(output_text):
+            urls.append(match.group(1))
+        for match in _AX_FRAME_HEADER_RE.finditer(output_text):
+            urls.append(match.group(1))
+    return urls
+
+
+class _ATSPlaybookGuard(SubmitGuardCapability):
+    """Capability modular unificada: injeção append-only de playbooks ATS + guarda 1-click.
+
+    Estende ``SubmitGuardCapability`` preservando integralmente o bloqueio de envio final
+    e o redirecionamento Gupy, adicionando:
+    1. **Via B (append-only):** monitora URLs e headers ``--- frame https://... ---`` nos
+       retornos do REPL ``python``; na 1ª vez que o agente entrar em um novo ATS (redirect
+       ou OOPIF), anexa uma única vez ``[PLAYBOOK ATS: ...]`` ao retorno da tool, sem
+       invalidar o prefix cache da OpenRouter.
+    2. **Guarda 1-click determinístico (``auto_submit=False``):**
+       - Catho: bloqueia clique/submit em ``Quero me candidatar`` / ``form#form-apply-simple``
+         / ``button[data-apply="normal"]`` e aciona HITL imediatamente.
+       - InfoJobs: bloqueia cliques em botões isca ``a.js_btnApplySimilar``; para
+         ``CANDIDATAR-ME`` / ``a.js_btApplyVacancy``, exige confirmação prévia de
+         ``data-haskillerquestions="True"`` e aciona HITL se ``"False"`` (envio 1-click).
+    """
+
+    def __init__(
+        self,
+        *,
+        auto_submit: bool = False,
+        on_submit_blocked: Callable[[str, str], None] | None = None,
+        job_url: str = "",
+        form_state: dict[str, Any] | None = None,
+        initial_state_text: str = "",
+        initial_playbook_families: set[str] | list[str] | tuple[str, ...] | None = None,
+    ) -> None:
+        super().__init__(
+            auto_submit=auto_submit,
+            on_submit_blocked=on_submit_blocked,
+            job_url=job_url,
+            form_state=form_state,
+            initial_state_text=initial_state_text,
+        )
+        self.injected_families: set[str] = {
+            str(f).strip().lower()
+            for f in (initial_playbook_families or ())
+            if str(f).strip()
+        }
+        self.injected_playbooks: list[dict[str, str]] = []
+        self._infojobs_kq_check_redirects: int = 0
+
+    def mark_family_injected(self, family: str | None) -> None:
+        if family and family.strip():
+            self.injected_families.add(family.strip().lower())
+
+    def _current_ats_family(self) -> str | None:
+        fam = match_ats_family(self.current_url)
+        if fam:
+            return fam
+        low = self.last_state_text.casefold()
+        if "catho.com.br" in low:
+            return "catho"
+        if "infojobs.com.br" in low:
+            return "infojobs"
+        return None
+
+    def _detect_catho_one_click_submit(self, code: str) -> str | None:
+        clicked_ids, js_snippets, _, _ = _extract_python_code_actions(code)
+        for elem_id in clicked_ids:
+            role, label = self.elements_by_id.get(elem_id, ("", ""))
+            if not label or role in _NON_CLICKABLE_SUBMIT_ROLES:
+                continue
+            if _CATHO_ONE_CLICK_BTN_RE.search(label):
+                return label
+        for snippet in js_snippets:
+            if _CATHO_ONE_CLICK_JS_RE.search(snippet) and (
+                _JS_CLICK_RE.search(snippet) or _JS_DIRECT_SUBMIT_RE.search(snippet)
+            ):
+                return "form#form-apply-simple (Catho 1-click)"
+        return None
+
+    def _detect_infojobs_decoy_click(self, code: str) -> bool:
+        _, js_snippets, _, _ = _extract_python_code_actions(code)
+        return any(
+            _INFOJOBS_SIMILAR_JS_RE.search(snippet) and _JS_CLICK_RE.search(snippet)
+            for snippet in js_snippets
+        )
+
+    def _detect_infojobs_apply_click(self, code: str) -> str | None:
+        clicked_ids, js_snippets, _, _ = _extract_python_code_actions(code)
+        for elem_id in clicked_ids:
+            role, label = self.elements_by_id.get(elem_id, ("", ""))
+            if not label or role in _NON_CLICKABLE_SUBMIT_ROLES:
+                continue
+            if _INFOJOBS_APPLY_BTN_RE.match(label):
+                return label
+        for snippet in js_snippets:
+            if _INFOJOBS_APPLY_JS_RE.search(snippet) and (
+                _JS_CLICK_RE.search(snippet) or _JS_DIRECT_SUBMIT_RE.search(snippet)
+            ):
+                return "a.js_btApplyVacancy (CANDIDATAR-ME)"
+        return None
+
+    def _inject_new_playbooks(self, result: Any, output_text: str) -> Any:
+        urls = _extract_observed_urls_from_output(output_text, self.current_url)
+        blocks: list[str] = []
+        for url in urls:
+            pb = lookup_ats_playbook(url)
+            if pb is None or pb.family in self.injected_families:
+                continue
+            self.injected_families.add(pb.family)
+            self.injected_playbooks.append({"family": pb.family, "url": url})
+            blocks.append(format_ats_playbook_block(pb, auto_submit=self.auto_submit))
+            logger.info(
+                "playbook-guard: injetado playbook ATS append-only",
+                extra={"family": pb.family, "url": url},
+            )
+        if not blocks:
+            return result
+        return _append_text_to_tool_result(result, "\n\n".join(blocks))
+
+    async def wrap_tool_execute(
+        self,
+        ctx: Any,
+        *,
+        call: Any,
+        tool_def: Any,
+        args: Any,
+        handler: Callable[[Any], Any],
+    ) -> Any:
+        tool_name = getattr(call, "tool_name", None) or getattr(tool_def, "name", None)
+        if tool_name != "python":
+            return await handler(args)
+
+        if not self.auto_submit and self._hitl_triggered:
+            return ["[SUBMIT GUARD] HITL já acionado; execução bloqueada aguardando revisão manual."]
+
+        self._sync_from_ctx_messages(ctx)
+        code = args.get("code") if isinstance(args, dict) else getattr(args, "code", None)
+        code_str = code if isinstance(code, str) else ""
+        ats_family = self._current_ats_family()
+
+        # Bloqueia botões isca de vagas similares no InfoJobs (mesmo com auto_submit=True)
+        if ats_family == "infojobs" and code_str and self._detect_infojobs_decoy_click(code_str):
+            self.blocked_events.append(
+                {
+                    "action": "infojobs_decoy_blocked",
+                    "platform": "infojobs",
+                    "url": self.current_url or self.job_url,
+                }
+            )
+            return [
+                "[PLAYBOOK GUARD] Bloqueado clique em `a.js_btnApplySimilar` (botão isca de "
+                "vaga similar no InfoJobs). Use exclusivamente `a.js_btApplyVacancy`."
+            ]
+
+        if not self.auto_submit and code_str:
+            effective_url = self.current_url or self.job_url
+
+            # Guarda 1-click Catho
+            if ats_family == "catho":
+                catho_label = self._detect_catho_one_click_submit(code_str)
+                if catho_label is not None:
+                    reason = (
+                        "Catho Candidatura Fácil é envio imediato 1-click usando o currículo salvo "
+                        f"no perfil (botão '{catho_label}' bloqueado com auto_submit=False); "
+                        "aguardando aprovação humana para enviar."
+                    )
+                    self._hitl_triggered = True
+                    self.blocked_events.append(
+                        {
+                            "action": "one_click_submit_blocked",
+                            "platform": "catho",
+                            "label": catho_label,
+                            "reason": reason,
+                            "url": effective_url,
+                        }
+                    )
+                    logger.warning(
+                        "playbook-guard: envio 1-click bloqueado na Catho (auto_submit=False)",
+                        extra={"label": catho_label, "current_url": effective_url},
+                    )
+                    if self.on_submit_blocked is not None:
+                        self.on_submit_blocked(reason, effective_url)
+                    return [f"[SUBMIT GUARD] {reason}"]
+
+            # Guarda 1-click InfoJobs (sem killer questions ou sem inspeção prévia)
+            if ats_family == "infojobs":
+                ij_label = self._detect_infojobs_apply_click(code_str)
+                if ij_label is not None:
+                    has_kq = self.form_state.get("infojobs_has_killer_questions")
+                    if has_kq is False:
+                        reason = (
+                            "InfoJobs sem killer questions (data-haskillerquestions='False') dispara "
+                            f"envio 1-click imediato (botão '{ij_label}' bloqueado com auto_submit=False); "
+                            "aguardando aprovação humana."
+                        )
+                        self._hitl_triggered = True
+                        self.blocked_events.append(
+                            {
+                                "action": "one_click_submit_blocked",
+                                "platform": "infojobs",
+                                "label": ij_label,
+                                "reason": reason,
+                                "url": effective_url,
+                            }
+                        )
+                        logger.warning(
+                            "playbook-guard: envio 1-click bloqueado no InfoJobs (auto_submit=False)",
+                            extra={"label": ij_label, "current_url": effective_url},
+                        )
+                        if self.on_submit_blocked is not None:
+                            self.on_submit_blocked(reason, effective_url)
+                        return [f"[SUBMIT GUARD] {reason}"]
+                    if has_kq is None:
+                        if self._infojobs_kq_check_redirects == 0:
+                            self._infojobs_kq_check_redirects += 1
+                            self.blocked_events.append(
+                                {
+                                    "action": "infojobs_kq_check_required",
+                                    "platform": "infojobs",
+                                    "label": ij_label,
+                                    "url": effective_url,
+                                }
+                            )
+                            return [
+                                "[PLAYBOOK GUARD] Clique em 'CANDIDATAR-ME' pausado (auto_submit=False): "
+                                "antes de clicar, inspecione `document.querySelector('a.js_btApplyVacancy')"
+                                "?.getAttribute('data-haskillerquestions')` via `js(...)`. "
+                                "Se for 'False', NÃO clique — chame `request_human_review` imediatamente; "
+                                "se for 'True', o clique será liberado para responder as killer questions."
+                            ]
+                        reason = (
+                            "InfoJobs: tentativa repetida de clicar em 'CANDIDATAR-ME' sem confirmar "
+                            "data-haskillerquestions='True' (risco de envio 1-click com auto_submit=False); "
+                            "aguardando revisão humana."
+                        )
+                        self._hitl_triggered = True
+                        self.blocked_events.append(
+                            {
+                                "action": "one_click_submit_blocked",
+                                "platform": "infojobs",
+                                "label": ij_label,
+                                "reason": reason,
+                                "url": effective_url,
+                            }
+                        )
+                        if self.on_submit_blocked is not None:
+                            self.on_submit_blocked(reason, effective_url)
+                        return [f"[SUBMIT GUARD] {reason}"]
+
+        result = await super().wrap_tool_execute(
+            ctx,
+            call=call,
+            tool_def=tool_def,
+            args=args,
+            handler=handler,
+        )
+        if not self._hitl_triggered:
+            output_text = _extract_text_from_tool_result(result)
+            if output_text:
+                result = self._inject_new_playbooks(result, output_text)
         return result
 
 
@@ -1649,66 +1988,37 @@ def _serialize_agent_history(
 
 _ULTRAFAST_SYSTEM_EXTENSION = (
     "Regras operacionais obrigatórias para candidaturas:\n"
-    "1. No REPL Python em mode='ultrafast', use `bu.state(max=3000)` na leitura inicial; se aparecer "
-    "`cut here` / `lines cut` (comum no `inhire.app` com descrição longa acima do formulário), "
-    "chame OBRIGATORIAMENTE `bu.state(max=30000)` ou `js(...)` para listar TODOS os campos antes de "
-    "preencher ou encerrar. Use `bu.click(id)`, `bu.type(id, text, enter=...)` e "
-    "`cdp('DOM.setFileInputFiles', backendNodeId=id, files=[...])`. NUNCA execute "
-    "`import browser_harness`, `from browser_harness import ...`, `goto(...)`, seletores CSS inválidos "
-    "como `span[textContent*=...]` nem loops de `screenshot()`.\n"
-    "2. É TERMINANTEMENTE PROIBIDO usar Python (`open`, `os`, `glob`, `pathlib`, `subprocess`, `sqlite3`) "
-    "para ler, listar ou inspecionar arquivos locais do workspace ou do sistema "
-    "(`/home/dnxx/...`, `src/`, `data/jobs.db`, `data/perfil.json`, `.env`). Toda informação necessária "
-    "já foi fornecida na tarefa.\n"
-    "3. `request_human_review`, `mark_already_applied` e `mark_job_expired` são tools do agente "
-    "(tool calls): NUNCA as chame como funções Python dentro do bloco `python`.\n"
-    "4. Playbook Glassdoor -> `smartapply.indeed.com`: diferencie 'Candidatura rápida' / "
-    "'Candidatar-se agora' de 'Salvar vaga'; após clicar no botão de candidatura, chame `list_tabs()` "
-    "e troque para a nova aba do ATS (`switch_tab(target_id)`) se aberta; se a página exibir "
-    "'Você se candidatou', 'Você já se candidatou' ou 'Candidatou-se', chame imediatamente a tool "
-    "`mark_already_applied` (NUNCA `mark_job_expired`).\n"
-    "5. **Telefone DDI (+55) & CEP:** ANTES de digitar o telefone, confira e troque qualquer seletor "
-    "de bandeira/país (`phoneCountry`, dropdown `+1`/EUA) para **`Brasil (+55)`**. Se o campo/prefixo "
-    "já exibir `+55`, remova `+55` do início e digite apenas DDD + número (ex.: `79998857727`). "
-    "É TERMINANTEMENTE PROIBIDO preencher ou enviar telefone se o prefixo ficar preso em `+1` ou DDI "
-    "não brasileiro — acione imediatamente `request_human_review`. Use sempre o `zip_code` exato do `perfil.json`.\n"
-    "6. **Rádios/Checkboxes customizados & Validação antes do HITL:** Se `bu.click(id)` em rádio/checkbox "
-    "falhar com `Target hidden` (comum no LinkedIn), clique no `<label>` ou `<span>` visível associado "
-    "via `js(...)` ou `click_at_xy(...)` e confirme `checked` no `bu.state`. Antes de chamar "
-    "`request_human_review` como 'pronto para envio', verifique TODOS os campos `*` (inclusive Nome, E-mail, "
-    "Telefone, LinkedIn, CEP, Currículo, Pretensão) e se o botão de envio não está `disabled`.\n"
-    "7. **Iframes cross-origin (OOPIF, ex.: `form-app.inhire.app`):** `bu.click(id)` / `bu.type(id)` "
-    "e `js(...)` sem `target_id` atuam no documento pai e falham em OOPIFs (`No node with given id found` / "
-    "`Target covered`). Para interagir em um iframe externo: encontre `tid = iframe_target('...')`, "
-    "inspecione/execute via `js(..., target_id=tid)` e, para clicar, some a origem do `<iframe>` no "
-    "documento pai com o centro do elemento no iframe e use `click_at_xy(x, y)`. Se o iframe não "
-    "responder após 1-2 tentativas ou exibir testes/perguntas dissertativas, pare e chame `request_human_review`.\n"
-    "8. **Gupy (`*.gupy.io`):** A maioria das vagas na Gupy usa o currículo salvo no perfil da plataforma "
-    "(sem campo de upload de PDF por vaga — não perca passos procurando upload inexistente). Na tela "
-    "`Apresente-se!`, priorize clicar em `Personalizar a minha candidatura` (quando presente) para escrever "
-    "uma apresentação/carta curta, verídica e alinhada à vaga baseada estritamente no `perfil.json` + "
-    "descrição da vaga ANTES de chamar `request_human_review` (NUNCA clique em `Finalizar candidatura` "
-    "quando `auto_submit=False`).\n"
-    "9. **Uso cirúrgico de visão (`screenshot()`):** Embora o modo `ultrafast` seja "
-    "AX-tree first (e loops de `screenshot()` continuem proibidos), chame `screenshot()` "
-    "PONTUALMENTE (1 vez por situação) quando: (a) detectar seletor visual de bandeira/DDI "
-    "de telefone (`+1` vs `+55`), (b) ocorrer `Target hidden` / `Target disabled` em rádio, "
-    "select dependente ou botão, (c) interagir com `<iframe>` cross-origin (OOPIF), "
-    "(d) aparecer desafio anti-bot INTERATIVO bloqueando o acesso (`Verify you are human`, "
-    "grade de imagens, Cloudflare Turnstile/interstitial — ATENÇÃO: o selo/badge passivo "
-    "`protected by reCAPTCHA` no canto da tela ou input oculto `g-recaptcha-response` em "
-    "Greenhouse/Workable NÃO é bloqueio; preencha normalmente), e "
-    "(e) 1 vez antes de acionar `request_human_review` como revisão final para confirmar "
-    "visualmente que todos os campos `*` estão corretos e o botão de envio não está travado.\n"
-    "10. **Sem re-triagem, 404 = EXPIRED e HITL sempre via tool:** A vaga já foi aprovada na "
-    "triagem (`CV_READY`): NUNCA aborte a candidatura apenas porque a descrição da vaga (JD) "
-    "menciona tecnologias de `never_claim_skills` ou anos de experiência desejáveis — abra o "
-    "formulário normalmente e use `never_claim_skills` apenas para responder com honestidade "
-    "('Não' / '0') caso o formulário pergunte sobre aquela skill. Se o ATS retornar página 404 / "
-    "'Ops! Não encontramos a página' / 'Vaga não encontrada', chame `mark_job_expired` (NUNCA "
-    "`request_human_review`). E SEMPRE que parar por pendência, dúvida ou revisão humana, invoque "
-    "a tool `request_human_review` — NUNCA encerre apenas escrevendo texto dizendo que encaminhará "
-    "para revisão humana."
+    "1. **REPL `ultrafast`:** Comece com `bu.state(max=3000)`; se houver `cut here` / `lines cut`, "
+    "chame `bu.state(max=30000)` ou `js(...)` para listar todos os campos. Use `bu.click(id)`, "
+    "`bu.type(id, text, enter=...)` e `cdp('DOM.setFileInputFiles', backendNodeId=id, files=[...])`. "
+    "NUNCA execute `import browser_harness`, `goto(...)`, seletores CSS inválidos (`span[textContent*=...]`) "
+    "nem loops de `screenshot()`.\n"
+    "2. **Escopo de arquivos:** PROIBIDO usar Python (`open`, `os`, `glob`, `pathlib`, `subprocess`, `sqlite3`) "
+    "para ler/listar arquivos locais (`/home/dnxx/...`, `src/`, `data/jobs.db`, `data/perfil.json`, `.env`).\n"
+    "3. **Tools do agente:** `request_human_review`, `mark_already_applied`, `mark_job_expired`, "
+    "`record_open_question`, `search_saved_answers` e `get_ats_playbook` são tool calls — NUNCA as chame no REPL.\n"
+    "4. **Telefone DDI (+55) & CEP:** ANTES de digitar telefone, troque qualquer seletor (`phoneCountry`, `+1`) "
+    "para **`Brasil (+55)`**. Se `+55` já estiver no prefixo, digite só DDD+número. PROIBIDO preencher/enviar "
+    "preso em `+1` ou DDI estrangeiro — acione `request_human_review`. Use sempre `zip_code` exato do `perfil.json`.\n"
+    "5. **Rádios/Checkboxes, Validação pré-HITL & Anti-loop:** Se `bu.click(id)` der `Target hidden`, clique "
+    "no `<label>`/`<span>` via `js(...)` ou `click_at_xy(...)` e confirme `checked`. Antes de `request_human_review` "
+    "na revisão final, valide todos os campos `*` e botão de envio não `disabled`. Se o mesmo controle falhar 2x "
+    "(`Target disabled`/`Target detached`), pare e acione `request_human_review`.\n"
+    "6. **OOPIF (`--- frame https://... ---`):** `bu.*` e `js(...)` sem `target_id` atuam no pai "
+    "(`CDP -32000: No node with given id found`). Use `tid = iframe_target('...')`, `js(..., target_id=tid)` e "
+    "`click_at_xy(iframe_x + el_x, iframe_y + el_y)` (ou `Target.attachToTarget`). Se travar após 1-2 tentativas, HITL.\n"
+    "7. **Uso cirúrgico de visão (`screenshot()`):** Embora `ultrafast` seja AX-tree first (e loops de "
+    "`screenshot()` continuem proibidos), chame `screenshot()` 1x em: (a) bandeira/DDI (`+1` vs `+55`), "
+    "(b) `Target hidden`/`Target disabled`, (c) OOPIF, (d) desafio anti-bot INTERATIVO (`Verify you are human`, "
+    "grade de imagens, Cloudflare Turnstile — selo passivo `protected by reCAPTCHA` ou `g-recaptcha-response` "
+    "NÃO é bloqueio), e (e) 1x antes de `request_human_review` na revisão final.\n"
+    "8. **Sem re-triagem, 404 = EXPIRED e HITL sempre via tool:** Vaga já aprovada (`CV_READY`): NUNCA aborte "
+    "por skills de `never_claim_skills` na JD (responda 'Não'/'0' se o form perguntar). 404/'Vaga não encontrada' "
+    "→ `mark_job_expired`. Já candidatada → `mark_already_applied`. Ao parar por pendência/revisão, invoque "
+    "`request_human_review` — NUNCA encerre apenas escrevendo texto.\n"
+    "9. **Playbooks ATS dinâmicos:** Para hosts conhecidos, um bloco `[PLAYBOOK ATS: ...]` é injetado na tarefa "
+    "ou no retorno do REPL após redirects/OOPIFs — siga-o prioritariamente. Em embeds/iframes cujo host pai "
+    "não revele o ATS, chame `get_ats_playbook(host)`."
 )
 _UNSUBMITTED_OR_HITL_TEXT_RE = re.compile(
     r"(?:"
@@ -1919,11 +2229,12 @@ def build_application_prompt(
     usd_brl_fallback_rate: float = 5.5,
     saved_answers: list[dict[str, Any]] | None = None,
 ) -> str:
-    """Monta a instrução completa da candidatura com ``perfil.json`` v2 e PDF absoluto."""
+    """Monta a instrução enxuta da candidatura com ``perfil.json`` v2, PDF absoluto e playbook ATS (Via A)."""
     if job.pdf_path is None:
         raise ApplicationError(f"vaga {job.id} sem pdf_path definido")
 
     abs_pdf = str(job.pdf_path.expanduser().resolve())
+    effective_url = normalize_ats_url(job.canonical_url)
     profile_payload = _adapt_profile_payload_for_auto_submit(
         profile.model_dump(mode="json"),
         auto_submit=auto_submit,
@@ -1932,6 +2243,15 @@ def build_application_prompt(
     derived_hints = _format_profile_hints(profile, usd_brl_fallback_rate=usd_brl_fallback_rate)
     saved_answers_block = _format_saved_answers_block(saved_answers)
     saved_answers_section = f"{saved_answers_block}\n\n" if saved_answers_block else ""
+
+    ats_playbook = lookup_ats_playbook(effective_url)
+    if ats_playbook is None and job.source_platform.value == "gupy":
+        ats_playbook = lookup_ats_playbook("gupy")
+    playbook_section = (
+        f"\n\n{format_ats_playbook_block(ats_playbook, auto_submit=auto_submit)}"
+        if ats_playbook is not None
+        else ""
+    )
 
     submit_rule = (
         "Como `auto_submit=True` está ativo (com precedência sobre a exigência padrão de "
@@ -1955,133 +2275,39 @@ def build_application_prompt(
         f"- Título: {job.title or '(não informado)'}\n"
         f"- Empresa: {job.company or '(não informada)'}\n"
         f"- Plataforma: {job.source_platform.value}\n"
-        f"- URL de candidatura: {job.canonical_url}\n"
+        f"- URL de candidatura: {effective_url}\n"
         f"- Caminho absoluto do currículo PDF adaptado (para upload): {abs_pdf}\n\n"
-        f"REGRAS OBRIGATÓRIAS DE SEGURANÇA E HUMAN-IN-THE-LOOP (HITL):\n"
-        f"1. Nunca invente experiências, datas, salários, tecnologias ou respostas que não "
-        f"estejam no perfil.\n"
-        f"2. Respeite integralmente `strict_constraints` (especialmente `never_claim_skills`, "
-        f"`forbidden_actions`, `fixed_answers` e `require_human_review_for`).\n"
-        f"3. Acione OBRIGATORIAMENTE a action `request_human_review(reason, current_url)` e "
-        f"pare imediatamente sempre que encontrar qualquer uma destas situações:\n"
+        f"REGRAS DE SEGURANÇA E HITL:\n"
+        f"1. Nunca invente experiências, datas, salários, tecnologias ou respostas fora do perfil; "
+        f"respeite integralmente `strict_constraints` (`never_claim_skills`, `forbidden_actions`, "
+        f"`fixed_answers`, `require_human_review_for`).\n"
+        f"2. Acione `request_human_review(reason, current_url)` e pare imediatamente em:\n"
         f"   (a) {submit_rule}\n"
-        f"   (b) CAPTCHA ou desafio anti-bot INTERATIVO bloqueando a página ('verify you are human', "
-        f"grade de imagens, Turnstile/Cloudflare interstitial, 'Humans only', 'Security | Glassdoor', "
-        f"URL com `__cf_chl_rt_tk`) ou tela de login/autenticação expirada ou ausente — pare "
-        f"IMEDIATAMENTE sem repetir cliques. ATENÇÃO: o badge/selo passivo `protected by reCAPTCHA` / "
-        f"`Protegido por reCAPTCHA` no canto inferior da tela ou campo oculto `g-recaptcha-response` "
-        f"(padrão invisível em Greenhouse/Workable) NÃO é bloqueio — preencha o formulário normalmente "
-        f"e só acione HITL se surgir um desafio interativo real.\n"
-        f"   (c) Testes técnicos, desafios de código, testes lógicos ou questionários "
-        f"comportamentais/psicométricos.\n"
-        f"   (d) Perguntas dissertativas abertas ou eliminatórias que NÃO possuam base em "
-        f"`open_questions`, `fixed_answers`, `experience`, `projects` (do `perfil.json`) nem na "
-        f"MEMÓRIA DE RESPOSTAS APROVADAS abaixo: antes de parar, você pode consultar "
-        f"`search_saved_answers(query)` ou registrar a pergunta com `record_open_question(question, category, language)` "
-        f"(que devolve imediatamente a resposta se o candidato já a respondeu antes). Se ainda não houver "
-        f"resposta aprovada (ou houver várias perguntas abertas inéditas no mesmo formulário), passe todas elas "
-        f"no parâmetro `unanswered_questions=[...]` ao chamar `request_human_review(reason, current_url, unanswered_questions=[...])`.\n"
-        f"4. **Já candidatada vs Expirada (NUNCA confundir):**\n"
-        f"   (a) Se a página exibir aviso de que você já se candidatou — ex.: 'Você se candidatou', "
-        f"'Você já se candidatou', 'Candidatou-se', 'Já se candidatou', 'Already applied' ou "
-        f"'Application submitted' (no Glassdoor, `smartapply.indeed.com` ou qualquer ATS) — isso NÃO é "
-        f"vaga expirada! NUNCA acione `mark_job_expired` nem `request_human_review`: acione imediatamente "
-        f"a tool `mark_already_applied(reason, current_url)`.\n"
-        f"   (b) Acione `mark_job_expired(reason, current_url)` SOMENTE quando a página informar "
-        f"explicitamente que a vaga foi encerrada, expirada ou não aceita mais candidaturas "
-        f"(e NÃO for CAPTCHA/Cloudflare/login nem candidatura já realizada).\n"
-        f"5. **Proibição de leitura local (segurança de escopo):** é TERMINANTEMENTE PROIBIDO usar "
-        f"o REPL Python (`open`, `os`, `glob`, `pathlib`, `subprocess`, `sqlite3`, etc.) para ler, "
-        f"listar ou conectar a arquivos locais do workspace ou do sistema (`/home/dnxx/...`, `src/`, "
-        f"`data/jobs.db`, `data/perfil.json`, `.env`). O único caminho local permitido é "
-        f"`{abs_pdf}` exclusivamente para upload do currículo no formulário.\n"
-        f"6. **Telefone DDI (+55 / Brasil) e CEP (`zip_code`):**\n"
-        f"   - Se o formulário tiver seletor de idioma (ex.: `EN` / `Português [BR]`), prefira `Português [BR]`.\n"
-        f"   - ANTES de digitar o número de telefone, inspecione o seletor de país/bandeira/DDI "
-        f"(`phoneCountry`, dropdown `+1` / EUA, etc.) e troque OBRIGATORIAMENTE para **`Brasil (+55)`**.\n"
-        f"   - Se o campo ou prefixo já exibir `+55`, remova `+55` do início de `personal.phone` e "
-        f"digite apenas DDD + número (ex.: `79998857727`), sem duplicar `+55`. Só inclua `+55` se o campo "
-        f"for texto livre único sem seletor/prefixo de DDI.\n"
-        f"   - **É TERMINANTEMENTE PROIBIDO** preencher ou enviar o formulário com o prefixo de telefone "
-        f"preso em `+1` ou qualquer país diferente do Brasil: se não conseguir trocar para `Brasil (+55)`, "
-        f"pare e chame imediatamente `request_human_review(reason, current_url)`.\n"
-        f"   - Sempre verifique e preencha o CEP usando exatamente `personal.zip_code` do `perfil.json` "
-        f"(formatando com hífen apenas se a máscara exigir; nunca invente ou altere dígitos).\n"
-        f"7. `record_open_question`, `search_saved_answers`, `request_human_review`, "
-        f"`mark_already_applied` e `mark_job_expired` são tools do agente: "
-        f"invoque-as via tool call, NUNCA como função Python dentro do REPL.\n"
-        f"8. **NÃO faça re-triagem da vaga:** esta vaga já foi aprovada na triagem (`CV_READY`). "
-        f"NUNCA interrompa antes de abrir o formulário apenas porque a descrição da vaga menciona "
-        f"skills de `never_claim_skills` ou mais anos de experiência; use `never_claim_skills` "
-        f"apenas para responder com honestidade ('Não' / '0') quando o formulário perguntar "
-        f"explicitamente sobre aquela tecnologia. Se o ATS exibir página 404 ('Ops! Não "
-        f"encontramos a página' / 'Vaga não encontrada'), invoque `mark_job_expired`. Ao parar "
-        f"para revisão humana por qualquer motivo, invoque OBRIGATORIAMENTE a tool "
-        f"`request_human_review` (nunca encerre apenas escrevendo texto).\n\n"
-        f"PASSO A PASSO (REPL Python / browser-use mode=\"ultrafast\"):\n"
-        f"- Os helpers (`bu`, `new_tab`, `goto_url`, `list_tabs`, `switch_tab`, `current_tab`, "
-        f"`wait_for_load`, `upload_file`, `cdp`, `js`, `iframe_target`, `click_at_xy`) já estão "
-        f"pré-importados no REPL: NUNCA execute `import browser_harness`, `from browser_harness import ...` "
-        f"nem `goto(...)`.\n"
-        f"- Use sempre os helpers `bu.*` sobre os IDs numéricos exibidos por `bu.state(max=3000)`: "
-        f"NUNCA invente seletores CSS inválidos como `span[textContent*=...]` ou "
-        f"`:has(span[textContent*=...])`, e evite loops de `screenshot()` (use `screenshot()` "
-        f"pontualmente — 1x — em seletores de bandeira/DDI, erros `Target hidden`/`Target disabled`, "
-        f"iframes cross-origin/OOPIF, suspeita de CAPTCHA e 1x antes de `request_human_review` "
-        f"na revisão final).\n"
-        f"- Para strings JS pontuais em `js(...)`, use aspas triplas `'''...'''`.\n"
-        f"1. Abra a vaga com `new_tab({json.dumps(job.canonical_url)})`; `wait_for_load()`; e leia os "
-        f"elementos com `bu.state(max=3000)`. ATENÇÃO: se aparecer `cut here` / `lines cut` (muito comum "
-        f"no `inhire.app`, onde os campos de Nome/E-mail/Telefone/LinkedIn ficam escondidos no corte), "
-        f"execute IMEDIATAMENTE `bu.state(max=30000)` ou `js(...)` para inspecionar todos os inputs!\n"
-        f"2. Playbook Glassdoor -> `smartapply.indeed.com` / ATS externo:\n"
-        f"   - Diferencie o botão de candidatura ('Candidatura rápida', 'Candidatar-se agora', "
-        f"'Candidatar-se', 'Easy Apply', 'Apply Now') de 'Salvar vaga' / 'Salvar' — NUNCA clique em "
-        f"'Salvar vaga' por engano.\n"
-        f"   - Se `bu.state(max=3000)` já mostrar 'Você se candidatou' ou 'Candidatou-se', acione "
-        f"a tool `mark_already_applied(reason, current_url)` imediatamente.\n"
-        f"   - Após clicar no botão de candidatura com `bu.click(id)`, chame `list_tabs()` para verificar "
-        f"se uma nova aba de ATS foi aberta (ex.: `smartapply.indeed.com`, `indeed.com`, `gupy.io`); "
-        f"se existir, troque com `switch_tab(target_id)` e rode `bu.state(max=3000)`.\n"
-        f"3. Preencha os campos com `bu.type(id, 'texto', enter=False)` (para inputs e `<select>` "
-        f"nativos — nunca clique em `<select>` — e `enter=True` apenas quando precisar confirmar), "
-        f"clique em botões/radios/checkboxes com `bu.click(id)` (se um radio/checkbox der `Target hidden`, "
-        f"clique no `<label>`/`<span>` visível correspondente via `js(...)` ou `click_at_xy(...)` e valide "
-        f"`checked`) e faça upload do PDF usando o `id` do input `file` listado em `bu.state(...)` com "
-        f"`cdp('DOM.setFileInputFiles', backendNodeId=id, files=[{json.dumps(abs_pdf)}])` "
-        f"(ou `upload_file('input[type=\"file\"]', {json.dumps(abs_pdf)})`).\n"
-        f"4. **Playbook para iframes cross-origin (OOPIF, ex.: `form-app.inhire.app`):**\n"
-        f"   - Quando `bu.state(...)` mostrar `--- frame https://... ---`, NÃO repita `bu.click(id)` em "
-        f"loop se retornar `CDP -32000: No node with given id found` ou `Target covered by another element`: "
-        f"em OOPIFs o `bu.*` e o `js(...)` padrão operam apenas no documento pai.\n"
-        f"   - Use `tid = iframe_target('form-app.inhire.app')` (ou trecho da URL do iframe) e inspecione "
-        f"o conteúdo interno com `js('''...''', target_id=tid)`.\n"
-        f"   - Para clicar em um botão dentro do iframe (ex.: 'Iniciar'): obtenha a origem `(x, y)` do "
-        f"`<iframe>` no documento pai com `js(...)`, some o centro `(x, y)` do botão dentro do iframe "
-        f"com `js(..., target_id=tid)` (após `scrollIntoView({{block:'center'}})`), e chame "
-        f"`click_at_xy(iframe_x + btn_x, iframe_y + btn_y)` (ou `sid = cdp('Target.attachToTarget', "
-        f"targetId=tid, flatten=True)['sessionId']` + `cdp('Target.detachFromTarget', sessionId=sid)`).\n"
-        f"   - Se após 1-2 tentativas com `iframe_target` + `click_at_xy` o iframe não avançar, ou se "
-        f"contiver testes/perguntas dissertativas, pare imediatamente e chame `request_human_review`.\n"
-        f"5. **Playbook Gupy (`*.gupy.io`):**\n"
-        f"   - A maioria das vagas na Gupy não oferece campo de upload de PDF por vaga e utiliza o "
-        f"currículo salvo no perfil da Gupy — siga sem desperdiçar passos procurando upload inexistente.\n"
-        f"   - Na etapa `Apresente-se!`, quando o botão `Personalizar a minha candidatura` estiver "
-        f"visível, clique nele prioritariamente para escrever uma apresentação/carta curta, verídica "
-        f"e sob medida para a vaga com base estrita no `perfil.json` + descrição da vaga, ANTES de "
-        f"chamar `request_human_review` (NUNCA clique em `Finalizar candidatura` quando `auto_submit=False`).\n"
-        f"6. Antes de chamar `request_human_review` como revisão final, confirme que TODOS os campos `*` "
-        f"(Nome, E-mail, Telefone +55, LinkedIn, CEP, Currículo, Pretensão e perguntas) estão preenchidos "
-        f"e que o botão de envio NÃO está `disabled`; se ainda estiver `disabled` ou houver reCAPTCHA, "
-        f"informe exatamente o motivo em `reason`. **Saída rápida anti-loop:** se o mesmo botão ou "
-        f"combobox falhar 2 vezes seguidas com `Target disabled` ou `Target detached` (ex.: campo "
-        f"obrigatório oculto/rejeitando formato ou dropdown dinâmico que não seleciona), NÃO fique "
-        f"repetindo cliques até esgotar os passos — pare e chame imediatamente `request_human_review` "
-        f"descrevendo qual campo/botão travou. Aplique as regras de HITL acima antes de qualquer envio.\n\n"
+        f"   (b) CAPTCHA/anti-bot INTERATIVO ('verify you are human', grade de imagens, Cloudflare "
+        f"Turnstile/interstitial, 'Humans only', `__cf_chl_rt_tk`) ou login expirado/ausente "
+        f"(ATENÇÃO: badge/selo passivo `protected by reCAPTCHA` ou `g-recaptcha-response` NÃO é bloqueio).\n"
+        f"   (c) Testes técnicos/lógicos/comportamentais.\n"
+        f"   (d) Perguntas dissertativas abertas sem base no perfil/memória: consulte "
+        f"`search_saved_answers(query)` ou `record_open_question(question, category, language)` e, "
+        f"se continuar sem resposta aprovada, passe todas em `unanswered_questions=[...]` ao chamar "
+        f"`request_human_review`.\n"
+        f"3. Já candidatada ('Você se candidatou', 'Already applied') → `mark_already_applied`. "
+        f"Vaga encerrada ou página 404 → `mark_job_expired`. NÃO faça re-triagem da vaga (`CV_READY`). "
+        f"Ao parar para revisão humana, invoque OBRIGATORIAMENTE a tool `request_human_review`.\n"
+        f"4. Proibido ler arquivos locais; o único caminho local permitido é `{abs_pdf}` apenas para upload.\n"
+        f"5. Prefira idioma `Português [BR]` quando houver seletor; confirme DDI **`Brasil (+55)`** "
+        f"(nunca `+1`) e use `personal.zip_code` exato.\n\n"
+        f"INÍCIO NO REPL (`ultrafast`):\n"
+        f"- Abra com `new_tab({json.dumps(effective_url)})`; `wait_for_load()`; leia `bu.state(max=3000)` "
+        f"(ou `bu.state(max=30000)` se houver `cut here`). Helpers `bu`, `new_tab`, `goto_url`, `list_tabs`, "
+        f"`switch_tab`, `current_tab`, `wait_for_load`, `upload_file`, `cdp`, `js`, `iframe_target`, "
+        f"`click_at_xy` já estão disponíveis. Para upload de PDF use "
+        f"`cdp('DOM.setFileInputFiles', backendNodeId=id, files=[{json.dumps(abs_pdf)}])`.\n\n"
         f"{derived_hints}\n\n"
         f"{saved_answers_section}"
         f"PERFIL DO CANDIDATO (data/perfil.json v2):\n"
         f"```json\n{profile_json}\n```"
+        f"{playbook_section}"
     )
 
 
@@ -2337,7 +2563,19 @@ class JobApplicator:
         """Executa (ou simula em ``dry_run``) a candidatura de uma vaga ``CV_READY``."""
         self.last_run_telemetry = None
         validated_pdf = _validate_pdf_file(job.pdf_path)
-        job_with_abs_pdf = job.model_copy(update={"pdf_path": validated_pdf})
+        effective_url = normalize_ats_url(job.canonical_url)
+        if effective_url != job.canonical_url:
+            logger.info(
+                "url normalizada pré-navegação para ATS",
+                extra={
+                    "job_id": job.id,
+                    "original_url": job.canonical_url,
+                    "normalized_url": effective_url,
+                },
+            )
+        job_with_abs_pdf = job.model_copy(
+            update={"pdf_path": validated_pdf, "canonical_url": effective_url}
+        )
         saved_answers = repository.list_answered_questions(limit=20)
         prompt = build_application_prompt(
             job_with_abs_pdf,
@@ -2391,11 +2629,12 @@ class JobApplicator:
         }
         form_state: dict[str, Any] = {
             "form_interacted": False,
-            "current_url": job.canonical_url,
+            "current_url": effective_url,
             "last_state_text": "",
             "elements_by_id": {},
             "gupy_personalize_visible": False,
             "gupy_personalized": False,
+            "infojobs_has_killer_questions": None,
         }
         preserve_hitl_tabs = False
         captured_post_catalog: dict[str, Any] | None = None
@@ -2701,6 +2940,34 @@ class JobApplicator:
                     )
                 )
 
+            playbook_guard: _ATSPlaybookGuard | None = None
+
+            @tools.action(
+                "Retorna o playbook técnico conciso para uma plataforma ATS a partir do host, URL ou "
+                "nome (ex.: 'job-boards.greenhouse.io', 'form-app.inhire.app', 'greenhouse', "
+                "'workable', 'linkedin', 'glassdoor', 'smartapply', 'inhire', 'gupy', 'solides', "
+                "'jobbol', 'geekhunter', 'infojobs', 'workatastartup', 'catho'). Útil em "
+                "embeds/iframes onde o host pai não revela o ATS."
+            )
+            def get_ats_playbook(host: str) -> Any:
+                playbook = lookup_ats_playbook(host)
+                if playbook is None:
+                    available = ", ".join(sorted(ATS_PLAYBOOKS.keys()))
+                    return ActionResult(
+                        extracted_content=(
+                            f"Nenhum playbook específico encontrado para '{host}'. "
+                            f"Siga as regras universais. Plataformas disponíveis: {available}."
+                        )
+                    )
+                if playbook_guard is not None:
+                    playbook_guard.mark_family_injected(playbook.family)
+                return ActionResult(
+                    extracted_content=format_ats_playbook_block(
+                        playbook,
+                        auto_submit=self._auto_submit,
+                    )
+                )
+
             agent_prompt = prompt
             if guard_navigated:
                 agent_prompt = (
@@ -2727,16 +2994,22 @@ class JobApplicator:
                 run_db_sync=_run_db_sync,
                 form_state=form_state,
             )
-            if not self._auto_submit:
-                submit_guard = SubmitGuardCapability(
-                    auto_submit=False,
-                    on_submit_blocked=_trigger_hitl,
-                    job_url=job.canonical_url,
-                    form_state=form_state,
-                )
-                _attach_agent_capability(agent, submit_guard)
-                with contextlib.suppress(Exception):
-                    agent._submit_guard = submit_guard
+            initial_ats_pb = lookup_ats_playbook(effective_url)
+            if initial_ats_pb is None and job.source_platform.value == "gupy":
+                initial_ats_pb = lookup_ats_playbook("gupy")
+            initial_families = {initial_ats_pb.family} if initial_ats_pb is not None else set()
+            playbook_guard = _ATSPlaybookGuard(
+                auto_submit=self._auto_submit,
+                on_submit_blocked=_trigger_hitl if not self._auto_submit else None,
+                job_url=effective_url,
+                form_state=form_state,
+                initial_playbook_families=initial_families,
+            )
+            _attach_agent_capability(agent, playbook_guard)
+            with contextlib.suppress(Exception):
+                agent._playbook_guard = playbook_guard
+                if not self._auto_submit:
+                    agent._submit_guard = playbook_guard
             await asyncio.to_thread(_apply_pt_br_locale_cdp, browser)
 
             logger.debug(

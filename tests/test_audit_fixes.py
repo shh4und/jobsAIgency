@@ -118,9 +118,12 @@ class TestAuditFixes(unittest.TestCase):
                 salary={"minimum": 2500, "target": 3500},
                 location={"current_location": "Itabaiana, SE, Brasil", "work_models": ["remote"]},
             )
+            from src.agent.applicator import _ULTRAFAST_SYSTEM_EXTENSION
+
             prompt = build_application_prompt(job, profile)
-            self.assertIn("Target disabled", prompt)
-            self.assertIn("Target detached", prompt)
+            combined = f"{_ULTRAFAST_SYSTEM_EXTENSION}\n\n{prompt}"
+            self.assertIn("Target disabled", combined)
+            self.assertIn("Target detached", combined)
 
     def test_title_include_patterns_and_ingest_anchor_filtering(self) -> None:
         self.assertTrue(matches_included_title("Desenvolvedor Python Júnior"))

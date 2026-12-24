@@ -873,6 +873,7 @@ class TestPhase3JobApplicator(unittest.IsolatedAsyncioTestCase):
             )
 
             prompt = build_application_prompt(job, profile, auto_submit=False)
+            combined = f"{_ULTRAFAST_SYSTEM_EXTENSION}\n\n{prompt}"
             for snippet in (
                 "bu.state(max=3000)",
                 "bu.click(",
@@ -885,16 +886,16 @@ class TestPhase3JobApplicator(unittest.IsolatedAsyncioTestCase):
                 ".env",
                 "src/",
                 "Candidatura rápida",
-                "Candidatar-se agora",
                 "Salvar vaga",
-                "smartapply.indeed.com",
                 "list_tabs()",
                 "switch_tab(",
                 "Você se candidatou",
                 "Candidatou-se",
                 "mark_already_applied",
             ):
-                self.assertIn(snippet, prompt)
+                self.assertIn(snippet, combined)
+            # Via A: playbook específico do Glassdoor injetado na task
+            self.assertIn("[PLAYBOOK ATS: Glassdoor (glassdoor)]", prompt)
 
     async def test_mark_already_applied_tool_from_worker_thread_preserves_daily_quota(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1868,6 +1869,7 @@ class TestPhase3JobApplicator(unittest.IsolatedAsyncioTestCase):
             )
 
             prompt = build_application_prompt(job, profile, auto_submit=False)
+            combined = f"{_ULTRAFAST_SYSTEM_EXTENSION}\n\n{prompt}"
             for snippet in (
                 "Brasil (+55)",
                 "+55",
@@ -1885,7 +1887,7 @@ class TestPhase3JobApplicator(unittest.IsolatedAsyncioTestCase):
                 "Target hidden",
                 "disabled",
             ):
-                self.assertIn(snippet, prompt)
+                self.assertIn(snippet, combined)
 
             for ext_snippet in (
                 "Brasil (+55)",

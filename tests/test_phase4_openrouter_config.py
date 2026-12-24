@@ -665,9 +665,10 @@ class TestPhase4TelemetryExtraction(unittest.IsolatedAsyncioTestCase):
         from src.agent.applicator import _ULTRAFAST_SYSTEM_EXTENSION, build_application_prompt
         from src.config import SourcePlatform
 
-        self.assertIn("9. **Uso cirúrgico de visão (`screenshot()`):**", _ULTRAFAST_SYSTEM_EXTENSION)
+        self.assertIn("**Uso cirúrgico de visão (`screenshot()`):**", _ULTRAFAST_SYSTEM_EXTENSION)
         self.assertIn("request_human_review", _ULTRAFAST_SYSTEM_EXTENSION)
         self.assertIn("loops de `screenshot()` continuem proibidos", _ULTRAFAST_SYSTEM_EXTENSION)
+        self.assertIn("1x antes de `request_human_review`", _ULTRAFAST_SYSTEM_EXTENSION)
 
         with tempfile.TemporaryDirectory() as tmp:
             pdf = Path(tmp) / "cv.pdf"
@@ -681,8 +682,8 @@ class TestPhase4TelemetryExtraction(unittest.IsolatedAsyncioTestCase):
                 pdf_path=pdf,
             )
             prompt = build_application_prompt(job, _sample_profile(), auto_submit=False)
-            self.assertIn("evite loops de `screenshot()`", prompt)
-            self.assertIn("1x antes de `request_human_review`", prompt)
+            self.assertIn("[PLAYBOOK ATS: Greenhouse (greenhouse)]", prompt)
+            self.assertIn("request_human_review", prompt)
 
     def test_default_browser_agent_model_is_mistral_5_flash(self) -> None:
         import os
@@ -860,7 +861,7 @@ class TestPhase4TelemetryExtraction(unittest.IsolatedAsyncioTestCase):
         from src.agent.applicator import _ULTRAFAST_SYSTEM_EXTENSION, build_application_prompt
         from src.config import SourcePlatform
 
-        self.assertIn("10. **Sem re-triagem, 404 = EXPIRED e HITL sempre via tool:**", _ULTRAFAST_SYSTEM_EXTENSION)
+        self.assertIn("**Sem re-triagem, 404 = EXPIRED e HITL sempre via tool:**", _ULTRAFAST_SYSTEM_EXTENSION)
         self.assertIn("mark_job_expired", _ULTRAFAST_SYSTEM_EXTENSION)
         self.assertIn("NUNCA encerre apenas escrevendo texto", _ULTRAFAST_SYSTEM_EXTENSION)
 

@@ -387,12 +387,14 @@ class TestGupyPromptGuidance(unittest.TestCase):
             )
             prompt = build_application_prompt(job, _sample_profile(), auto_submit=False)
 
-        for target in (prompt, _ULTRAFAST_SYSTEM_EXTENSION):
-            self.assertIn("gupy.io", target.lower())
-            self.assertIn("Personalizar a minha candidatura", target)
-            self.assertIn("Apresente-se!", target)
-            self.assertIn("Finalizar candidatura", target)
-            self.assertIn("perfil.json", target)
+        # Via A: playbook modular da Gupy injetado na task (sem inflar _ULTRAFAST_SYSTEM_EXTENSION)
+        self.assertIn("[PLAYBOOK ATS: Gupy (gupy)]", prompt)
+        self.assertIn("Personalizar a minha candidatura", prompt)
+        self.assertIn("Apresente-se!", prompt)
+        self.assertIn("Finalizar candidatura", prompt)
+        self.assertIn("perfil.json", prompt)
+        self.assertIn("get_ats_playbook", _ULTRAFAST_SYSTEM_EXTENSION)
+        self.assertNotIn("gupy.io", _ULTRAFAST_SYSTEM_EXTENSION.lower())
 
 
 class TestApplyGuardrailsRealAgentIntegration(unittest.IsolatedAsyncioTestCase):
