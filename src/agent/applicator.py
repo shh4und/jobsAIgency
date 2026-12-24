@@ -15,6 +15,7 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -1686,8 +1687,47 @@ _ULTRAFAST_SYSTEM_EXTENSION = (
     "select dependente ou botão, (c) interagir com `<iframe>` cross-origin (OOPIF), "
     "(d) aparecer tela suspeita de CAPTCHA/anti-bot (`Verify you are human`), e "
     "(e) 1 vez antes de acionar `request_human_review` como revisão final para confirmar "
-    "visualmente que todos os campos `*` estão corretos e o botão de envio não está travado."
+    "visualmente que todos os campos `*` estão corretos e o botão de envio não está travado.\n"
+    "10. **Sem re-triagem, 404 = EXPIRED e HITL sempre via tool:** A vaga já foi aprovada na "
+    "triagem (`CV_READY`): NUNCA aborte a candidatura apenas porque a descrição da vaga (JD) "
+    "menciona tecnologias de `never_claim_skills` ou anos de experiência desejáveis — abra o "
+    "formulário normalmente e use `never_claim_skills` apenas para responder com honestidade "
+    "('Não' / '0') caso o formulário pergunte sobre aquela skill. Se o ATS retornar página 404 / "
+    "'Ops! Não encontramos a página' / 'Vaga não encontrada', chame `mark_job_expired` (NUNCA "
+    "`request_human_review`). E SEMPRE que parar por pendência, dúvida ou revisão humana, invoque "
+    "a tool `request_human_review` — NUNCA encerre apenas escrevendo texto dizendo que encaminhará "
+    "para revisão humana."
 )
+_UNSUBMITTED_OR_HITL_TEXT_RE = re.compile(
+    r"(?:"
+    r"revisao humana"
+    r"|human review"
+    r"|\bhitl\b"
+    r"|nao foi enviada"
+    r"|nao foi submetida"
+    r"|nao vou enviar"
+    r"|nao vou validar"
+    r"|nao prossegui"
+    r"|encaminharei para"
+    r"|encaminho para revisao"
+    r"|aguardando revisao"
+    r"|requer revisao"
+    r"|precisa de revisao"
+    r"|sem resposta direta"
+    r"|not submitted"
+    r"|did not submit"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_unsubmitted_or_hitl_text(text: str | None) -> bool:
+    """Detecta quando o agente encerrou com texto de revisão/bloqueio sem invocar a tool HITL."""
+    if not text or not text.strip():
+        return False
+    normalized = unicodedata.normalize("NFKD", text)
+    ascii_text = "".join(ch for ch in normalized if not unicodedata.combining(ch))
+    return bool(_UNSUBMITTED_OR_HITL_TEXT_RE.search(ascii_text))
 _INTERACTIVE_BLOCKER_HINTS: tuple[str, ...] = (
     "captcha",
     "cloudflare",
@@ -1906,7 +1946,15 @@ def build_application_prompt(
         f"(formatando com hífen apenas se a máscara exigir; nunca invente ou altere dígitos).\n"
         f"7. `record_open_question`, `search_saved_answers`, `request_human_review`, "
         f"`mark_already_applied` e `mark_job_expired` são tools do agente: "
-        f"invoque-as via tool call, NUNCA como função Python dentro do REPL.\n\n"
+        f"invoque-as via tool call, NUNCA como função Python dentro do REPL.\n"
+        f"8. **NÃO faça re-triagem da vaga:** esta vaga já foi aprovada na triagem (`CV_READY`). "
+        f"NUNCA interrompa antes de abrir o formulário apenas porque a descrição da vaga menciona "
+        f"skills de `never_claim_skills` ou mais anos de experiência; use `never_claim_skills` "
+        f"apenas para responder com honestidade ('Não' / '0') quando o formulário perguntar "
+        f"explicitamente sobre aquela tecnologia. Se o ATS exibir página 404 ('Ops! Não "
+        f"encontramos a página' / 'Vaga não encontrada'), invoque `mark_job_expired`. Ao parar "
+        f"para revisão humana por qualquer motivo, invoque OBRIGATORIAMENTE a tool "
+        f"`request_human_review` (nunca encerre apenas escrevendo texto).\n\n"
         f"PASSO A PASSO (REPL Python / browser-use mode=\"ultrafast\"):\n"
         f"- Os helpers (`bu`, `new_tab`, `goto_url`, `list_tabs`, `switch_tab`, `current_tab`, "
         f"`wait_for_load`, `upload_file`, `cdp`, `js`, `iframe_target`, `click_at_xy`) já estão "
@@ -2695,12 +2743,54 @@ class JobApplicator:
                 )
 
             if self._auto_submit and self._is_agent_completed(result):
+                final_text = str(getattr(result, "text", None) or "").strip()
+                post_catalog = await self._capture_page_catalog(browser, job.canonical_url)
+                captured_post_catalog = post_catalog
+                confirm_marker = detect_submission_confirmation(post_catalog)
+                has_dom_text = bool(str((post_catalog or {}).get("visible_text") or "").strip())
+                unsubmitted_text = _looks_like_unsubmitted_or_hitl_text(final_text)
+
+                if unsubmitted_text or (has_dom_text and confirm_marker is None):
+                    if unsubmitted_text and final_text:
+                        fallback_reason = final_text[:450]
+                    else:
+                        page_url = (post_catalog or {}).get("url") or job.canonical_url
+                        fallback_reason = (
+                            "Agente encerrou em auto_submit=True sem confirmação de envio na página "
+                            f"(URL: {page_url}); revise manualmente."
+                        )
+                        if final_text:
+                            fallback_reason = f"{fallback_reason} Resumo: {final_text[:280]}"
+                    hitl_url = (
+                        str((post_catalog or {}).get("url") or "").strip()
+                        or str(form_state.get("current_url") or "").strip()
+                        or job.canonical_url
+                    )
+                    repository.mark_hitl_pending(job.id, fallback_reason, hitl_url)
+                    logger.warning(
+                        "bloqueado falso APPLIED: agente encerrou sem confirmação de envio; marcado como HITL_PENDING",
+                        extra={
+                            "job_id": job.id,
+                            "title": job.title,
+                            "company": job.company,
+                            "unsubmitted_text": unsubmitted_text,
+                            "url": hitl_url,
+                        },
+                    )
+                    preserve_hitl_tabs = True
+                    return JobStatus.HITL_PENDING
+
                 repository.mark_applied(job.id)
                 if owns_browser:
                     await self._safe_stop_browser(browser)
                 logger.info(
                     "candidatura enviada e marcada como APPLIED",
-                    extra={"job_id": job.id, "title": job.title, "company": job.company},
+                    extra={
+                        "job_id": job.id,
+                        "title": job.title,
+                        "company": job.company,
+                        "confirm_marker": confirm_marker,
+                    },
                 )
                 return JobStatus.APPLIED
 
@@ -3606,6 +3696,14 @@ async def apply_for_ready_jobs(
     retry_errors: bool = False,
 ) -> ApplicationReport:
     """Entry-point funcional da Fase 3."""
+    if not dry_run:
+        from src.browser_cdp import ensure_cdp_browser_running
+
+        try:
+            await asyncio.to_thread(ensure_cdp_browser_running, settings)
+        except RuntimeError as exc:
+            raise ApplicationError(str(exc)) from exc
+
     applicator = JobApplicator(
         settings,
         profile,

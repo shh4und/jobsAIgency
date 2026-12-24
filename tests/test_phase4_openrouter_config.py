@@ -698,6 +698,188 @@ class TestPhase4TelemetryExtraction(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(cfg.BROWSER_AGENT_REASONING)
             self.assertTrue(cfg.BROWSER_AGENT_USE_VISION)
 
+    def test_cdp_discovery_reads_devtools_active_port_and_handles_singleton_lock(self) -> None:
+        from src.browser_cdp import (
+            ensure_cdp_browser_running,
+            probe_devtools_active_port,
+            resolve_active_cdp_url,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            profile_dir = Path(tmp) / "chromium-profile"
+            profile_dir.mkdir(parents=True)
+            (profile_dir / "DevToolsActivePort").write_text("43210\n/devtools/browser/abc\n", encoding="utf-8")
+
+            cfg = _sample_settings(Path(tmp), CHROMIUM_USER_DATA_DIR=profile_dir)
+
+            def fake_probe(port: int, *, timeout: float = 0.35) -> str | None:
+                return f"http://127.0.0.1:{port}" if port == 43210 else None
+
+            with patch("src.browser_cdp.probe_cdp_url", side_effect=fake_probe):
+                self.assertEqual(probe_devtools_active_port(profile_dir), "http://127.0.0.1:43210")
+                self.assertEqual(resolve_active_cdp_url(cfg), "http://127.0.0.1:43210")
+                self.assertEqual(ensure_cdp_browser_running(cfg), "http://127.0.0.1:43210")
+
+            # SingletonLock sem CDP ativo deve levantar erro acionável em português
+            (profile_dir / "DevToolsActivePort").unlink()
+            (profile_dir / "SingletonLock").write_text("lock", encoding="utf-8")
+            with patch("src.browser_cdp.probe_cdp_url", return_value=None):
+                with self.assertRaises(RuntimeError) as ctx:
+                    ensure_cdp_browser_running(cfg, poll_interval=0.01)
+                self.assertIn("sem porta CDP ativa", str(ctx.exception))
+
+            # Sem SingletonLock e com executável presente -> lança na porta fixa BROWSER_CDP_PORT
+            (profile_dir / "SingletonLock").unlink()
+            fake_chrome = Path(tmp) / "chromium"
+            fake_chrome.write_text("#!/bin/sh\n", encoding="utf-8")
+            cfg_exec = _sample_settings(
+                Path(tmp),
+                CHROMIUM_USER_DATA_DIR=profile_dir,
+                CHROMIUM_EXECUTABLE_PATH=fake_chrome,
+            )
+            calls = {"n": 0}
+
+            def probe_becomes_ready(port: int, *, timeout: float = 0.35) -> str | None:
+                calls["n"] += 1
+                return f"http://127.0.0.1:{port}" if calls["n"] >= 2 else None
+
+            with (
+                patch("src.browser_cdp.probe_cdp_url", side_effect=probe_becomes_ready),
+                patch("src.server.services.launch_browser_session") as mock_launch,
+            ):
+                cdp = ensure_cdp_browser_running(cfg_exec, wait_timeout=1.0, poll_interval=0.01)
+                self.assertEqual(cdp, "http://127.0.0.1:9222")
+                mock_launch.assert_called_once()
+
+    def test_auto_submit_blocks_false_applied_when_unsubmitted_text_or_unconfirmed_dom(self) -> None:
+        import asyncio
+        from src.agent.applicator import _looks_like_unsubmitted_or_hitl_text
+        from src.config import SourcePlatform
+
+        self.assertTrue(
+            _looks_like_unsubmitted_or_hitl_text(
+                "Encontrei uma pergunta sem resposta direta; encaminharei para revisão humana."
+            )
+        )
+        self.assertFalse(_looks_like_unsubmitted_or_hitl_text("Candidatura enviada com sucesso."))
+
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                cfg = _sample_settings(tmp_path)
+                pdf = tmp_path / "cv.pdf"
+                pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+                db = tmp_path / "jobs.db"
+
+                class FakeSoftExpertAgent:
+                    def __init__(self, **_kwargs: Any) -> None:
+                        self.history = None
+
+                    async def run(self, max_steps: int = 35) -> Any:
+                        return SimpleNamespace(
+                            status="completed",
+                            text=(
+                                "Encontrei uma pergunta de sim/não sem resposta direta no perfil; "
+                                "não vou validar nem alterar essa resposta e encaminharei para revisão humana."
+                            ),
+                        )
+
+                with JobRepository(db) as repo:
+                    job = JobPosting(
+                        canonical_url="https://softexpert.gupy.io/job/123",
+                        source_platform=SourcePlatform.GLASSDOOR,
+                        title="Engenheiro Jr",
+                        company="SoftExpert",
+                        status=JobStatus.CV_READY,
+                        pdf_path=pdf,
+                    )
+                    repo.insert_job(job)
+
+                    applicator = JobApplicator(
+                        cfg,
+                        _sample_profile(),
+                        auto_submit=True,
+                        interactive=False,
+                        browser_factory=lambda _: SimpleNamespace(keep_alive=True, stop=AsyncMock()),  # type: ignore[arg-type,return-value]
+                        llm_factory=lambda _: SimpleNamespace(model="mistralai/mistral-5-flash"),
+                        agent_factory=FakeSoftExpertAgent,
+                    )
+                    outcome = await applicator.apply_job(job, repo)
+                    self.assertEqual(outcome, JobStatus.HITL_PENDING)
+                    stored = repo.get_job(job.id)
+                    assert stored is not None
+                    self.assertEqual(stored.status, JobStatus.HITL_PENDING)
+                    self.assertIsNone(stored.applied_at)
+                    self.assertIn("revisão humana", stored.hitl_reason or "")
+
+                # Caso 2: texto neutro mas DOM real ainda em tela de formulário (sem confirmação) -> HITL_PENDING
+                class FakeNeutralAgent:
+                    def __init__(self, **_kwargs: Any) -> None:
+                        self.history = None
+
+                    async def run(self, max_steps: int = 35) -> Any:
+                        return SimpleNamespace(status="completed", text="Etapa concluída.")
+
+                with JobRepository(tmp_path / "jobs2.db") as repo2:
+                    job2 = JobPosting(
+                        canonical_url="https://empresa.gupy.io/job/456",
+                        source_platform=SourcePlatform.GLASSDOOR,
+                        title="Dev Python",
+                        company="Empresa",
+                        status=JobStatus.CV_READY,
+                        pdf_path=pdf,
+                    )
+                    repo2.insert_job(job2)
+                    applicator2 = JobApplicator(
+                        cfg,
+                        _sample_profile(),
+                        auto_submit=True,
+                        interactive=False,
+                        browser_factory=lambda _: SimpleNamespace(keep_alive=True, stop=AsyncMock()),  # type: ignore[arg-type,return-value]
+                        llm_factory=lambda _: SimpleNamespace(model="mistralai/mistral-5-flash"),
+                        agent_factory=FakeNeutralAgent,
+                    )
+                    with patch.object(
+                        JobApplicator,
+                        "_capture_page_catalog",
+                        new=AsyncMock(
+                            return_value={
+                                "url": "https://empresa.gupy.io/candidates/applications/1/steps/2/curriculum",
+                                "title": "Gupy",
+                                "visible_text": "Dados adicionais: Alguém indicou você? Continuar",
+                                "controls": [],
+                            }
+                        ),
+                    ):
+                        outcome2 = await applicator2.apply_job(job2, repo2)
+                    self.assertEqual(outcome2, JobStatus.HITL_PENDING)
+
+        asyncio.run(_run())
+
+    def test_prompt_forbids_retriage_and_maps_404_to_expired_and_requires_hitl_tool(self) -> None:
+        from src.agent.applicator import _ULTRAFAST_SYSTEM_EXTENSION, build_application_prompt
+        from src.config import SourcePlatform
+
+        self.assertIn("10. **Sem re-triagem, 404 = EXPIRED e HITL sempre via tool:**", _ULTRAFAST_SYSTEM_EXTENSION)
+        self.assertIn("mark_job_expired", _ULTRAFAST_SYSTEM_EXTENSION)
+        self.assertIn("NUNCA encerre apenas escrevendo texto", _ULTRAFAST_SYSTEM_EXTENSION)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "cv.pdf"
+            pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+            job = JobPosting(
+                canonical_url="https://empresa.gupy.io/job/999",
+                source_platform=SourcePlatform.GLASSDOOR,
+                title="Dev Python",
+                company="Empresa",
+                status=JobStatus.CV_READY,
+                pdf_path=pdf,
+            )
+            prompt = build_application_prompt(job, _sample_profile(), auto_submit=True)
+            self.assertIn("NÃO faça re-triagem da vaga", prompt)
+            self.assertIn("página 404", prompt)
+            self.assertIn("invoque OBRIGATORIAMENTE a tool `request_human_review`", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()
