@@ -320,6 +320,8 @@ def _print_apply_summary(report: ApplicationReport, *, dry_run: bool) -> None:
         f"{expired_note} | Dry-run: {report.dry_run_count} | Erros: {report.jobs_failed} | "
         f"Puladas (limite): {report.skipped_daily_limit}{limit_note}"
     ]
+    for warning in report.session_health_warnings:
+        lines.append(f"  - [aviso sessão ATS] {warning}")
     for plan in report.dry_run_plans:
         lines.append(
             f"  - [dry-run] {plan.get('title') or plan.get('job_id')} | "

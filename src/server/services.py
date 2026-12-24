@@ -1466,6 +1466,9 @@ def launch_browser_session(
             "CHROMIUM_EXECUTABLE_PATH não configurado ou inexistente para abertura direta."
         )
     settings.CHROMIUM_USER_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    from src.agent.applicator import _ensure_chromium_pt_br_preferences
+
+    _ensure_chromium_pt_br_preferences(settings.CHROMIUM_USER_DATA_DIR)
     cmd = [
         str(exec_path),
         f"--user-data-dir={settings.CHROMIUM_USER_DATA_DIR}",

@@ -1807,6 +1807,7 @@ class ApplicationReport:
     daily_limit_reached: bool = False
     applied_today_start: int = 0
     dry_run_plans: list[dict[str, Any]] = field(default_factory=list)
+    session_health_warnings: list[str] = field(default_factory=list)
     duration_s: float = 0.0
 
     def as_dict(self) -> dict[str, Any]:
@@ -2096,7 +2097,13 @@ def _validate_pdf_file(pdf_path: Path | None) -> Path:
 
 
 def _ensure_chromium_pt_br_preferences(user_data_dir: Path | str | None) -> None:
-    """Configura ``intl.accept_languages`` para ``pt-BR,pt`` no perfil do Chromium."""
+    """Configura ``intl.accept_languages`` (``pt-BR,pt``) e ``session.restore_on_startup=1`` no Chromium.
+
+    Definir ``session.restore_on_startup = 1`` (*Continue where you left off*) faz o Chromium
+    preservar session cookies (ex.: Gupy ``candidate_secure_token``/``candidate_logged_in``,
+    Jobbol ``JBSID``, InfoJobs ``ASP.NET_SessionId``) entre reinicializações limpas,
+    preservando integralmente as demais chaves já presentes em ``Default/Preferences``.
+    """
     if not user_data_dir:
         return
     try:
@@ -2108,17 +2115,33 @@ def _ensure_chromium_pt_br_preferences(user_data_dir: Path | str | None) -> None
                 loaded = json.loads(raw)
                 if isinstance(loaded, dict):
                     prefs = loaded
+
+        changed = False
         intl = prefs.get("intl")
         if not isinstance(intl, dict):
             intl = {}
             prefs["intl"] = intl
+            changed = True
         if intl.get("accept_languages") != "pt-BR,pt" or intl.get("selected_languages") != "pt-BR,pt":
             intl["accept_languages"] = "pt-BR,pt"
             intl["selected_languages"] = "pt-BR,pt"
+            changed = True
+
+        session = prefs.get("session")
+        if not isinstance(session, dict):
+            session = {}
+            prefs["session"] = session
+            changed = True
+        restore_val = session.get("restore_on_startup")
+        if isinstance(restore_val, bool) or restore_val != 1:
+            session["restore_on_startup"] = 1
+            changed = True
+
+        if changed:
             prefs_path.parent.mkdir(parents=True, exist_ok=True)
             prefs_path.write_text(json.dumps(prefs, ensure_ascii=False), encoding="utf-8")
     except Exception:
-        logger.debug("falha não-crítica ao configurar Preferences pt-BR do Chromium", exc_info=True)
+        logger.debug("falha não-crítica ao configurar Preferences pt-BR/sessão do Chromium", exc_info=True)
 
 
 def _apply_pt_br_locale_cdp(browser: Any) -> None:
@@ -3677,6 +3700,83 @@ class JobApplicator:
             except Exception:
                 logger.debug("falha não-crítica ao encerrar browser", exc_info=True)
 
+    async def _run_session_health_preflight(
+        self,
+        jobs: list[JobPosting],
+        *,
+        cdp_url: str | None,
+        report: ApplicationReport,
+    ) -> None:
+        """Executa diagnóstico não-bloqueante de cookies ATS via CDP antes do lote."""
+        if self._dry_run or not jobs:
+            return
+        try:
+            from src.browser_cdp import (
+                check_ats_session_health,
+                detect_session_health_platforms,
+                resolve_active_cdp_url,
+            )
+
+            urls: list[str | None] = []
+            source_platforms: list[str | None] = []
+            for job in jobs:
+                urls.append(job.canonical_url)
+                if job.hitl_url:
+                    urls.append(job.hitl_url)
+                source_platforms.append(str(job.source_platform))
+
+            target_platforms = detect_session_health_platforms(
+                urls,
+                source_platforms=source_platforms,
+            )
+            if not target_platforms:
+                return
+
+            effective_cdp = (cdp_url or "").strip() or None
+            if effective_cdp is None and self._browser_factory is _create_chromium_browser:
+                effective_cdp = await asyncio.to_thread(resolve_active_cdp_url, self._settings)
+            if not effective_cdp:
+                return
+
+            health = await asyncio.to_thread(
+                check_ats_session_health,
+                effective_cdp,
+                target_platforms,
+            )
+            warnings = [str(w) for w in (health.get("warnings") or []) if str(w).strip()]
+            if warnings:
+                report.session_health_warnings = warnings
+                platform_statuses = {
+                    name: {
+                        "status": info.get("status"),
+                        "cookie_present": info.get("cookie_present"),
+                        "jwt_exp_iso": info.get("jwt_exp_iso"),
+                        "seconds_remaining": info.get("seconds_remaining"),
+                    }
+                    for name, info in (health.get("platforms") or {}).items()
+                    if isinstance(info, dict)
+                }
+                logger.warning(
+                    "preflight de sessão ATS detectou cookies ausentes ou expirados (não-bloqueante)",
+                    extra={
+                        "platforms": target_platforms,
+                        "warnings": warnings,
+                        "platform_statuses": platform_statuses,
+                    },
+                )
+            elif not health.get("reachable", False):
+                logger.debug(
+                    "preflight de sessão ATS indisponível via CDP",
+                    extra={"platforms": target_platforms, "error": health.get("error")},
+                )
+            else:
+                logger.info(
+                    "preflight de sessão ATS OK",
+                    extra={"platforms": target_platforms},
+                )
+        except Exception:
+            logger.debug("falha não-crítica no preflight de sessão ATS", exc_info=True)
+
     async def run(
         self,
         repository: JobRepository,
@@ -3685,6 +3785,7 @@ class JobApplicator:
         job_id: str | None = None,
         retry_hitl: bool = False,
         retry_errors: bool = False,
+        cdp_url: str | None = None,
     ) -> ApplicationReport:
         started = time.perf_counter()
         report = ApplicationReport(applied_today_start=repository.count_applied_today())
@@ -3699,6 +3800,8 @@ class JobApplicator:
             logger.info("nenhuma vaga CV_READY elegível para candidatura")
             report.duration_s = round(time.perf_counter() - started, 3)
             return report
+
+        await self._run_session_health_preflight(jobs, cdp_url=cdp_url, report=report)
 
         shared_browser: Any = None
         shared_jev_client: Any = self._jev_client
@@ -3809,11 +3912,12 @@ async def apply_for_ready_jobs(
     retry_errors: bool = False,
 ) -> ApplicationReport:
     """Entry-point funcional da Fase 3."""
+    active_cdp_url: str | None = None
     if not dry_run:
         from src.browser_cdp import ensure_cdp_browser_running
 
         try:
-            await asyncio.to_thread(ensure_cdp_browser_running, settings)
+            active_cdp_url = await asyncio.to_thread(ensure_cdp_browser_running, settings)
         except RuntimeError as exc:
             raise ApplicationError(str(exc)) from exc
 
@@ -3830,4 +3934,5 @@ async def apply_for_ready_jobs(
         job_id=job_id,
         retry_hitl=retry_hitl,
         retry_errors=retry_errors,
+        cdp_url=active_cdp_url,
     )

@@ -1832,6 +1832,7 @@ class TestPhase3JobApplicator(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(saved_prefs["browser"]["show_home_button"], True)
                 self.assertEqual(saved_prefs["intl"]["accept_languages"], "pt-BR,pt")
                 self.assertEqual(saved_prefs["intl"]["selected_languages"], "pt-BR,pt")
+                self.assertEqual(saved_prefs["session"]["restore_on_startup"], 1)
 
                 self.assertIn(
                     ("bu_locale_test", "Emulation.setLocaleOverride", {"locale": "pt-BR"}),
