@@ -61,13 +61,14 @@ Crie o arquivo `.env` na raiz (ignorado pelo Git). Variáveis principais definid
 ```dotenv
 # Obrigatórias
 OPENROUTER_API_KEY=sk-or-...
-BROWSER_AGENT_MODEL=google/gemma-4-31b-it
 CHROMIUM_USER_DATA_DIR=/home/seu-usuario/.config/chromium-job-agent
 
 # Modelos e Concorrência (opcionais — defaults mostrados)
 OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
-TRIAGE_MODEL=meta-llama/llama-3.3-70b-instruct
+TRIAGE_MODEL=deepseek/deepseek-v4.1-flash-1214
+BROWSER_AGENT_MODEL=mistralai/mistral-5-flash
 BROWSER_AGENT_MODE=ultrafast
+BROWSER_AGENT_USE_VISION=true
 TRIAGE_CONCURRENCY=4
 TRIAGE_MIN_SCORE=65.0
 TRIAGE_MAX_REQUIRED_YEARS=4

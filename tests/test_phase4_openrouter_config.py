@@ -684,6 +684,20 @@ class TestPhase4TelemetryExtraction(unittest.IsolatedAsyncioTestCase):
             self.assertIn("evite loops de `screenshot()`", prompt)
             self.assertIn("1x antes de `request_human_review`", prompt)
 
+    def test_default_browser_agent_model_is_mistral_5_flash(self) -> None:
+        import os
+
+        env = {
+            "OPENROUTER_API_KEY": "sk-or-test-key",
+            "CHROMIUM_USER_DATA_DIR": "/tmp/chromium-test-default-model",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            cfg = Settings(_env_file=None)  # type: ignore[call-arg]
+            self.assertEqual(cfg.BROWSER_AGENT_MODEL, "mistralai/mistral-5-flash")
+            self.assertIsNone(cfg.BROWSER_AGENT_TEMPERATURE)
+            self.assertIsNone(cfg.BROWSER_AGENT_REASONING)
+            self.assertTrue(cfg.BROWSER_AGENT_USE_VISION)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -108,7 +108,7 @@ class Settings(BaseSettings):
     OPENROUTER_API_KEY: SecretStr
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
     TRIAGE_MODEL: str = "deepseek/deepseek-v4.1-flash-1214"
-    BROWSER_AGENT_MODEL: str
+    BROWSER_AGENT_MODEL: str = "mistralai/mistral-5-flash"
     BROWSER_AGENT_MODE: str = "ultrafast"
     BROWSER_AGENT_TEMPERATURE: float | None = Field(default=None, ge=0.0, le=2.0)
     BROWSER_AGENT_REASONING: Literal["none", "low", "medium"] | None = None
