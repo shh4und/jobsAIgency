@@ -471,7 +471,7 @@ export function Sidebar({
           <div
             role="dialog"
             aria-label="Detalhes do Backend"
-            className={`panel-elevated absolute z-40 rounded-[var(--radius-card)] p-3 shadow-2xl shadow-black/60 ${
+            className={`panel-elevated absolute z-40 rounded-[var(--radius-card)] p-3 shadow-xl shadow-black/25 ${
               collapsed
                 ? "bottom-2 left-full ml-2 w-56"
                 : "bottom-full left-2.5 right-2.5 mb-2"
@@ -545,7 +545,7 @@ export function Sidebar({
               left: tooltip.left,
               transform: "translateY(-50%)",
             }}
-            className="panel-elevated pointer-events-none z-50 whitespace-nowrap rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium text-ink-primary shadow-xl shadow-black/45"
+            className="panel-elevated pointer-events-none z-50 whitespace-nowrap rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium text-ink-primary shadow-lg shadow-black/20"
           >
             {tooltip.label}
           </div>,

@@ -644,7 +644,7 @@ export default function App() {
           {toast && (
             <div
               role="status"
-              className={`panel-elevated absolute bottom-4 right-4 z-30 flex max-w-sm items-start gap-2.5 rounded-[var(--radius-card)] p-3.5 shadow-2xl shadow-black/60 ${
+              className={`panel-elevated absolute bottom-4 right-4 z-30 flex max-w-sm items-start gap-2.5 rounded-[var(--radius-card)] p-3.5 shadow-xl shadow-black/25 ${
                 toast.kind === "error"
                   ? "border-status-err/45"
                   : toast.kind === "warning"

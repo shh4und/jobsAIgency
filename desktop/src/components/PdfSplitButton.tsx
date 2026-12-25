@@ -167,7 +167,7 @@ export function PdfSplitButton({
               width: 236,
               transform: rect.above ? "translateY(-100%)" : undefined,
             }}
-            className="z-[1000] rounded-[var(--radius-card)] border border-hairline-strong bg-surface-2 py-1 text-xs text-ink-primary shadow-2xl shadow-black/60"
+            className="z-[1000] rounded-[var(--radius-card)] border border-hairline-strong bg-surface-2 py-1 text-xs text-ink-primary shadow-xl shadow-black/25"
           >
             <button
               type="button"
