@@ -129,7 +129,7 @@ export function Sidebar({
       {/* Brand header */}
       <div className="flex h-16 items-center gap-3 border-b border-hairline px-4">
         <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-[2px] border border-accent/60 bg-surface-2">
-          <span className="font-editorial text-[15px] leading-none tracking-tight text-ink-primary">
+          <span className="font-editorial text-base leading-none tracking-tight text-ink-primary">
             JA<span className="text-accent">.</span>
           </span>
           {pipelineRunning && (
@@ -140,11 +140,11 @@ export function Sidebar({
           )}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="font-editorial truncate text-[17px] font-normal leading-none tracking-[-0.02em] text-ink-primary">
+          <div className="font-editorial truncate text-[1.0625rem] font-normal leading-none tracking-[-0.02em] text-ink-primary">
             Jobs AI-gency
           </div>
           <div className="mt-1.5 border-t border-hairline/80 pt-1">
-            <p className="editorial-byline truncate text-[11px] leading-none">
+            <p className="editorial-byline truncate text-xs leading-none">
               Mesa de Operações
             </p>
           </div>
@@ -156,7 +156,7 @@ export function Sidebar({
         className="flex-1 space-y-0.5 overflow-y-auto px-2.5 py-3.5"
         aria-label="Principal"
       >
-        <div className="px-2 pb-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-ink-muted">
+        <div className="px-2 pb-1.5 text-[0.6875rem] font-medium uppercase tracking-[0.12em] text-ink-muted">
           Índice
         </div>
         {NAV_ITEMS.map((item) => {
@@ -167,7 +167,7 @@ export function Sidebar({
               key={item.id}
               type="button"
               onClick={() => onSelectView(item.id)}
-              className={`group relative flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-2 text-left text-[13px] font-medium transition-colors ${
+              className={`group relative flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-2 text-left text-[0.8125rem] font-medium transition-colors ${
                 isActive
                   ? "bg-surface-2 text-ink-primary"
                   : "text-ink-secondary hover:bg-surface-2/60 hover:text-ink-primary"
@@ -181,7 +181,7 @@ export function Sidebar({
               )}
               <span
                 aria-hidden="true"
-                className={`tabular-nums-mono w-4 shrink-0 text-[10px] ${
+                className={`tabular-nums-mono w-4 shrink-0 text-[0.6875rem] ${
                   isActive ? "text-accent" : "text-ink-muted/80"
                 }`}
               >
@@ -197,19 +197,19 @@ export function Sidebar({
               <span className="flex-1 truncate">{item.label}</span>
 
               {item.id === "hitl" && hitlCount > 0 && (
-                <span className="tabular-nums-mono inline-flex min-w-5 items-center justify-center rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-status-warn-fg">
+                <span className="tabular-nums-mono inline-flex min-w-5 items-center justify-center rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/15 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-status-warn-fg">
                   {hitlCount}
                 </span>
               )}
 
               {item.id === "questions" && pendingQuestionsCount > 0 && (
-                <span className="tabular-nums-mono inline-flex min-w-5 items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium leading-none text-ink-secondary">
+                <span className="tabular-nums-mono inline-flex min-w-5 items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-ink-secondary">
                   {pendingQuestionsCount}
                 </span>
               )}
 
               {item.id === "jobs" && totalJobs > 0 && (
-                <span className="tabular-nums-mono text-[10.5px] text-ink-muted">
+                <span className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
                   {totalJobs}
                 </span>
               )}
@@ -229,7 +229,7 @@ export function Sidebar({
             disabled={launchingBrowser}
             onClick={onLaunchChromium}
             title="Abre o Chromium persistente em uma janela normal"
-            className="flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left text-[12px] font-medium text-ink-secondary transition-colors hover:bg-surface-2 hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-50"
+            className="flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-2 hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-50"
           >
             {launchingBrowser ? (
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
@@ -259,7 +259,7 @@ export function Sidebar({
               className={`h-1.5 w-1.5 shrink-0 rounded-full ${wsUi.dotClass}`}
               aria-hidden="true"
             />
-            <span className="tabular-nums-mono truncate text-[11px]">
+            <span className="tabular-nums-mono truncate text-xs">
               WS · {inTauri ? "Sidecar" : "API"} :8788
             </span>
           </span>
@@ -278,15 +278,15 @@ export function Sidebar({
             className="panel-elevated absolute bottom-full left-2.5 right-2.5 z-40 mb-2 rounded-[var(--radius-card)] p-3 shadow-2xl shadow-black/60"
           >
             <div className="flex items-center justify-between gap-2 border-b border-hairline pb-2">
-              <span className="text-[11px] font-medium uppercase tracking-wider text-ink-secondary">
+              <span className="text-xs font-medium uppercase tracking-wider text-ink-secondary">
                 Backend Local
               </span>
-              <span className={`text-[11px] font-medium ${wsUi.textClass}`}>
+              <span className={`text-xs font-medium ${wsUi.textClass}`}>
                 {wsUi.label}
               </span>
             </div>
 
-            <dl className="mt-2 space-y-1.5 text-[11px]">
+            <dl className="mt-2 space-y-1.5 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-ink-muted">Endpoint</dt>
                 <dd className="tabular-nums-mono text-ink-secondary">
@@ -315,7 +315,7 @@ export function Sidebar({
               onClick={() => {
                 onRestartBackend();
               }}
-              className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-ink-primary transition-colors hover:border-accent/50 disabled:cursor-not-allowed disabled:opacity-60"
+              className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-3 px-2.5 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-accent/50 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <RefreshCw
                 className={`h-3 w-3 ${restartingBackend ? "animate-spin" : ""}`}

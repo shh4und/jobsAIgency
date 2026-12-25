@@ -282,11 +282,11 @@ export function LiveLogDrawer({
           </span>
 
           {unreadErrors > 0 ? (
-            <span className="tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/15 px-1.5 py-0.5 text-[10px] font-medium text-status-err-fg">
+            <span className="tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/15 px-1.5 py-0.5 text-[0.6875rem] font-medium text-status-err-fg">
               {unreadErrors} erro{unreadErrors > 1 ? "s" : ""}
             </span>
           ) : unreadCount > 0 ? (
-            <span className="tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border border-accent/35 bg-accent-subtle px-1.5 py-0.5 text-[10px] font-medium text-accent">
+            <span className="tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border border-accent/35 bg-accent-subtle px-1.5 py-0.5 text-[0.6875rem] font-medium text-accent">
               +{unreadCount}
             </span>
           ) : null}
@@ -303,9 +303,9 @@ export function LiveLogDrawer({
           />
 
           {latestLog && !isOpen && (
-            <div className="hidden min-w-0 flex-1 items-center gap-2 overflow-hidden pl-2 font-mono text-[11px] text-ink-meta md:flex">
+            <div className="hidden min-w-0 flex-1 items-center gap-2 overflow-hidden pl-2 font-mono text-xs text-ink-meta md:flex">
               <span
-                className={`shrink-0 rounded-[var(--radius-control)] border px-1 py-0.5 text-[9.5px] font-medium leading-none ${getLevelPillClass(latestLog.level)}`}
+                className={`shrink-0 rounded-[var(--radius-control)] border px-1 py-0.5 text-[0.6875rem] font-medium leading-none ${getLevelPillClass(latestLog.level)}`}
               >
                 {normalizeLevel(latestLog.level)}
               </span>
@@ -318,7 +318,7 @@ export function LiveLogDrawer({
 
         <div className="flex shrink-0 items-center gap-2">
           {!isOpen && (
-            <kbd className="hidden rounded-[var(--radius-control)] border border-hairline bg-canvas px-1.5 py-0.5 font-mono text-[10px] text-ink-muted sm:inline-block">
+            <kbd className="hidden rounded-[var(--radius-control)] border border-hairline bg-canvas px-1.5 py-0.5 font-mono text-[0.6875rem] text-ink-muted sm:inline-block">
               Ctrl+`
             </kbd>
           )}
@@ -335,7 +335,7 @@ export function LiveLogDrawer({
                     key={lvl}
                     type="button"
                     onClick={() => setLevelFilter(lvl)}
-                    className={`rounded-[3px] px-1.5 py-0.5 font-mono text-[10px] font-medium transition-colors ${
+                    className={`rounded-[3px] px-1.5 py-0.5 font-mono text-[0.6875rem] font-medium transition-colors ${
                       levelFilter === lvl
                         ? "bg-surface-2 text-ink-primary"
                         : "text-ink-muted hover:text-ink-secondary"
@@ -353,7 +353,7 @@ export function LiveLogDrawer({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Filtrar logs..."
-                  className="h-6 w-40 rounded-[var(--radius-control)] border border-hairline bg-canvas pl-6 pr-6 font-mono text-[11px] text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+                  className="h-6 w-40 rounded-[var(--radius-control)] border border-hairline bg-canvas pl-6 pr-6 font-mono text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                 />
                 {searchQuery && (
                   <button
@@ -371,7 +371,7 @@ export function LiveLogDrawer({
                 type="button"
                 onClick={() => setAutoScroll((prev) => !prev)}
                 title={autoScroll ? "Auto-scroll ativado" : "Auto-scroll pausado"}
-                className={`inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border px-2 text-[10.5px] font-medium transition-colors ${
+                className={`inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border px-2 text-[0.6875rem] font-medium transition-colors ${
                   autoScroll
                     ? "border-accent/40 bg-accent-subtle text-accent"
                     : "border-hairline bg-canvas text-ink-muted hover:text-ink-secondary"
@@ -385,7 +385,7 @@ export function LiveLogDrawer({
                 type="button"
                 onClick={onClear}
                 title="Limpar console"
-                className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2 text-[10.5px] font-medium text-ink-secondary transition-colors hover:bg-surface-2 hover:text-ink-primary"
+                className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:bg-surface-2 hover:text-ink-primary"
               >
                 <Trash2 className="h-3 w-3" />
                 <span className="hidden lg:inline">Limpar</span>
@@ -400,7 +400,7 @@ export function LiveLogDrawer({
         <div
           ref={scrollContainerRef}
           style={{ height: `${drawerHeight}px` }}
-          className="overflow-y-auto border-t border-hairline bg-canvas px-4 py-2 font-mono text-[11.5px] leading-[1.55]"
+          className="overflow-y-auto border-t border-hairline bg-canvas px-4 py-2 font-mono text-xs leading-[1.55]"
         >
           {filteredLogs.length === 0 ? (
             <div className="flex h-full items-center justify-center text-xs text-ink-muted">
@@ -427,15 +427,15 @@ export function LiveLogDrawer({
                     onClick={hasExtras ? () => toggleExpand(entry.id) : undefined}
                   >
                     <div className="flex items-start gap-2.5">
-                      <span className="tabular-nums-mono shrink-0 text-[11px] text-ink-meta">
+                      <span className="tabular-nums-mono shrink-0 text-xs text-ink-meta">
                         {formatLogTime(entry.ts)}
                       </span>
                       <span
-                        className={`mt-0.5 inline-flex w-16 shrink-0 justify-center rounded-[var(--radius-control)] border px-1 py-0.5 text-[9.5px] font-medium leading-none ${getLevelPillClass(norm)}`}
+                        className={`mt-0.5 inline-flex w-16 shrink-0 justify-center rounded-[var(--radius-control)] border px-1 py-0.5 text-[0.6875rem] font-medium leading-none ${getLevelPillClass(norm)}`}
                       >
                         {norm}
                       </span>
-                      <span className="max-w-36 shrink-0 truncate text-[11px] text-ink-meta">
+                      <span className="max-w-36 shrink-0 truncate text-xs text-ink-meta">
                         {entry.logger}
                       </span>
                       <span className="min-w-0 flex-1 break-words whitespace-pre-wrap text-ink-primary">
@@ -444,13 +444,13 @@ export function LiveLogDrawer({
                       {costUsd !== null && (
                         <span
                           title={`Custo deste evento: $${costUsd.toFixed(6)} USD`}
-                          className="tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-1.5 py-0.5 text-[10px] font-medium text-status-ok-fg"
+                          className="tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-1.5 py-0.5 text-[0.6875rem] font-medium text-status-ok-fg"
                         >
                           {formatEventCostUsd(costUsd)}
                         </span>
                       )}
                       {hasExtras && (
-                        <span className="shrink-0 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[10px] text-ink-secondary">
+                        <span className="shrink-0 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[0.6875rem] text-ink-secondary">
                           {isExpanded
                             ? "ocultar"
                             : entry.exc_info
@@ -468,7 +468,7 @@ export function LiveLogDrawer({
                           <EditorialJsonView data={entry.extras} />
                         )}
                         {entry.exc_info && (
-                          <pre className="overflow-x-auto rounded-[var(--radius-control)] border border-status-err/30 bg-status-err/10 p-2.5 text-[10.5px] text-status-err-fg">
+                          <pre className="overflow-x-auto rounded-[var(--radius-control)] border border-status-err/30 bg-status-err/10 p-2.5 text-[0.6875rem] text-status-err-fg">
                             {entry.exc_info}
                           </pre>
                         )}

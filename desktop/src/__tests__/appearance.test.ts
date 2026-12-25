@@ -153,4 +153,31 @@ describe("appearance store & multi-theme invariants", () => {
       expect(css).toContain(`[data-theme="${preset.id}"]`);
     }
   });
+
+  it("enforces zero fixed-pixel typography classes (text-[...px]) across desktop/src", () => {
+    const srcRoot = path.resolve(__dirname, "..");
+    const fixedPxRegex = /text-\[\d+(?:\.\d+)?px\]/g;
+    const violations: string[] = [];
+
+    function walk(dir: string) {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === "__tests__") continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full);
+        } else if (/\.(tsx?|css)$/.test(entry.name)) {
+          const content = fs.readFileSync(full, "utf8");
+          const matches = content.match(fixedPxRegex);
+          if (matches && matches.length > 0) {
+            violations.push(
+              `${path.relative(srcRoot, full)}: ${matches.join(", ")}`,
+            );
+          }
+        }
+      }
+    }
+
+    walk(srcRoot);
+    expect(violations).toEqual([]);
+  });
 });

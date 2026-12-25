@@ -657,7 +657,7 @@ export default function App() {
               <div className="min-w-0 flex-1 text-xs">
                 <div className="font-medium text-ink-primary">{toast.title}</div>
                 {toast.body && (
-                  <p className="mt-0.5 line-clamp-2 text-[11.5px] text-ink-secondary">
+                  <p className="mt-0.5 line-clamp-2 text-xs text-ink-secondary">
                     {toast.body}
                   </p>
                 )}
@@ -668,7 +668,7 @@ export default function App() {
                       toast.onAction?.();
                       setToast(null);
                     }}
-                    className="mt-2 rounded-[var(--radius-control)] border border-status-warn/40 bg-status-warn/15 px-2 py-0.5 text-[11px] font-medium text-status-warn-fg hover:bg-status-warn/25"
+                    className="mt-2 rounded-[var(--radius-control)] border border-status-warn/40 bg-status-warn/15 px-2 py-0.5 text-xs font-medium text-status-warn-fg hover:bg-status-warn/25"
                   >
                     {toast.actionLabel}
                   </button>

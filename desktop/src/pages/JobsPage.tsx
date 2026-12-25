@@ -464,7 +464,7 @@ export function JobsPage({
   const rowVirtualizer = useVirtualizer({
     count: jobs.length,
     getScrollElement: () => listScrollRef.current,
-    estimateSize: () => 98,
+    estimateSize: () => 108,
     overscan: 8,
     initialRect: { width: 380, height: 640 },
     observeElementRect: (instance, cb) => {
@@ -909,7 +909,7 @@ export function JobsPage({
             <span>Todas</span>
             {summary && (
               <span
-                className={`tabular-data text-[11px] ${
+                className={`tabular-data text-xs ${
                   statusFilter === "ALL" ? "text-ink-secondary" : "text-ink-muted"
                 }`}
               >
@@ -938,7 +938,7 @@ export function JobsPage({
                 <span>{meta.shortLabel}</span>
                 {count !== undefined && (
                   <span
-                    className={`tabular-data text-[11px] ${
+                    className={`tabular-data text-xs ${
                       active ? "text-ink-secondary" : "text-ink-muted"
                     }`}
                   >
@@ -972,7 +972,7 @@ export function JobsPage({
                 <p className="text-xs font-medium text-ink-secondary">
                   Nenhuma vaga encontrada
                 </p>
-                <p className="mt-1 text-[11px] text-ink-muted">
+                <p className="mt-1 text-xs text-ink-muted">
                   Ajuste os filtros ou execute o pipeline para ingerir novas vagas.
                 </p>
               </div>
@@ -1029,19 +1029,19 @@ export function JobsPage({
                         }`}
                       >
                         {/* Line 1: Title */}
-                        <div className="truncate text-[13px] font-medium text-ink-primary">
+                        <div className="truncate text-sm font-medium text-ink-primary">
                           {job.title || "Vaga sem título"}
                         </div>
 
                         {/* Line 2: Company + Platform */}
                         <div className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-secondary">
-                          <span className="editorial-byline truncate text-[12.5px]">
+                          <span className="editorial-byline truncate text-sm">
                             {job.company || "Empresa não informada"}
                           </span>
                           <span className="shrink-0 text-ink-muted" aria-hidden="true">
                             ·
                           </span>
-                          <span className="shrink-0 text-[11px] text-ink-meta">
+                          <span className="shrink-0 text-xs text-ink-meta">
                             {PLATFORM_LABELS[job.source_platform] ?? job.source_platform}
                           </span>
                         </div>
@@ -1049,7 +1049,7 @@ export function JobsPage({
                         {/* Line 3: Subtle status + dot + right-aligned scores */}
                         <div className="mt-1.5 flex items-center justify-between gap-2">
                           <div className="flex min-w-0 items-center gap-2">
-                            <span className="inline-flex items-center gap-1.5 text-[11px] text-ink-secondary">
+                            <span className="inline-flex items-center gap-1.5 text-xs text-ink-secondary">
                               <span
                                 className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`}
                                 aria-hidden="true"
@@ -1059,7 +1059,7 @@ export function JobsPage({
                             {job.has_pdf && (
                               <span
                                 title="Currículo PDF disponível"
-                                className="inline-flex items-center gap-0.5 rounded-[var(--radius-control)] border border-hairline bg-surface-3/70 px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary"
+                                className="inline-flex items-center gap-0.5 rounded-[var(--radius-control)] border border-hairline bg-surface-3/70 px-1.5 py-0.5 text-[0.6875rem] font-medium text-ink-secondary"
                               >
                                 <FileText className="h-2.5 w-2.5 text-accent" />
                                 PDF
@@ -1068,7 +1068,7 @@ export function JobsPage({
                           </div>
 
                           {scoreParts.length > 0 && (
-                            <span className="tabular-nums-mono shrink-0 text-[11px] text-ink-meta">
+                            <span className="tabular-nums-mono shrink-0 text-xs text-ink-meta">
                               {scoreParts.join(" · ")}
                             </span>
                           )}
@@ -1076,7 +1076,7 @@ export function JobsPage({
 
                         {/* Line 4: Optional dates & possible duplicate badge */}
                         {(postedInfo || expiresInfo || duplicateInfo) && (
-                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
                             {postedInfo && (
                               <span
                                 title={postedInfo.tooltip}
@@ -1104,7 +1104,7 @@ export function JobsPage({
                             {duplicateInfo && (
                               <span
                                 title={duplicateInfo.tooltip}
-                                className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/12 px-1.5 py-0.5 text-[10px] font-medium text-status-warn"
+                                className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/12 px-1.5 py-0.5 text-[0.6875rem] font-medium text-status-warn"
                               >
                                 <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
                                 <span>{duplicateInfo.label}</span>
@@ -1121,7 +1121,7 @@ export function JobsPage({
           </div>
 
           {/* Discrete virtualized list footer */}
-          <div className="flex shrink-0 items-center justify-between border-t border-hairline bg-surface-1 px-3.5 py-2 text-[11px] text-ink-meta">
+          <div className="flex shrink-0 items-center justify-between border-t border-hairline bg-surface-1 px-3.5 py-2 text-xs text-ink-meta">
             <span className="tabular-nums-mono">
               Exibindo {jobs.length} de {total} {total === 1 ? "vaga" : "vagas"}
             </span>
@@ -1167,13 +1167,13 @@ export function JobsPage({
                   {detailDuplicateInfo && (
                     <span
                       title={detailDuplicateInfo.tooltip}
-                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/12 px-2 py-0.5 text-[11px] font-medium text-status-warn"
+                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/12 px-2 py-0.5 text-xs font-medium text-status-warn"
                     >
                       <AlertTriangle className="h-3 w-3 shrink-0" />
                       <span>{detailDuplicateInfo.label}</span>
                     </span>
                   )}
-                  <span className="ml-auto hidden font-mono text-[10.5px] text-ink-muted xl:inline">
+                  <span className="ml-auto hidden font-mono text-[0.6875rem] text-ink-muted xl:inline">
                     j/k navegar · o abrir · p PDF
                   </span>
                 </div>
@@ -1181,7 +1181,7 @@ export function JobsPage({
                 {editingMeta ? (
                   <div className="space-y-2 rounded-[var(--radius-control)] border border-accent/40 bg-surface-1 p-3.5">
                     <div>
-                      <label className="mb-1 block text-[10px] font-medium uppercase tracking-wider text-ink-muted">
+                      <label className="mb-1 block text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
                         Título / Cargo
                       </label>
                       <input
@@ -1202,7 +1202,7 @@ export function JobsPage({
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-[10px] font-medium uppercase tracking-wider text-ink-muted">
+                      <label className="mb-1 block text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
                         Empresa (opcional)
                       </label>
                       <input
@@ -1222,7 +1222,7 @@ export function JobsPage({
                       />
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                      <span className="text-[11px] text-ink-muted">
+                      <span className="text-xs text-ink-muted">
                         {detail.status === "TRIAGED_IN"
                           ? "Esse título será usado como headline ao gerar o CV."
                           : "Atualiza o título/empresa salvos no banco de dados."}
@@ -1255,14 +1255,14 @@ export function JobsPage({
                 ) : (
                   <div>
                     <div className="flex items-start justify-between gap-3">
-                      <h2 className="editorial-headline editorial-title-long min-w-0 break-words text-[26px] text-ink-primary lg:text-[32px]">
+                      <h2 className="editorial-headline editorial-title-long min-w-0 break-words text-[1.625rem] text-ink-primary lg:text-[2rem]">
                         {detail.title || "Vaga sem título"}
                       </h2>
                       <button
                         type="button"
                         onClick={startEditingMeta}
                         title="Editar título/cargo e empresa desta vaga"
-                        className="mt-1 inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-accent/50 hover:bg-surface-2 hover:text-ink-primary"
+                        className="mt-1 inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-1 text-xs font-medium text-ink-secondary transition-colors hover:border-accent/50 hover:bg-surface-2 hover:text-ink-primary"
                       >
                         <Pencil className="h-3 w-3" />
                         <span>Editar título</span>
@@ -1308,7 +1308,7 @@ export function JobsPage({
                 {/* Metadata strip */}
                 <div className="grid grid-cols-2 gap-3 border-y border-hairline py-3.5 text-xs sm:grid-cols-4">
                   <div>
-                    <div className="text-[10px] font-medium uppercase tracking-wider text-ink-muted">
+                    <div className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
                       Match Score
                     </div>
                     <div className="tabular-nums-mono mt-0.5 text-sm font-medium text-ink-primary">
@@ -1318,7 +1318,7 @@ export function JobsPage({
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] font-medium uppercase tracking-wider text-ink-muted">
+                    <div className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
                       ATS Score
                     </div>
                     <div className="tabular-nums-mono mt-0.5 text-sm font-medium text-accent">
@@ -1328,7 +1328,7 @@ export function JobsPage({
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] font-medium uppercase tracking-wider text-ink-muted">
+                    <div className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
                       Atualizada em
                     </div>
                     <div className="tabular-nums-mono mt-0.5 text-ink-secondary">
@@ -1336,7 +1336,7 @@ export function JobsPage({
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] font-medium uppercase tracking-wider text-ink-muted">
+                    <div className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
                       Aplicada em
                     </div>
                     <div className="tabular-nums-mono mt-0.5 text-ink-secondary">
@@ -1350,7 +1350,7 @@ export function JobsPage({
                     {detailPostedInfo && (
                       <span
                         title={detailPostedInfo.tooltip}
-                        className="tabular-nums-mono inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1 text-[11px] text-ink-secondary"
+                        className="tabular-nums-mono inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1 text-xs text-ink-secondary"
                       >
                         <Calendar className="h-3 w-3 shrink-0 text-ink-muted" />
                         <span>{detailPostedInfo.label}</span>
@@ -1359,7 +1359,7 @@ export function JobsPage({
                     {detailExpiresInfo && (
                       <span
                         title={detailExpiresInfo.tooltip}
-                        className={`tabular-nums-mono inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 py-1 text-[11px] ${
+                        className={`tabular-nums-mono inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 py-1 text-xs ${
                           detailExpiresInfo.urgency === "expired"
                             ? "border-status-err/35 bg-status-err/12 font-medium text-status-err"
                             : detailExpiresInfo.urgency === "soon"
@@ -1388,7 +1388,7 @@ export function JobsPage({
                     <div className="font-medium text-status-warn">
                       Motivo HITL
                     </div>
-                    <p className="editorial-prose mt-1 whitespace-pre-wrap text-[13px] text-ink-primary">
+                    <p className="editorial-prose mt-1 whitespace-pre-wrap text-sm text-ink-primary">
                       {detail.hitl_reason}
                     </p>
                   </div>
@@ -1409,17 +1409,17 @@ export function JobsPage({
                             {parsedError.code}
                           </span>
                           {parsedError.stageLabel && (
-                            <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-status-err/30 bg-canvas/70 px-1.5 py-0.5 text-[10px] text-ink-secondary">
+                            <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-status-err/30 bg-canvas/70 px-1.5 py-0.5 text-[0.6875rem] text-ink-secondary">
                               {parsedError.stageLabel}
                             </span>
                           )}
                           {parsedError.model && (
-                            <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-hairline-strong bg-canvas/70 px-1.5 py-0.5 text-[10px] text-ink-primary">
+                            <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-hairline-strong bg-canvas/70 px-1.5 py-0.5 text-[0.6875rem] text-ink-primary">
                               {parsedError.model}
                             </span>
                           )}
                         </div>
-                        <p className="mt-1 text-[12.5px] leading-snug text-ink-primary">
+                        <p className="mt-1 text-sm leading-snug text-ink-primary">
                           {parsedError.summary}
                         </p>
                       </div>
@@ -1431,7 +1431,7 @@ export function JobsPage({
                           type="button"
                           disabled={retryingError}
                           onClick={() => void handleRetryFailedJob()}
-                          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-ink-primary transition-colors hover:border-accent/50 hover:bg-surface-3 disabled:opacity-50"
+                          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink-primary transition-colors hover:border-accent/50 hover:bg-surface-3 disabled:opacity-50"
                         >
                           {retryingError ? (
                             <Loader2 className="h-3 w-3 animate-spin text-accent" />
@@ -1445,7 +1445,7 @@ export function JobsPage({
                         <button
                           type="button"
                           onClick={() => onNavigateToSettings("env")}
-                          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2.5 py-1 text-[11px] font-medium text-accent transition-colors hover:bg-accent/20"
+                          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2.5 py-1 text-xs font-medium text-accent transition-colors hover:bg-accent/20"
                         >
                           <SlidersHorizontal className="h-3 w-3" />
                           <span>Trocar modelo</span>
@@ -1455,7 +1455,7 @@ export function JobsPage({
                   </div>
 
                   <details className="border-t border-status-err/20 pt-2">
-                    <summary className="cursor-pointer select-none text-[11px] text-ink-secondary hover:text-ink-primary">
+                    <summary className="cursor-pointer select-none text-xs text-ink-secondary hover:text-ink-primary">
                       Ver detalhes técnicos brutos
                     </summary>
                     <div className="mt-2 space-y-1.5">
@@ -1463,7 +1463,7 @@ export function JobsPage({
                         <button
                           type="button"
                           onClick={() => void handleCopyError()}
-                          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2 py-0.5 text-[10.5px] text-ink-secondary hover:text-ink-primary"
+                          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2 py-0.5 text-[0.6875rem] text-ink-secondary hover:text-ink-primary"
                         >
                           {copiedError ? (
                             <>
@@ -1478,7 +1478,7 @@ export function JobsPage({
                           )}
                         </button>
                       </div>
-                      <pre className="max-h-48 overflow-auto rounded-[var(--radius-control)] border border-hairline bg-canvas p-2.5 font-mono text-[11px] whitespace-pre-wrap text-ink-secondary">
+                      <pre className="max-h-48 overflow-auto rounded-[var(--radius-control)] border border-hairline bg-canvas p-2.5 font-mono text-xs whitespace-pre-wrap text-ink-secondary">
                         {parsedError.raw}
                       </pre>
                     </div>
@@ -1488,7 +1488,7 @@ export function JobsPage({
 
               {/* Unified status control */}
               <section className="border-t border-hairline pt-4">
-                <h3 className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+                <h3 className="text-xs font-medium uppercase tracking-[0.08em] text-ink-secondary">
                   Atualizar Status
                 </h3>
 
@@ -1587,10 +1587,10 @@ export function JobsPage({
                 <section className="editorial-rule space-y-4">
                   {detail.triage_reasoning && (
                     <div>
-                      <h3 className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+                      <h3 className="text-xs font-medium uppercase tracking-[0.08em] text-ink-secondary">
                         Análise da Triagem
                       </h3>
-                      <p className="editorial-prose mt-2 whitespace-pre-wrap text-[13px] text-ink-primary">
+                      <p className="editorial-prose mt-2 whitespace-pre-wrap text-sm text-ink-primary">
                         {detail.triage_reasoning}
                       </p>
                     </div>
@@ -1598,14 +1598,14 @@ export function JobsPage({
 
                   {detail.missing_requirements.length > 0 && (
                     <div className="border-t border-hairline pt-4">
-                      <h3 className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+                      <h3 className="text-xs font-medium uppercase tracking-[0.08em] text-ink-secondary">
                         Requisitos Ausentes ({detail.missing_requirements.length})
                       </h3>
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         {detail.missing_requirements.map((req, idx) => (
                           <span
                             key={`${req}-${idx}`}
-                            className="rounded-[var(--radius-control)] border border-status-warn/30 bg-status-warn/10 px-2 py-0.5 text-[11px] text-status-warn"
+                            className="rounded-[var(--radius-control)] border border-status-warn/30 bg-status-warn/10 px-2 py-0.5 text-xs text-status-warn"
                           >
                             {req}
                           </span>
@@ -1622,7 +1622,7 @@ export function JobsPage({
                   <section className="border-t border-hairline pt-5">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-baseline gap-2.5">
-                        <h3 className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+                        <h3 className="text-xs font-medium uppercase tracking-[0.08em] text-ink-secondary">
                           Detalhes ATS
                         </h3>
                         {parsedAts.overallScore !== null && (
@@ -1636,7 +1636,7 @@ export function JobsPage({
                         <button
                           type="button"
                           onClick={() => setShowAtsJson((v) => !v)}
-                          className={`inline-flex items-center gap-1 rounded-[var(--radius-control)] border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                          className={`inline-flex items-center gap-1 rounded-[var(--radius-control)] border px-2 py-0.5 font-mono text-xs transition-colors ${
                             showAtsJson
                               ? "border-accent/50 bg-accent-subtle text-accent"
                               : "border-hairline bg-surface-2 text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
@@ -1690,14 +1690,14 @@ export function JobsPage({
 
                         {parsedAts.missingKeywords.length > 0 && (
                           <div className="border-t border-hairline pt-3.5">
-                            <div className="text-[11px] font-medium uppercase tracking-wider text-ink-muted">
+                            <div className="text-xs font-medium uppercase tracking-wider text-ink-muted">
                               Keywords Ausentes ({parsedAts.missingKeywords.length})
                             </div>
                             <div className="mt-2 flex flex-wrap gap-1.5">
                               {parsedAts.missingKeywords.map((kw, idx) => (
                                 <span
                                   key={`${kw}-${idx}`}
-                                  className="rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[11px] text-ink-secondary"
+                                  className="rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-xs text-ink-secondary"
                                 >
                                   {kw}
                                 </span>
@@ -1714,10 +1714,10 @@ export function JobsPage({
               <section className="editorial-rule">
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <h3 className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+                    <h3 className="text-xs font-medium uppercase tracking-[0.08em] text-ink-secondary">
                       Descrição da Vaga (JD)
                     </h3>
-                    <span className="tabular-nums-mono text-[10.5px] text-ink-meta">
+                    <span className="tabular-nums-mono text-[0.6875rem] text-ink-meta">
                       {detail.raw_jd_length} caracteres
                     </span>
                   </div>
@@ -1725,7 +1725,7 @@ export function JobsPage({
                     <button
                       type="button"
                       onClick={() => void handleCopyJd()}
-                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1 text-[11px] text-ink-secondary transition-colors hover:border-hairline-strong hover:bg-surface-2 hover:text-ink-primary"
+                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1 text-xs text-ink-secondary transition-colors hover:border-hairline-strong hover:bg-surface-2 hover:text-ink-primary"
                     >
                       {copiedJd ? (
                         <>
@@ -1744,7 +1744,7 @@ export function JobsPage({
 
                 {detail.raw_jd ? (
                   <div className="max-h-[520px] overflow-y-auto border-t border-hairline pt-4">
-                    <div className="editorial-prose whitespace-pre-wrap text-[13px] text-ink-primary">
+                    <div className="editorial-prose whitespace-pre-wrap text-sm text-ink-primary">
                       {detail.raw_jd}
                     </div>
                   </div>

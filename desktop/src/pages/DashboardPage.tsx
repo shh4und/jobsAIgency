@@ -405,10 +405,10 @@ export function DashboardPage({
     return (
       <label key={limit.key} className="block">
         <span className="mb-1 flex items-baseline justify-between gap-2">
-          <span className="font-mono text-[11px] text-ink-secondary">
+          <span className="font-mono text-xs text-ink-secondary">
             {limit.key}
           </span>
-          <span className="tabular-nums-mono text-[10px] text-ink-muted">
+          <span className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
             {limit.min}–{limit.max}
           </span>
         </span>
@@ -430,7 +430,7 @@ export function DashboardPage({
           }`}
         />
         <span
-          className={`mt-1 block text-[10.5px] ${
+          className={`mt-1 block text-[0.6875rem] ${
             error ? "text-status-err-fg" : "text-ink-muted"
           }`}
         >
@@ -444,10 +444,10 @@ export function DashboardPage({
     return (
       <div className="block">
         <span className="mb-1 flex items-baseline justify-between gap-2">
-          <span className="font-mono text-[11px] text-ink-secondary">
+          <span className="font-mono text-xs text-ink-secondary">
             headless
           </span>
-          <span className="text-[10px] text-ink-muted">Chromium</span>
+          <span className="text-[0.6875rem] text-ink-muted">Chromium</span>
         </span>
         <Select
           value={headlessOption}
@@ -460,7 +460,7 @@ export function DashboardPage({
           <option value="true">Headless (oculto)</option>
           <option value="false">Visível (com janela)</option>
         </Select>
-        <span className="mt-1 block text-[10.5px] text-ink-muted">
+        <span className="mt-1 block text-[0.6875rem] text-ink-muted">
           Modo de exibição do navegador na extração de JDs.
         </span>
       </div>
@@ -505,19 +505,19 @@ export function DashboardPage({
             onClick={() => onNavigateToJobs("ALL")}
             className="group flex flex-col justify-between px-4 py-4 text-left transition-colors hover:bg-surface-1/70 sm:border-b sm:border-hairline xl:border-b-0 first:pl-1"
           >
-            <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+            <span className="text-xs font-medium uppercase tracking-[0.08em] text-ink-secondary">
               Total de Vagas
             </span>
             <div className="mt-2 flex items-baseline justify-between gap-2">
               <span className="font-editorial tabular-data text-4xl font-normal tracking-tight text-ink-primary">
                 {loading && !summary ? "…" : totalJobs}
               </span>
-              <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted transition-colors group-hover:text-accent">
+              <span className="inline-flex items-center gap-1 text-xs text-ink-muted transition-colors group-hover:text-accent">
                 Catálogo
                 <ArrowRight className="h-3 w-3" />
               </span>
             </div>
-            <div className="mt-2.5 flex items-center gap-3 text-[11px] text-ink-muted">
+            <div className="mt-2.5 flex items-center gap-3 text-xs text-ink-muted">
               <span>
                 CV Pronto:{" "}
                 <strong className="tabular-nums-mono font-medium text-ink-secondary">
@@ -535,7 +535,7 @@ export function DashboardPage({
 
           {/* Aplicadas Hoje */}
           <div className="flex flex-col justify-between px-4 py-4 sm:border-b sm:border-l sm:border-hairline xl:border-b-0 xl:border-l-0">
-            <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+            <span className="text-xs font-medium uppercase tracking-[0.08em] text-ink-secondary">
               Aplicadas Hoje
             </span>
             <div className="mt-2 flex items-baseline gap-1.5">
@@ -560,7 +560,7 @@ export function DashboardPage({
                   style={{ width: `${dailyPct}%` }}
                 />
               </div>
-              <p className="mt-1.5 text-[11px] text-ink-muted">
+              <p className="mt-1.5 text-xs text-ink-muted">
                 Limite diário configurável no .env
               </p>
             </div>
@@ -572,7 +572,7 @@ export function DashboardPage({
             onClick={onNavigateToHitl}
             className="group flex flex-col justify-between px-4 py-4 text-left transition-colors hover:bg-surface-1/70"
           >
-            <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+            <span className="text-xs font-medium uppercase tracking-[0.08em] text-ink-secondary">
               Pendentes HITL
             </span>
             <div className="mt-2 flex items-baseline justify-between gap-2">
@@ -584,7 +584,7 @@ export function DashboardPage({
                 {loading && !summary ? "…" : hitlPending}
               </span>
               <span
-                className={`inline-flex items-center gap-1 text-[11px] transition-colors ${
+                className={`inline-flex items-center gap-1 text-xs transition-colors ${
                   hitlPending > 0
                     ? "text-status-warn group-hover:text-ink-primary"
                     : "text-ink-muted group-hover:text-ink-secondary"
@@ -594,7 +594,7 @@ export function DashboardPage({
                 <ArrowRight className="h-3 w-3" />
               </span>
             </div>
-            <p className="mt-2.5 text-[11px] text-ink-muted">
+            <p className="mt-2.5 text-xs text-ink-muted">
               {hitlPending > 0
                 ? "Vagas aguardando revisão manual"
                 : "Nenhuma pendência humana no momento"}
@@ -603,16 +603,16 @@ export function DashboardPage({
 
           {/* Média Match & ATS */}
           <div className="flex flex-col justify-between px-4 py-4 sm:border-l sm:border-hairline xl:border-l-0">
-            <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+            <span className="text-xs font-medium uppercase tracking-[0.08em] text-ink-secondary">
               Média Match &amp; ATS
             </span>
             <div className="mt-2 space-y-2.5">
               <div>
                 <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-[11px] text-ink-muted">Match</span>
+                  <span className="text-xs text-ink-muted">Match</span>
                   <span className="tabular-nums-mono text-sm font-medium text-ink-primary">
                     {formatScore(summary?.avg_match_score)}
-                    <span className="text-[11px] font-normal text-ink-muted">
+                    <span className="text-xs font-normal text-ink-muted">
                       {" "}
                       / 100
                     </span>
@@ -628,10 +628,10 @@ export function DashboardPage({
 
               <div>
                 <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-[11px] text-ink-muted">ATS</span>
+                  <span className="text-xs text-ink-muted">ATS</span>
                   <span className="tabular-nums-mono text-sm font-medium text-ink-primary">
                     {formatScore(summary?.avg_ats_score)}
-                    <span className="text-[11px] font-normal text-ink-muted">
+                    <span className="text-xs font-normal text-ink-muted">
                       {" "}
                       / 100
                     </span>
@@ -656,7 +656,7 @@ export function DashboardPage({
                 <h2 className="font-sans text-xl font-semibold tracking-tight text-ink-primary">
                   Funil do Pipeline
                 </h2>
-                <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-[11px] text-ink-secondary">
+                <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-xs text-ink-secondary">
                   {activeFlowTotal} ativas de {totalJobs}
                 </span>
               </div>
@@ -718,9 +718,9 @@ export function DashboardPage({
             return (
               <div
                 aria-label="Taxas de passagem do funil"
-                className="flex flex-wrap items-center gap-x-2 gap-y-1 border-y border-hairline/70 bg-surface-1/50 px-3 py-2 text-[11px] text-ink-secondary"
+                className="flex flex-wrap items-center gap-x-2 gap-y-1 border-y border-hairline/70 bg-surface-1/50 px-3 py-2 text-xs text-ink-secondary"
               >
-                <span className="text-[10px] font-medium uppercase tracking-[0.08em] text-ink-muted">
+                <span className="text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
                   Passagem
                 </span>
                 <span className="tabular-nums-mono text-ink-primary">
@@ -776,7 +776,7 @@ export function DashboardPage({
                       <span
                         className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`}
                       />
-                      <span className="truncate text-[11px] font-medium text-ink-secondary group-hover:text-ink-primary">
+                      <span className="truncate text-xs font-medium text-ink-secondary group-hover:text-ink-primary">
                         {meta.shortLabel}
                       </span>
                     </div>
@@ -784,7 +784,7 @@ export function DashboardPage({
                       <span className="tabular-nums-mono text-xl font-medium text-ink-primary">
                         {count}
                       </span>
-                      <span className="tabular-nums-mono text-[10.5px] text-ink-muted">
+                      <span className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
                         {pct}%
                       </span>
                     </div>
@@ -795,7 +795,7 @@ export function DashboardPage({
 
             {/* Archive / Exceptions compact links */}
             <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-hairline pt-3 xl:border-l xl:border-t-0 xl:pl-5 xl:pt-0">
-              <span className="text-[10.5px] font-medium uppercase tracking-wider text-ink-muted">
+              <span className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
                 Arquivo
               </span>
               {ARCHIVE_FUNNEL_STATUSES.map((status) => {
@@ -813,7 +813,7 @@ export function DashboardPage({
                       className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`}
                     />
                     <span>{meta.shortLabel}</span>
-                    <span className="tabular-nums-mono text-[11px] text-ink-muted">
+                    <span className="tabular-nums-mono text-xs text-ink-muted">
                       ({count})
                     </span>
                   </button>
@@ -932,10 +932,10 @@ export function DashboardPage({
                           </span>
                         )}
                       </div>
-                      <span className="mt-1 font-mono text-[10px] text-ink-muted">
+                      <span className="mt-1 font-mono text-[0.6875rem] text-ink-muted">
                         {cfg.step}
                       </span>
-                      <span className="mt-1 text-[11px] leading-snug text-ink-secondary">
+                      <span className="mt-1 text-xs leading-snug text-ink-secondary">
                         {cfg.description}
                       </span>
                     </button>
@@ -954,11 +954,11 @@ export function DashboardPage({
                     <span className="text-xs font-semibold text-ink-primary">
                       Parâmetros — {selectedStepConfig.label}
                     </span>
-                    <span className="rounded-[var(--radius-control)] border border-hairline bg-canvas px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                    <span className="rounded-[var(--radius-control)] border border-hairline bg-canvas px-1.5 py-0.5 font-mono text-[0.6875rem] text-ink-muted">
                       {selectedStepConfig.step}
                     </span>
                   </div>
-                  <span className="text-[11px] text-ink-muted">
+                  <span className="text-xs text-ink-muted">
                     {hasNumericErrors
                       ? "Corrija os valores fora dos limites para executar."
                       : "Campos vazios usam o padrão do .env"}
@@ -1028,14 +1028,14 @@ export function DashboardPage({
                               disabled={isRunning}
                               className="h-3.5 w-3.5"
                             />
-                            <span className="font-mono text-[11px]">{label}</span>
+                            <span className="font-mono text-xs">{label}</span>
                           </label>
                         ))}
                       </div>
                       {autoSubmit && (
                         <div
                           role="alert"
-                          className="flex items-start gap-2 rounded-[var(--radius-control)] border border-status-warn/40 bg-status-warn/12 px-3 py-2 text-[11.5px] text-status-warn"
+                          className="flex items-start gap-2 rounded-[var(--radius-control)] border border-status-warn/40 bg-status-warn/12 px-3 py-2 text-xs text-status-warn"
                         >
                           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                           <span>
@@ -1051,7 +1051,7 @@ export function DashboardPage({
                   {selectedStep === "pipeline" && (
                     <div className="space-y-4">
                       <div className="space-y-2.5">
-                        <div className="text-[10.5px] font-medium uppercase tracking-wider text-ink-muted">
+                        <div className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
                           Ingestão de E-mails (ingest)
                         </div>
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1063,7 +1063,7 @@ export function DashboardPage({
                       </div>
 
                       <div className="space-y-2.5 border-t border-hairline pt-3.5">
-                        <div className="text-[10.5px] font-medium uppercase tracking-wider text-ink-muted">
+                        <div className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
                           Coleta de JDs, Triagem e Geração de CVs (fetch-jd → triage → build-cv)
                         </div>
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -1092,7 +1092,7 @@ export function DashboardPage({
                 <button
                   type="button"
                   onClick={() => onNavigateToSession(activeOrLastRun.session_id!)}
-                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-1 font-mono text-[10.5px] text-ink-secondary transition-colors hover:border-hairline-strong hover:text-ink-primary"
+                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-1 font-mono text-[0.6875rem] text-ink-secondary transition-colors hover:border-hairline-strong hover:text-ink-primary"
                 >
                   <TerminalSquare className="h-3 w-3" />
                   <span>Ver sessão</span>
@@ -1105,19 +1105,19 @@ export function DashboardPage({
                 <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4 space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <span className="text-[10.5px] font-medium uppercase tracking-wider text-ink-muted">
+                      <span className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
                         Última sessão salva em disco
                       </span>
                       <div className="mt-1 truncate font-mono text-xs font-medium text-ink-primary">
                         {lastPersistedSession.session_id}
                       </div>
                     </div>
-                    <span className="tabular-nums-mono shrink-0 text-[11px] text-ink-muted">
+                    <span className="tabular-nums-mono shrink-0 text-xs text-ink-muted">
                       {formatEpochDateTime(lastPersistedSession.modified_at)}
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-4 border-t border-hairline pt-2.5 text-[11px] text-ink-secondary">
+                  <div className="flex flex-wrap items-center gap-4 border-t border-hairline pt-2.5 text-xs text-ink-secondary">
                     <span className="tabular-nums-mono">
                       {lastPersistedSession.line_count} linhas de log
                     </span>
@@ -1144,7 +1144,7 @@ export function DashboardPage({
                   <p className="mt-2 text-xs font-medium text-ink-secondary">
                     Nenhuma execução registrada ainda
                   </p>
-                  <p className="mt-1 max-w-[36ch] text-[11.5px] text-ink-muted">
+                  <p className="mt-1 max-w-[36ch] text-xs text-ink-muted">
                     Dispare uma etapa ao lado para acompanhar o relatório em tempo real.
                   </p>
                 </div>
@@ -1158,24 +1158,24 @@ export function DashboardPage({
                         {activeOrLastRun.step}
                       </span>
                       <span
-                        className={`rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[10px] font-medium ${formatTaskStatus(activeOrLastRun.status).className}`}
+                        className={`rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[0.6875rem] font-medium ${formatTaskStatus(activeOrLastRun.status).className}`}
                       >
                         {formatTaskStatus(activeOrLastRun.status).label}
                       </span>
                     </div>
-                    <span className="tabular-nums-mono text-[11px] text-ink-muted">
+                    <span className="tabular-nums-mono text-xs text-ink-muted">
                       {formatDateTime(activeOrLastRun.started_at)}
                     </span>
                   </div>
 
                   {activeOrLastRun.finished_at && (
-                    <div className="tabular-nums-mono mt-1 text-[11px] text-ink-muted">
+                    <div className="tabular-nums-mono mt-1 text-xs text-ink-muted">
                       Finalizado: {formatDateTime(activeOrLastRun.finished_at)}
                     </div>
                   )}
 
                   {activeOrLastRun.error && (
-                    <div className="mt-3 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 p-2.5 font-mono text-[11px] text-status-err-fg">
+                    <div className="mt-3 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 p-2.5 font-mono text-xs text-status-err-fg">
                       {activeOrLastRun.error}
                     </div>
                   )}
@@ -1183,7 +1183,7 @@ export function DashboardPage({
                   {activeOrLastRun.report &&
                     Object.keys(activeOrLastRun.report).length > 0 && (
                       <div className="mt-3">
-                        <div className="mb-1.5 text-[10.5px] font-medium uppercase tracking-wider text-ink-muted">
+                        <div className="mb-1.5 text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
                           Relatório
                         </div>
                         <EditorialJsonView
@@ -1197,7 +1197,7 @@ export function DashboardPage({
                 {/* Recent history list */}
                 {pipeline && pipeline.recent.length > 1 && (
                   <div>
-                    <div className="mb-2 text-[10.5px] font-medium uppercase tracking-wider text-ink-muted">
+                    <div className="mb-2 text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
                       Execuções Recentes
                     </div>
                     <div className="divide-y divide-hairline border-y border-hairline">
@@ -1209,17 +1209,17 @@ export function DashboardPage({
                             className="flex items-center justify-between gap-2 py-2 text-xs"
                           >
                             <div className="flex min-w-0 items-center gap-2">
-                              <span className="font-mono text-[11px] font-medium text-ink-primary">
+                              <span className="font-mono text-xs font-medium text-ink-primary">
                                 {run.step}
                               </span>
                               <span
-                                className={`rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[9.5px] font-medium ${badge.className}`}
+                                className={`rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[0.6875rem] font-medium ${badge.className}`}
                               >
                                 {badge.label}
                               </span>
                             </div>
                             <div className="flex items-center gap-2.5">
-                              <span className="tabular-nums-mono text-[10.5px] text-ink-muted">
+                              <span className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
                                 {formatDateTime(run.started_at)}
                               </span>
                               {run.session_id && (
@@ -1228,7 +1228,7 @@ export function DashboardPage({
                                   onClick={() =>
                                     onNavigateToSession(run.session_id!)
                                   }
-                                  className="text-[11px] text-accent hover:underline"
+                                  className="text-xs text-accent hover:underline"
                                 >
                                   Logs
                                 </button>

@@ -412,7 +412,7 @@ export function CostsPage({
         {/* Top KPI Strip */}
         <section className="grid grid-cols-1 border-b border-hairline pb-6 sm:grid-cols-2 xl:grid-cols-4 xl:divide-x xl:divide-hairline">
           <div className="flex flex-col justify-between px-4 py-3 first:pl-1">
-            <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+            <span className="text-xs font-medium uppercase tracking-[0.08em] text-ink-secondary">
               Hoje ($)
             </span>
             <div className="mt-2 flex items-baseline gap-2">
@@ -420,13 +420,13 @@ export function CostsPage({
                 {loading && !summary ? "…" : formatUsd4(summary?.today_usd)}
               </span>
             </div>
-            <p className="mt-2 text-[11px] text-ink-muted">
+            <p className="mt-2 text-xs text-ink-muted">
               Consumo acumulado no dia atual (UTC)
             </p>
           </div>
 
           <div className="flex flex-col justify-between px-4 py-3 sm:border-l sm:border-hairline xl:border-l-0">
-            <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+            <span className="text-xs font-medium uppercase tracking-[0.08em] text-ink-secondary">
               Últimos 7 dias ($)
             </span>
             <div className="mt-2 flex items-baseline gap-2">
@@ -434,13 +434,13 @@ export function CostsPage({
                 {loading && !summary ? "…" : formatUsd4(summary?.week_usd)}
               </span>
             </div>
-            <p className="mt-2 text-[11px] text-ink-muted">
+            <p className="mt-2 text-xs text-ink-muted">
               Janela móvel dos últimos 7 dias
             </p>
           </div>
 
           <div className="flex flex-col justify-between px-4 py-3">
-            <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+            <span className="text-xs font-medium uppercase tracking-[0.08em] text-ink-secondary">
               Últimos 30 dias ($)
             </span>
             <div className="mt-2 flex items-baseline gap-2">
@@ -448,13 +448,13 @@ export function CostsPage({
                 {loading && !summary ? "…" : formatUsd4(summary?.month_usd)}
               </span>
             </div>
-            <p className="mt-2 text-[11px] text-ink-muted">
+            <p className="mt-2 text-xs text-ink-muted">
               Janela móvel dos últimos 30 dias
             </p>
           </div>
 
           <div className="flex flex-col justify-between px-4 py-3 sm:border-l sm:border-hairline xl:border-l-0">
-            <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+            <span className="text-xs font-medium uppercase tracking-[0.08em] text-ink-secondary">
               Total Filtrado ($)
             </span>
             <div className="mt-2 flex items-baseline gap-2">
@@ -462,7 +462,7 @@ export function CostsPage({
                 {loading && !summary ? "…" : formatUsd4(summary?.total_usd)}
               </span>
             </div>
-            <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-ink-muted">
+            <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-ink-muted">
               <span className="tabular-nums-mono">
                 <strong className="font-medium text-ink-secondary">
                   {formatInt(summary?.total_calls)}
@@ -482,7 +482,7 @@ export function CostsPage({
           <div className="flex flex-wrap items-end justify-between gap-3">
             {/* Quick Range Buttons */}
             <div className="space-y-1.5">
-              <span className="block text-[10.5px] font-medium uppercase tracking-[0.08em] text-ink-muted">
+              <span className="block text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
                 Período rápido
               </span>
               <div className="inline-flex items-center rounded-[var(--radius-control)] border border-hairline bg-canvas p-0.5">
@@ -514,7 +514,7 @@ export function CostsPage({
             {/* Custom date_from / date_to */}
             <div className="flex flex-wrap items-end gap-2">
               <label className="space-y-1">
-                <span className="flex items-center gap-1 text-[10.5px] font-medium uppercase tracking-[0.08em] text-ink-muted">
+                <span className="flex items-center gap-1 text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
                   <Calendar className="h-3 w-3" />
                   De
                 </span>
@@ -532,7 +532,7 @@ export function CostsPage({
               </label>
 
               <label className="space-y-1">
-                <span className="flex items-center gap-1 text-[10.5px] font-medium uppercase tracking-[0.08em] text-ink-muted">
+                <span className="flex items-center gap-1 text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
                   <Calendar className="h-3 w-3" />
                   Até
                 </span>
@@ -552,7 +552,7 @@ export function CostsPage({
 
             {/* Model filter */}
             <div className="min-w-[180px] space-y-1">
-              <span className="block text-[10.5px] font-medium uppercase tracking-[0.08em] text-ink-muted">
+              <span className="block text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
                 Modelo
               </span>
               <Select
@@ -575,7 +575,7 @@ export function CostsPage({
 
             {/* Stage filter */}
             <div className="min-w-[150px] space-y-1">
-              <span className="block text-[10.5px] font-medium uppercase tracking-[0.08em] text-ink-muted">
+              <span className="block text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
                 Etapa
               </span>
               <Select
@@ -598,7 +598,7 @@ export function CostsPage({
 
             {/* Group By toggle */}
             <div className="space-y-1.5">
-              <span className="block text-[10.5px] font-medium uppercase tracking-[0.08em] text-ink-muted">
+              <span className="block text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
                 Agrupamento
               </span>
               <div className="inline-flex items-center rounded-[var(--radius-control)] border border-hairline bg-canvas p-0.5">
@@ -637,7 +637,7 @@ export function CostsPage({
                 Evolução de Gastos ({groupBy === "day" ? "Diário" : groupBy === "week" ? "Semanal" : "Mensal"})
               </h3>
             </div>
-            <div className="tabular-nums-mono flex flex-wrap items-center gap-3 text-[11px] text-ink-muted">
+            <div className="tabular-nums-mono flex flex-wrap items-center gap-3 text-xs text-ink-muted">
               {(summary?.series ?? []).length > 0 && (
                 <span className="inline-flex items-center gap-1.5 text-ink-secondary">
                   <span
@@ -661,7 +661,7 @@ export function CostsPage({
           ) : (
             <div className="editorial-grid px-4 py-3">
               {/* Column labels */}
-              <div className="mb-2 grid grid-cols-[100px_1fr_84px_82px_68px] items-center gap-3 border-b border-hairline pb-1.5 text-[10px] font-medium uppercase tracking-[0.08em] text-ink-muted">
+              <div className="mb-2 grid grid-cols-[100px_1fr_84px_82px_68px] items-center gap-3 border-b border-hairline pb-1.5 text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
                 <span>Período</span>
                 <span>Distribuição</span>
                 <span className="text-right">Custo</span>
@@ -681,7 +681,7 @@ export function CostsPage({
                       key={pt.bucket}
                       className="grid grid-cols-[100px_1fr_84px_82px_68px] items-center gap-3 text-xs"
                     >
-                      <span className="tabular-nums-mono text-[11.5px] text-ink-secondary">
+                      <span className="tabular-nums-mono text-xs text-ink-secondary">
                         {pt.bucket}
                       </span>
                       <div className="relative flex h-4 items-center">
@@ -700,13 +700,13 @@ export function CostsPage({
                           />
                         )}
                       </div>
-                      <span className="tabular-nums-mono text-right text-[11.5px] font-medium text-ink-primary">
+                      <span className="tabular-nums-mono text-right text-xs font-medium text-ink-primary">
                         {formatUsd4(pt.cost_usd)}
                       </span>
-                      <span className="tabular-nums-mono text-right text-[11px] text-ink-secondary">
+                      <span className="tabular-nums-mono text-right text-xs text-ink-secondary">
                         {formatUsd4(costPerCall)}
                       </span>
-                      <span className="tabular-nums-mono text-right text-[11px] text-ink-muted">
+                      <span className="tabular-nums-mono text-right text-xs text-ink-muted">
                         {pt.calls} call{pt.calls === 1 ? "" : "s"}
                       </span>
                     </div>
@@ -750,11 +750,11 @@ export function CostsPage({
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <div className="flex items-center gap-2">
                           <span
-                            className={`rounded-[var(--radius-control)] border px-1.5 py-0.5 font-mono text-[10.5px] font-medium ${meta.badgeClass}`}
+                            className={`rounded-[var(--radius-control)] border px-1.5 py-0.5 font-mono text-[0.6875rem] font-medium ${meta.badgeClass}`}
                           >
                             {stageName}
                           </span>
-                          <span className="tabular-nums-mono text-[11px] text-ink-muted">
+                          <span className="tabular-nums-mono text-xs text-ink-muted">
                             {formatInt(row.calls)} chamadas ·{" "}
                             {formatInt(row.input_tokens)} in /{" "}
                             {formatInt(row.output_tokens)} out
@@ -764,7 +764,7 @@ export function CostsPage({
                           <span className="tabular-nums-mono font-medium text-ink-primary">
                             {formatUsd4(row.cost_usd)}
                           </span>
-                          <span className="tabular-nums-mono text-[10.5px] text-ink-muted">
+                          <span className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
                             {share}%
                           </span>
                         </div>
@@ -812,12 +812,12 @@ export function CostsPage({
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <div className="min-w-0 flex-1">
                           <div
-                            className="truncate font-mono text-[11.5px] font-medium text-ink-primary"
+                            className="truncate font-mono text-xs font-medium text-ink-primary"
                             title={modelName}
                           >
                             {modelName}
                           </div>
-                          <div className="tabular-nums-mono text-[10.5px] text-ink-muted">
+                          <div className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
                             {formatInt(row.calls)} chamadas ·{" "}
                             {formatInt(row.input_tokens)} in /{" "}
                             {formatInt(row.output_tokens)} out
@@ -827,7 +827,7 @@ export function CostsPage({
                           <span className="tabular-nums-mono font-medium text-ink-primary">
                             {formatUsd4(row.cost_usd)}
                           </span>
-                          <span className="tabular-nums-mono text-[10.5px] text-ink-muted">
+                          <span className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
                             {share}%
                           </span>
                         </div>
@@ -857,7 +857,7 @@ export function CostsPage({
                 Chamadas LLM individuais registradas no banco local
               </p>
             </div>
-            <span className="tabular-nums-mono text-[11px] text-ink-secondary">
+            <span className="tabular-nums-mono text-xs text-ink-secondary">
               {formatInt(totalEvents)} evento{totalEvents === 1 ? "" : "s"}
             </span>
           </div>
@@ -865,7 +865,7 @@ export function CostsPage({
           <div className="editorial-grid overflow-x-auto">
             <table className="w-full border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-hairline bg-surface-2/40 text-[10.5px] font-medium uppercase tracking-[0.06em] text-ink-muted">
+                <tr className="border-b border-hairline bg-surface-2/40 text-[0.6875rem] font-medium uppercase tracking-[0.06em] text-ink-muted">
                   <th className="px-4 py-2.5">Data / Hora</th>
                   <th className="px-3 py-2.5">Etapa</th>
                   <th className="px-3 py-2.5">Evento</th>
@@ -894,12 +894,12 @@ export function CostsPage({
                         key={evt.id}
                         className="transition-colors hover:bg-surface-2/35"
                       >
-                        <td className="tabular-nums-mono whitespace-nowrap px-4 py-2 text-[11px] text-ink-meta">
+                        <td className="tabular-nums-mono whitespace-nowrap px-4 py-2 text-xs text-ink-meta">
                           {formatEventTimestamp(evt.ts)}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2">
                           <span
-                            className={`inline-flex rounded-[var(--radius-control)] border px-1.5 py-0.5 font-mono text-[10px] font-medium ${stageMeta.badgeClass}`}
+                            className={`inline-flex rounded-[var(--radius-control)] border px-1.5 py-0.5 font-mono text-[0.6875rem] font-medium ${stageMeta.badgeClass}`}
                           >
                             {evt.stage}
                           </span>
@@ -915,7 +915,7 @@ export function CostsPage({
                             <button
                               type="button"
                               onClick={() => onNavigateToSession(evt.session_id!)}
-                              className="mt-0.5 inline-flex items-center gap-1 font-mono text-[10px] text-ink-muted hover:text-accent"
+                              className="mt-0.5 inline-flex items-center gap-1 font-mono text-[0.6875rem] text-ink-muted hover:text-accent"
                               title={`Abrir sessão ${evt.session_id}`}
                             >
                               <TerminalSquare className="h-2.5 w-2.5" />
@@ -923,10 +923,10 @@ export function CostsPage({
                             </button>
                           )}
                         </td>
-                        <td className="max-w-[220px] truncate px-3 py-2 font-mono text-[11px] text-ink-secondary">
+                        <td className="max-w-[220px] truncate px-3 py-2 font-mono text-xs text-ink-secondary">
                           {evt.model || "—"}
                         </td>
-                        <td className="tabular-nums-mono whitespace-nowrap px-3 py-2 text-right text-[11px] text-ink-meta">
+                        <td className="tabular-nums-mono whitespace-nowrap px-3 py-2 text-right text-xs text-ink-meta">
                           {evt.input_tokens !== null || evt.output_tokens !== null
                             ? `${formatInt(evt.input_tokens)} / ${formatInt(evt.output_tokens)}`
                             : "—"}
@@ -944,7 +944,7 @@ export function CostsPage({
 
           {totalEvents > EVENTS_PAGE_SIZE && (
             <div className="flex items-center justify-between border-t border-hairline bg-surface-1 px-4 py-2.5 text-xs text-ink-secondary">
-              <span className="tabular-nums-mono text-[11px]">
+              <span className="tabular-nums-mono text-xs">
                 Exibindo {eventsOffset + 1}–{eventsOffset + events.length} de{" "}
                 {formatInt(totalEvents)}
               </span>

@@ -243,7 +243,7 @@ export function PdfViewer({
     >
       <div className="flex items-center justify-end gap-1.5 border-b border-hairline bg-surface-1 px-3 py-1.5">
         {pageCount > 0 && (
-          <span className="tabular-nums-mono mr-auto text-[10.5px] text-ink-meta">
+          <span className="tabular-nums-mono mr-auto text-[0.6875rem] text-ink-meta">
             {pageCount} página{pageCount === 1 ? "" : "s"}
           </span>
         )}
@@ -252,7 +252,7 @@ export function PdfViewer({
           onClick={handleFitWidth}
           aria-pressed={zoomMode === "fit-width"}
           title="Ajustar à largura disponível"
-          className={`inline-flex items-center gap-1 rounded-[var(--radius-control)] border px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+          className={`inline-flex items-center gap-1 rounded-[var(--radius-control)] border px-2 py-0.5 text-[0.6875rem] font-medium transition-colors ${
             zoomMode === "fit-width"
               ? "border-accent/50 bg-accent-subtle text-accent"
               : "border-hairline bg-surface-2 text-ink-secondary hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary"
@@ -270,7 +270,7 @@ export function PdfViewer({
         >
           <Minus className="h-3 w-3" />
         </button>
-        <span className="tabular-nums-mono w-10 text-center text-[10.5px] text-ink-secondary">
+        <span className="tabular-nums-mono w-10 text-center text-[0.6875rem] text-ink-secondary">
           {Math.round(effectiveScale * 100)}%
         </span>
         <button

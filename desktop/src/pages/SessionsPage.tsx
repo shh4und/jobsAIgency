@@ -760,7 +760,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                 </button>
               )}
             </div>
-            <div className="mt-2 flex items-center justify-between text-[11px] text-ink-meta">
+            <div className="mt-2 flex items-center justify-between text-xs text-ink-meta">
               <span className="tabular-data">
                 {filteredSessions.length} de {sessions.length} sessões
               </span>
@@ -783,7 +783,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                     <button
                       type="button"
                       onClick={() => void fetchSessions()}
-                      className="mt-2 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/15 px-2 py-0.5 text-[11px] font-medium text-ink-primary hover:bg-status-err/25"
+                      className="mt-2 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/15 px-2 py-0.5 text-xs font-medium text-ink-primary hover:bg-status-err/25"
                     >
                       Tentar novamente
                     </button>
@@ -813,7 +813,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                       ? "Nenhuma sessão registrada ainda"
                       : "Nenhuma sessão corresponde ao filtro"}
                   </p>
-                  <p className="mt-1 text-[11px] text-ink-muted">
+                  <p className="mt-1 text-xs text-ink-muted">
                     Execute uma etapa do pipeline para gerar logs e snapshots.
                   </p>
                 </div>
@@ -840,7 +840,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span
-                        className={`tabular-data truncate text-[12.5px] font-medium ${
+                        className={`tabular-data truncate text-sm font-medium ${
                           isSelected ? "text-ink-primary" : "text-ink-primary/90"
                         }`}
                         title={session.session_id}
@@ -848,7 +848,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                         {header.title}
                       </span>
                       {isActive && (
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-status-ok/35 bg-status-ok/12 px-1.5 py-0.5 text-[10px] font-medium text-status-ok">
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-status-ok/35 bg-status-ok/12 px-1.5 py-0.5 text-[0.6875rem] font-medium text-status-ok">
                           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-status-ok" />
                           Ativa
                         </span>
@@ -857,14 +857,14 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
 
                     {header.isParsed && (
                       <div
-                        className="mt-0.5 truncate font-mono text-[10.5px] text-ink-muted"
+                        className="mt-0.5 truncate font-mono text-[0.6875rem] text-ink-muted"
                         title={session.session_id}
                       >
                         {session.session_id}
                       </div>
                     )}
 
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-meta">
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-meta">
                       <span className="tabular-nums-mono inline-flex items-center gap-1">
                         <FileText className="h-3 w-3 text-ink-muted" />
                         {session.line_count.toLocaleString("pt-BR")} linhas
@@ -886,14 +886,14 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                         session.cost_usd > 0 && (
                           <span
                             title={`Custo total da sessão: $${session.cost_usd.toFixed(6)} USD`}
-                            className="tabular-nums-mono ml-auto rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-status-ok-fg"
+                            className="tabular-nums-mono ml-auto rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-status-ok-fg"
                           >
                             {formatEventCostUsd(session.cost_usd)}
                           </span>
                         )}
                     </div>
 
-                    <div className="mt-1 flex items-center gap-1 text-[10.5px] text-ink-muted">
+                    <div className="mt-1 flex items-center gap-1 text-[0.6875rem] text-ink-muted">
                       <Clock className="h-2.5 w-2.5" />
                       <span className="tabular-nums-mono">
                         {formatModifiedAt(session.modified_at)}
@@ -932,7 +932,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                         {selectedHeader?.title ?? selectedSessionId}
                       </h2>
                       {activeSessionId === selectedSessionId && (
-                        <span className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-ok/35 bg-status-ok/12 px-2 py-0.5 text-[10px] font-medium text-status-ok">
+                        <span className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-ok/35 bg-status-ok/12 px-2 py-0.5 text-[0.6875rem] font-medium text-status-ok">
                           <Activity className="h-3 w-3" />
                           Ativa
                         </span>
@@ -947,13 +947,13 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                         selectedSummary.cost_usd > 0 && (
                           <span
                             title={`Custo total registrado na sessão: $${selectedSummary.cost_usd.toFixed(6)} USD`}
-                            className="tabular-nums-mono inline-flex items-center rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-2 py-0.5 text-[11px] font-medium text-status-ok-fg"
+                            className="tabular-nums-mono inline-flex items-center rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-2 py-0.5 text-xs font-medium text-status-ok-fg"
                           >
                             {formatEventCostUsd(selectedSummary.cost_usd)}
                           </span>
                         )}
                     </div>
-                    <div className="mt-0.5 truncate font-mono text-[10.5px] text-ink-muted">
+                    <div className="mt-0.5 truncate font-mono text-[0.6875rem] text-ink-muted">
                       {selectedSessionId}
                     </div>
                   </div>
@@ -984,10 +984,10 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                   >
                     <FileText className="h-3.5 w-3.5" />
                     <span>Logs</span>
-                    <code className="text-[10.5px] text-ink-muted">
+                    <code className="text-[0.6875rem] text-ink-muted">
                       session.jsonl
                     </code>
-                    <span className="tabular-nums-mono rounded-[var(--radius-control)] bg-surface-2 px-1.5 py-0.5 text-[10.5px] text-ink-secondary">
+                    <span className="tabular-nums-mono rounded-[var(--radius-control)] bg-surface-2 px-1.5 py-0.5 text-[0.6875rem] text-ink-secondary">
                       {totalLines.toLocaleString("pt-BR")}
                     </span>
                   </button>
@@ -1003,10 +1003,10 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                   >
                     <FileJson className="h-3.5 w-3.5" />
                     <span>Artefatos</span>
-                    <code className="text-[10.5px] text-ink-muted">
+                    <code className="text-[0.6875rem] text-ink-muted">
                       pages/*.json
                     </code>
-                    <span className="tabular-nums-mono rounded-[var(--radius-control)] bg-surface-2 px-1.5 py-0.5 text-[10.5px] text-ink-secondary">
+                    <span className="tabular-nums-mono rounded-[var(--radius-control)] bg-surface-2 px-1.5 py-0.5 text-[0.6875rem] text-ink-secondary">
                       {detail?.artifacts.length ?? 0}
                     </span>
                   </button>
@@ -1022,7 +1022,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                   <button
                     type="button"
                     onClick={handleRefreshDetail}
-                    className="shrink-0 rounded-[var(--radius-control)] border border-status-err/40 px-2 py-0.5 text-[11px] font-medium text-ink-primary hover:bg-status-err/20"
+                    className="shrink-0 rounded-[var(--radius-control)] border border-status-err/40 px-2 py-0.5 text-xs font-medium text-ink-primary hover:bg-status-err/20"
                   >
                     Tentar novamente
                   </button>
@@ -1042,14 +1042,14 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                             key={lvl}
                             type="button"
                             onClick={() => setLevelFilter(lvl)}
-                            className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-1 text-[11px] font-medium transition-colors ${
+                            className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-1 text-xs font-medium transition-colors ${
                               selected
                                 ? "border-accent/50 bg-accent-subtle text-ink-primary"
                                 : "border-hairline bg-surface-1 text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
                             }`}
                           >
                             <span>{lvl}</span>
-                            <span className="tabular-nums-mono text-[10.5px] text-ink-meta">
+                            <span className="tabular-nums-mono text-[0.6875rem] text-ink-meta">
                               {levelCounts[lvl]}
                             </span>
                           </button>
@@ -1058,7 +1058,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
 
                       <label
                         title="Oculta loggers de transporte ruidosos (websockets, cdp_use, httpx, httpcore, urllib3)"
-                        className={`ml-1 inline-flex cursor-pointer select-none items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-1 text-[11px] transition-colors ${
+                        className={`ml-1 inline-flex cursor-pointer select-none items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-1 text-xs transition-colors ${
                           hideTransportNoise
                             ? "border-accent/40 bg-accent-subtle/60 text-ink-primary"
                             : "border-hairline bg-surface-1 text-ink-secondary hover:border-hairline-strong"
@@ -1072,7 +1072,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                         />
                         <span>Ocultar WebSocket/CDP</span>
                         {hideTransportNoise && transportNoiseCount > 0 && (
-                          <span className="tabular-nums-mono text-[10px] text-ink-muted">
+                          <span className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
                             ({transportNoiseCount} ocult.)
                           </span>
                         )}
@@ -1169,33 +1169,33 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                                 }`}
                               >
                                 <span
-                                  className="tabular-nums-mono w-[82px] shrink-0 text-[11px] text-ink-meta"
+                                  className="tabular-nums-mono w-[82px] shrink-0 text-xs text-ink-meta"
                                   title={ts.full}
                                 >
                                   {ts.short}
                                 </span>
 
                                 <span
-                                  className={`tabular-nums-mono inline-flex w-[58px] shrink-0 justify-center rounded-[var(--radius-control)] border px-1 py-0.5 text-[10px] font-medium leading-none ${getLevelBadgeClass(lvl)}`}
+                                  className={`tabular-nums-mono inline-flex w-[58px] shrink-0 justify-center rounded-[var(--radius-control)] border px-1 py-0.5 text-[0.6875rem] font-medium leading-none ${getLevelBadgeClass(lvl)}`}
                                 >
                                   {lvl}
                                 </span>
 
                                 <span
-                                  className="tabular-nums-mono w-[140px] shrink-0 truncate text-[11px] text-ink-meta lg:w-[185px]"
+                                  className="tabular-nums-mono w-[140px] shrink-0 truncate text-xs text-ink-meta lg:w-[185px]"
                                   title={entry.logger ?? "root"}
                                 >
                                   {entry.logger || "root"}
                                 </span>
 
-                                <span className="min-w-0 flex-1 break-words font-mono text-[11.5px] leading-snug text-ink-primary">
+                                <span className="min-w-0 flex-1 break-words font-mono text-xs leading-snug text-ink-primary">
                                   {msg}
                                 </span>
 
                                 {eventCostUsd !== null && (
                                   <span
                                     title={`Custo deste evento: $${eventCostUsd.toFixed(6)} USD`}
-                                    className="tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-status-ok-fg"
+                                    className="tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-status-ok-fg"
                                   >
                                     {formatEventCostUsd(eventCostUsd)}
                                   </span>
@@ -1209,7 +1209,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                                       toggleRowExpanded(rowKey);
                                     }}
                                     aria-expanded={isExpanded}
-                                    className={`tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[10.5px] transition-colors ${
+                                    className={`tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[0.6875rem] transition-colors ${
                                       isExpanded
                                         ? "border-accent/50 bg-accent-subtle text-accent"
                                         : "border-hairline bg-surface-2 text-ink-meta hover:border-hairline-strong hover:text-ink-primary"
@@ -1238,7 +1238,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
 
                   {/* Pagination Footer */}
                   <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-hairline bg-surface-1 px-4 py-2 text-xs text-ink-secondary">
-                    <div className="tabular-nums-mono text-[11px]">
+                    <div className="tabular-nums-mono text-xs">
                       {entries.length > 0 ? (
                         <>
                           Linhas{" "}
@@ -1390,7 +1390,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                               pages/{selectedArtifact}
                             </span>
                             {formattedArtifactJson && (
-                              <span className="tabular-nums-mono shrink-0 text-[11px] text-ink-meta">
+                              <span className="tabular-nums-mono shrink-0 text-xs text-ink-meta">
                                 ({formatBytes(formattedArtifactJson.length)})
                               </span>
                             )}

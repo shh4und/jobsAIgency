@@ -485,7 +485,7 @@ export function QuestionsPage({
                   }`}
                 >
                   <span>{tab.label}</span>
-                  <span className="tabular-data text-[11px] text-ink-muted">
+                  <span className="tabular-data text-xs text-ink-muted">
                     {badgeCount}
                   </span>
                 </button>
@@ -493,7 +493,7 @@ export function QuestionsPage({
             })}
           </div>
 
-          <span className="hidden pb-2 font-mono text-[10.5px] text-ink-muted xl:inline">
+          <span className="hidden pb-2 font-mono text-[0.6875rem] text-ink-muted xl:inline">
             j/k navegar
           </span>
         </div>
@@ -520,7 +520,7 @@ export function QuestionsPage({
                 <div className="text-xs font-medium text-ink-primary">
                   Nenhuma pergunta neste filtro
                 </div>
-                <p className="text-[11px] text-ink-muted">
+                <p className="text-xs text-ink-muted">
                   Perguntas abertas encontradas durante o{" "}
                   <code className="font-mono text-ink-secondary">apply</code>{" "}
                   aparecem aqui por recorrência.
@@ -553,18 +553,18 @@ export function QuestionsPage({
                           : "border-l-transparent hover:bg-surface-2/50"
                       }`}
                     >
-                      <p className="line-clamp-2 text-[13px] font-medium leading-snug text-ink-primary">
+                      <p className="line-clamp-2 text-sm font-medium leading-snug text-ink-primary">
                         {item.question_text}
                       </p>
 
-                      <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
+                      <div className="mt-1.5 flex items-center justify-between gap-2 text-xs">
                         <div className="flex min-w-0 items-center gap-2">
                           <span className="inline-flex items-center gap-1.5 text-ink-secondary">
                             <span
                               className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`}
                               aria-hidden="true"
                             />
-                            <span className="tabular-nums-mono text-[10.5px] text-ink-secondary">
+                            <span className="tabular-nums-mono text-[0.6875rem] text-ink-secondary">
                               Vista {item.times_seen}x
                             </span>
                           </span>
@@ -574,7 +574,7 @@ export function QuestionsPage({
                               <span className="text-ink-muted" aria-hidden="true">
                                 ·
                               </span>
-                              <span className="editorial-byline truncate text-[12px]">
+                              <span className="editorial-byline truncate text-xs">
                                 {item.last_company}
                               </span>
                             </>
@@ -639,7 +639,7 @@ export function QuestionsPage({
 
                 <div className="space-y-3 border-t border-hairline pt-4">
                   <label className="block space-y-1">
-                    <span className="text-[10.5px] font-medium uppercase tracking-[0.08em] text-ink-muted">
+                    <span className="text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
                       Pergunta
                     </span>
                     <input
@@ -652,7 +652,7 @@ export function QuestionsPage({
                   </label>
 
                   <label className="block space-y-1">
-                    <span className="text-[10.5px] font-medium uppercase tracking-[0.08em] text-ink-muted">
+                    <span className="text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
                       Resposta aprovada (opcional)
                     </span>
                     <textarea
@@ -660,13 +660,13 @@ export function QuestionsPage({
                       value={newAnswer}
                       onChange={(e) => setNewAnswer(e.target.value)}
                       placeholder="Resposta aprovada (deixe em branco para salvar como Pendente)..."
-                      className="w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-2 text-[13px] leading-[1.65] text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+                      className="w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-2 text-sm leading-[1.65] text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                     />
                   </label>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div className="space-y-1">
-                      <span className="block text-[10.5px] font-medium uppercase tracking-[0.08em] text-ink-muted">
+                      <span className="block text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
                         Categoria
                       </span>
                       <Select
@@ -684,7 +684,7 @@ export function QuestionsPage({
                     </div>
 
                     <div className="space-y-1">
-                      <span className="block text-[10.5px] font-medium uppercase tracking-[0.08em] text-ink-muted">
+                      <span className="block text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
                         Idioma
                       </span>
                       <Select
@@ -732,7 +732,7 @@ export function QuestionsPage({
                 <p className="mt-2 text-xs font-medium text-ink-secondary">
                   Selecione uma pergunta na coluna à esquerda
                 </p>
-                <p className="editorial-prose mt-1 text-[11.5px] text-ink-muted">
+                <p className="editorial-prose mt-1 text-xs text-ink-muted">
                   Respostas salvas aqui complementam{" "}
                   <code className="font-mono text-ink-secondary">
                     open_questions
@@ -745,13 +745,13 @@ export function QuestionsPage({
                 {/* Question heading & metadata */}
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-1 space-y-2">
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
                       <span
-                        className={`rounded-[var(--radius-control)] border px-2 py-0.5 text-[10px] font-medium ${STATUS_META[selectedItem.status].badgeClass}`}
+                        className={`rounded-[var(--radius-control)] border px-2 py-0.5 text-[0.6875rem] font-medium ${STATUS_META[selectedItem.status].badgeClass}`}
                       >
                         {STATUS_META[selectedItem.status].label}
                       </span>
-                      <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-[10.5px] text-ink-secondary">
+                      <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-[0.6875rem] text-ink-secondary">
                         Vista {selectedItem.times_seen}x
                       </span>
                       {selectedItem.last_company && (
@@ -759,7 +759,7 @@ export function QuestionsPage({
                           Última empresa: {selectedItem.last_company}
                         </span>
                       )}
-                      <span className="tabular-nums-mono text-[10.5px] text-ink-muted">
+                      <span className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
                         · {formatDateTime(selectedItem.last_seen_at)}
                       </span>
                     </div>
@@ -778,7 +778,7 @@ export function QuestionsPage({
                           void handleSetStatus(selectedItem, "IGNORED")
                         }
                         title="Ignorar pergunta"
-                        className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1 text-[11px] text-ink-secondary hover:border-hairline-strong hover:text-ink-primary disabled:opacity-50"
+                        className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1 text-xs text-ink-secondary hover:border-hairline-strong hover:text-ink-primary disabled:opacity-50"
                       >
                         <EyeOff className="h-3 w-3" />
                         <span>Ignorar</span>
@@ -791,7 +791,7 @@ export function QuestionsPage({
                           void handleSetStatus(selectedItem, "PENDING")
                         }
                         title="Reabrir como pendente"
-                        className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1 text-[11px] text-ink-secondary hover:border-hairline-strong hover:text-ink-primary disabled:opacity-50"
+                        className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1 text-xs text-ink-secondary hover:border-hairline-strong hover:text-ink-primary disabled:opacity-50"
                       >
                         <RotateCcw className="h-3 w-3" />
                         <span>Reabrir</span>
@@ -814,7 +814,7 @@ export function QuestionsPage({
                 {/* Focused Answer Editor */}
                 <div className="space-y-4 border-t border-hairline pt-4">
                   <label className="block space-y-1.5">
-                    <span className="text-[10.5px] font-medium uppercase tracking-[0.08em] text-ink-muted">
+                    <span className="text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
                       Resposta Aprovada
                     </span>
                     <textarea
@@ -824,13 +824,13 @@ export function QuestionsPage({
                         patchDraft(selectedItem, { answer: e.target.value })
                       }
                       placeholder="Escreva sua resposta aprovada (o agente poderá reutilizar ou adaptar veridicamente em perguntas iguais ou similares)..."
-                      className="w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3.5 py-2.5 text-[13px] leading-[1.65] text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+                      className="w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3.5 py-2.5 text-sm leading-[1.65] text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                     />
                   </label>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div className="space-y-1">
-                      <span className="block text-[10.5px] font-medium uppercase tracking-[0.08em] text-ink-muted">
+                      <span className="block text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
                         Categoria
                       </span>
                       <Select
@@ -850,7 +850,7 @@ export function QuestionsPage({
                     </div>
 
                     <div className="space-y-1">
-                      <span className="block text-[10.5px] font-medium uppercase tracking-[0.08em] text-ink-muted">
+                      <span className="block text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
                         Idioma
                       </span>
                       <Select
@@ -872,7 +872,7 @@ export function QuestionsPage({
 
                   {/* Action bar with isDirty-conditioned CTA */}
                   <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline pt-4">
-                    <p className="text-[11px] text-ink-muted">
+                    <p className="text-xs text-ink-muted">
                       Complementa <code className="font-mono text-ink-secondary">open_questions</code> do{" "}
                       <code className="font-mono text-ink-secondary">perfil.json</code>.
                     </p>

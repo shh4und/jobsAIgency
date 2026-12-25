@@ -111,8 +111,8 @@ interface StatusBadgeProps {
 }
 
 const SIZE_CLASSES: Record<NonNullable<StatusBadgeProps["size"]>, string> = {
-  xs: "px-1.5 py-0.5 text-[10px] gap-1",
-  sm: "px-2 py-0.5 text-[11px] gap-1.5",
+  xs: "px-1.5 py-0.5 text-[0.6875rem] gap-1",
+  sm: "px-2 py-0.5 text-xs gap-1.5",
   md: "px-2.5 py-1 text-xs gap-1.5",
 };
 
@@ -147,7 +147,7 @@ interface PlatformBadgeProps {
 export function PlatformBadge({ platform, className = "" }: PlatformBadgeProps) {
   return (
     <span
-      className={`inline-flex items-center rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-ink-secondary ${className}`}
+      className={`inline-flex items-center rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[0.6875rem] font-medium uppercase tracking-wider text-ink-secondary ${className}`}
     >
       {PLATFORM_LABELS[platform] ?? platform}
     </span>

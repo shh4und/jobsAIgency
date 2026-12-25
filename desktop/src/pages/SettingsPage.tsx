@@ -405,7 +405,7 @@ function StatusPill({
 }) {
   if (ok) {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-status-ok/35 bg-status-ok/15 px-2 py-0.5 text-[11px] font-medium text-status-ok">
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-status-ok/35 bg-status-ok/15 px-2 py-0.5 text-xs font-medium text-status-ok">
         <span className="h-1.5 w-1.5 rounded-full bg-status-ok" />
         {okLabel}
       </span>
@@ -413,14 +413,14 @@ function StatusPill({
   }
   if (warn) {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-status-warn/35 bg-status-warn/15 px-2 py-0.5 text-[11px] font-medium text-status-warn">
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-status-warn/35 bg-status-warn/15 px-2 py-0.5 text-xs font-medium text-status-warn">
         <span className="h-1.5 w-1.5 rounded-full bg-status-warn" />
         {failLabel}
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-status-err/35 bg-status-err/15 px-2 py-0.5 text-[11px] font-medium text-status-err">
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-status-err/35 bg-status-err/15 px-2 py-0.5 text-xs font-medium text-status-err">
       <span className="h-1.5 w-1.5 rounded-full bg-status-err" />
       {failLabel}
     </span>
@@ -459,7 +459,7 @@ function ToggleSwitch({
           )}
         </div>
         {description && (
-          <p className="mt-0.5 text-[11px] text-ink-muted">{description}</p>
+          <p className="mt-0.5 text-xs text-ink-muted">{description}</p>
         )}
       </div>
       <button
@@ -500,7 +500,7 @@ function ErrorAlert({
           <div className="min-w-0">
             <p className="font-semibold text-ink-primary">{error.message}</p>
             {error.issues.length > 0 && (
-              <ul className="mt-1.5 list-disc space-y-1 pl-4 font-mono text-[11px] text-status-err">
+              <ul className="mt-1.5 list-disc space-y-1 pl-4 font-mono text-xs text-status-err">
                 {error.issues.map((issue, idx) => (
                   <li key={idx} className="break-words">
                     {issue}
@@ -599,7 +599,7 @@ function TagListInput({
   return (
     <div>
       <label className="block text-xs font-medium text-ink-secondary">{label}</label>
-      {helper && <p className="mt-0.5 text-[11px] text-ink-muted">{helper}</p>}
+      {helper && <p className="mt-0.5 text-xs text-ink-muted">{helper}</p>}
       <div className="mt-1.5 flex gap-1.5">
         <input
           type="text"
@@ -625,14 +625,14 @@ function TagListInput({
       </div>
       <div className="mt-2 flex flex-wrap gap-1.5">
         {values.length === 0 ? (
-          <span className="text-[11px] text-ink-muted">
+          <span className="text-xs text-ink-muted">
             Nenhum item adicionado.
           </span>
         ) : (
           values.map((item, idx) => (
             <span
               key={`${item}-${idx}`}
-              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${chipClass}`}
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium ${chipClass}`}
             >
               <span>{item}</span>
               <button
@@ -713,21 +713,21 @@ function ServiceHealthCard({
               {title}
             </h4>
           </div>
-          <p className="tabular-nums-mono mt-0.5 text-[11px] text-ink-muted">
+          <p className="tabular-nums-mono mt-0.5 text-xs text-ink-muted">
             {portHint}
           </p>
         </div>
         {probe ? (
           <StatusPill ok={healthy} okLabel="Online" failLabel="Offline" />
         ) : (
-          <span className="rounded-full border border-hairline bg-surface-2 px-2 py-0.5 text-[11px] text-ink-muted">
+          <span className="rounded-full border border-hairline bg-surface-2 px-2 py-0.5 text-xs text-ink-muted">
             Verificando...
           </span>
         )}
       </div>
 
       {probe && (
-        <div className="mt-3 space-y-1.5 border-t border-hairline pt-2.5 text-[11px]">
+        <div className="mt-3 space-y-1.5 border-t border-hairline pt-2.5 text-xs">
           <CopyableText value={probe.url} variant="inline" className="-ml-1.5" />
           {probe.status_code !== undefined ? (
             <div
@@ -743,7 +743,7 @@ function ServiceHealthCard({
               <span>HTTP {probe.status_code}</span>
             </div>
           ) : probe.error ? (
-            <div className="break-words font-mono text-[10px] text-status-err">
+            <div className="break-words font-mono text-[0.6875rem] text-status-err">
               {probe.error}
             </div>
           ) : null}
@@ -752,7 +752,7 @@ function ServiceHealthCard({
 
       {feedback && (
         <div
-          className={`mt-2.5 space-y-1.5 rounded-[var(--radius-control)] border px-2.5 py-2 text-[11px] ${
+          className={`mt-2.5 space-y-1.5 rounded-[var(--radius-control)] border px-2.5 py-2 text-xs ${
             feedback.ok
               ? "border-status-ok/35 bg-status-ok/10 text-status-ok"
               : "border-status-err/35 bg-status-err/10 text-status-err"
@@ -770,7 +770,7 @@ function ServiceHealthCard({
           type="button"
           onClick={onTest}
           disabled={busy}
-          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary disabled:opacity-50"
+          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-xs font-medium text-ink-secondary transition hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary disabled:opacity-50"
         >
           <RefreshCw className={`h-3 w-3 ${checking ? "animate-spin" : ""}`} />
           <span>Testar</span>
@@ -781,7 +781,7 @@ function ServiceHealthCard({
               type="button"
               onClick={() => void handleCopyCmd()}
               title={`Copiar comando de inicialização: ${startCommand}`}
-              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary"
+              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-xs font-medium text-ink-secondary transition hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary"
             >
               {copiedCmd ? (
                 <>
@@ -799,7 +799,7 @@ function ServiceHealthCard({
               type="button"
               onClick={onStart}
               disabled={busy}
-              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2.5 py-1 text-[11px] font-medium text-accent transition hover:border-accent hover:bg-accent hover:text-canvas disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2.5 py-1 text-xs font-medium text-accent transition hover:border-accent hover:bg-accent hover:text-canvas disabled:opacity-50"
             >
               {starting ? (
                 <RefreshCw className="h-3 w-3 animate-spin" />
@@ -817,7 +817,7 @@ function ServiceHealthCard({
               onClick={onRestart}
               disabled={busy}
               title="Encerrar processo atual e iniciar novamente"
-              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2 py-1 text-[11px] font-medium text-accent transition hover:border-accent hover:bg-accent hover:text-canvas disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2 py-1 text-xs font-medium text-accent transition hover:border-accent hover:bg-accent hover:text-canvas disabled:opacity-50"
             >
               <RotateCcw
                 className={`h-3 w-3 ${restarting ? "animate-spin" : ""}`}
@@ -829,7 +829,7 @@ function ServiceHealthCard({
               onClick={onStop}
               disabled={busy}
               title="Encerrar processo deste serviço (SIGTERM/SIGKILL)"
-              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/10 px-2 py-1 text-[11px] font-medium text-status-err transition hover:border-status-err hover:bg-status-err hover:text-canvas disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/10 px-2 py-1 text-xs font-medium text-status-err transition hover:border-status-err hover:bg-status-err hover:text-canvas disabled:opacity-50"
             >
               {stopping ? (
                 <RefreshCw className="h-3 w-3 animate-spin" />
@@ -1485,7 +1485,7 @@ export function SettingsPage({
             <span>Configurações (.env)</span>
             {envIsDirty && (
               <span
-                className="tabular-nums-mono rounded-full bg-accent-subtle px-1.5 py-0.5 text-[10px] font-semibold text-accent"
+                className="tabular-nums-mono rounded-full bg-accent-subtle px-1.5 py-0.5 text-[0.6875rem] font-semibold text-accent"
                 title="Alterações não salvas"
               >
                 {envChangedKeys.length}
@@ -1534,7 +1534,7 @@ export function SettingsPage({
               </div>
               <div className="flex items-center gap-3">
                 {lastCheckedAt && (
-                  <span className="tabular-nums-mono text-[11px] text-ink-muted">
+                  <span className="tabular-nums-mono text-xs text-ink-muted">
                     Verificado às {lastCheckedAt}
                   </span>
                 )}
@@ -1572,7 +1572,7 @@ export function SettingsPage({
                       <h3 className="text-xs font-semibold text-ink-primary">
                         OpenRouter &amp; Modelos
                       </h3>
-                      <p className="text-[11px] text-ink-muted">
+                      <p className="text-xs text-ink-muted">
                         Triagem LLM, browser-use e Jev System 1
                       </p>
                     </div>
@@ -1637,7 +1637,7 @@ export function SettingsPage({
                       <h3 className="text-xs font-semibold text-ink-primary">
                         Gmail OAuth2
                       </h3>
-                      <p className="text-[11px] text-ink-muted">
+                      <p className="text-xs text-ink-muted">
                         Ingestão de alertas de vagas por e-mail
                       </p>
                     </div>
@@ -1715,7 +1715,7 @@ export function SettingsPage({
                       <h3 className="text-xs font-semibold text-ink-primary">
                         Perfil do Candidato
                       </h3>
-                      <p className="text-[11px] text-ink-muted">
+                      <p className="text-xs text-ink-muted">
                         Schema v2 anti-alucinação (perfil.json)
                       </p>
                     </div>
@@ -1749,7 +1749,7 @@ export function SettingsPage({
                       </span>
                     </div>
                     {accounts.profile.error && (
-                      <div className="rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/10 p-2 font-mono text-[11px] break-words text-status-err">
+                      <div className="rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/10 p-2 font-mono text-xs break-words text-status-err">
                         {accounts.profile.error}
                       </div>
                     )}
@@ -1757,7 +1757,7 @@ export function SettingsPage({
                       <button
                         type="button"
                         onClick={() => setActiveTab("profile")}
-                        className="text-[11px] font-medium text-accent hover:underline"
+                        className="text-xs font-medium text-accent hover:underline"
                       >
                         Abrir editor de perfil →
                       </button>
@@ -1777,7 +1777,7 @@ export function SettingsPage({
                       <h3 className="text-xs font-semibold text-ink-primary">
                         Chromium Persistente
                       </h3>
-                      <p className="text-[11px] text-ink-muted">
+                      <p className="text-xs text-ink-muted">
                         Sessões autenticadas e scraping Playwright
                       </p>
                     </div>
@@ -1813,7 +1813,7 @@ export function SettingsPage({
                             variant="inline"
                           />
                         ) : (
-                          <span className="tabular-nums-mono text-[11px] text-ink-muted">
+                          <span className="tabular-nums-mono text-xs text-ink-muted">
                             Não definido
                           </span>
                         )}
@@ -1821,7 +1821,7 @@ export function SettingsPage({
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <dt className="shrink-0 text-ink-muted">CDP URL</dt>
-                      <dd className="tabular-nums-mono truncate text-[11px] text-ink-secondary">
+                      <dd className="tabular-nums-mono truncate text-xs text-ink-secondary">
                         {accounts.browser.cdp_url || "— (lançamento direto)"}
                       </dd>
                     </div>
@@ -1847,7 +1847,7 @@ export function SettingsPage({
                 <h3 className="font-sans text-lg font-semibold tracking-tight text-ink-primary">
                   Saúde dos Serviços Locais
                 </h3>
-                <span className="text-[11px] text-ink-muted">
+                <span className="text-xs text-ink-muted">
                   Probes HTTP diretos (timeout 1,5s)
                 </span>
               </div>
@@ -1977,7 +1977,7 @@ export function SettingsPage({
                         <div className="text-xs font-semibold text-ink-primary">
                           {portal.label}
                         </div>
-                        <div className="tabular-nums-mono truncate text-[10px] text-ink-muted">
+                        <div className="tabular-nums-mono truncate text-[0.6875rem] text-ink-muted">
                           {portal.subtitle}
                         </div>
                       </div>
@@ -2085,7 +2085,7 @@ export function SettingsPage({
                             <KeyRound className="h-3.5 w-3.5 text-status-warn" />
                             <span>OPENROUTER_API_KEY</span>
                             {envDirtySet.has("OPENROUTER_API_KEY") && (
-                              <span className="rounded-[var(--radius-control)] bg-accent-subtle px-1.5 py-0.5 text-[10px] text-accent">
+                              <span className="rounded-[var(--radius-control)] bg-accent-subtle px-1.5 py-0.5 text-[0.6875rem] text-accent">
                                 Nova chave será salva
                               </span>
                             )}
@@ -2130,7 +2130,7 @@ export function SettingsPage({
                             )}
                           </button>
                         </div>
-                        <p className="mt-1 text-[11px] text-ink-muted">
+                        <p className="mt-1 text-xs text-ink-muted">
                           Por segurança, a chave atual nunca é reenviada. Só é
                           atualizada no <code>.env</code> se você digitar um novo
                           valor acima.
@@ -2633,7 +2633,7 @@ export function SettingsPage({
                           {envChangedKeys.length === 1
                             ? "alteração pendente"
                             : "alterações pendentes"}{" "}
-                          <span className="hidden font-mono text-[11px] text-ink-muted sm:inline">
+                          <span className="hidden font-mono text-xs text-ink-muted sm:inline">
                             ({envChangedKeys.join(", ")})
                           </span>
                         </span>
@@ -3281,7 +3281,7 @@ export function SettingsPage({
                           </div>
 
                           <div className="col-span-2 border-t border-hairline pt-3">
-                            <span className="block text-[11px] font-semibold uppercase tracking-wider text-ink-secondary">
+                            <span className="block text-xs font-semibold uppercase tracking-wider text-ink-secondary">
                               Valores em Dólar (USD) &amp; Câmbio
                             </span>
                           </div>
@@ -3596,7 +3596,7 @@ export function SettingsPage({
                                     },
                                   }))
                                 }
-                                className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[11px] text-ink-primary hover:bg-surface-3"
+                                className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-xs text-ink-primary hover:bg-surface-3"
                               >
                                 <Plus className="h-3 w-3" />
                                 <span>País</span>
@@ -3631,7 +3631,7 @@ export function SettingsPage({
                                     }
                                     className={`w-28 ${inputBaseClass()}`}
                                   />
-                                  <label className="inline-flex items-center gap-1 text-[11px] text-ink-secondary">
+                                  <label className="inline-flex items-center gap-1 text-xs text-ink-secondary">
                                     <input
                                       type="checkbox"
                                       checked={wa.authorized}
@@ -3657,7 +3657,7 @@ export function SettingsPage({
                                     />
                                     <span>Autorizado</span>
                                   </label>
-                                  <label className="inline-flex items-center gap-1 text-[11px] text-ink-secondary">
+                                  <label className="inline-flex items-center gap-1 text-xs text-ink-secondary">
                                     <input
                                       type="checkbox"
                                       checked={wa.requires_sponsorship}
