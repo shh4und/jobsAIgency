@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Chrome,
   Code2,
+  Copy,
   Cpu,
   ExternalLink,
   Eye,
@@ -659,6 +660,7 @@ interface ServiceActionFeedback {
 function ServiceHealthCard({
   title,
   portHint,
+  startCommand,
   probe,
   checking,
   starting,
@@ -672,6 +674,7 @@ function ServiceHealthCard({
 }: {
   title: string;
   portHint: string;
+  startCommand: string;
   probe?: ServiceProbe;
   checking: boolean;
   starting: boolean;
@@ -683,13 +686,25 @@ function ServiceHealthCard({
   onStop: () => void;
   onRestart: () => void;
 }) {
+  const [copiedCmd, setCopiedCmd] = useState(false);
   const healthy = probe?.healthy ?? false;
   const processResponding = Boolean(
     probe && (healthy || probe.status_code !== undefined),
   );
   const busy = checking || starting || stopping || restarting;
+
+  async function handleCopyCmd() {
+    try {
+      await navigator.clipboard.writeText(startCommand);
+      setCopiedCmd(true);
+      setTimeout(() => setCopiedCmd(false), 1600);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
   return (
-    <div className="flex flex-col rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-3.5">
+    <div className="flex flex-col bg-surface-1 p-3.5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
@@ -761,19 +776,39 @@ function ServiceHealthCard({
           <span>Testar</span>
         </button>
         {probe && !healthy && (
-          <button
-            type="button"
-            onClick={onStart}
-            disabled={busy}
-            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2.5 py-1 text-[11px] font-medium text-accent transition hover:border-accent hover:bg-accent hover:text-canvas disabled:opacity-50"
-          >
-            {starting ? (
-              <RefreshCw className="h-3 w-3 animate-spin" />
-            ) : (
-              <Play className="h-3 w-3" />
-            )}
-            <span>{starting ? "Iniciando..." : "Iniciar"}</span>
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => void handleCopyCmd()}
+              title={`Copiar comando de inicialização: ${startCommand}`}
+              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary"
+            >
+              {copiedCmd ? (
+                <>
+                  <Check className="h-3 w-3 text-status-ok" />
+                  <span className="text-status-ok">Copiado</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3" />
+                  <span>Copiar cmd</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={onStart}
+              disabled={busy}
+              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2.5 py-1 text-[11px] font-medium text-accent transition hover:border-accent hover:bg-accent hover:text-canvas disabled:opacity-50"
+            >
+              {starting ? (
+                <RefreshCw className="h-3 w-3 animate-spin" />
+              ) : (
+                <Play className="h-3 w-3" />
+              )}
+              <span>{starting ? "Iniciando..." : "Iniciar"}</span>
+            </button>
+          </>
         )}
         {processResponding && (
           <>
@@ -1485,14 +1520,14 @@ export function SettingsPage({
         {/* ABA 1: CONTAS & SERVIÇOS                                          */}
         {/* ================================================================= */}
         {activeTab === "accounts" && (
-          <div className="mx-auto max-w-6xl space-y-6">
+          <div className="mx-auto max-w-6xl space-y-5">
             {/* Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-ink-primary">
+                <h2 className="editorial-headline text-xl text-ink-primary">
                   Status das Contas &amp; Integrações
                 </h2>
-                <p className="text-xs text-ink-muted">
+                <p className="editorial-byline mt-0.5 text-xs">
                   Diagnóstico de credenciais, perfil local, Chromium persistente
                   e serviços auxiliares.
                 </p>
@@ -1524,14 +1559,14 @@ export function SettingsPage({
               />
             )}
 
-            {/* 4 Accounts Status Cards */}
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {/* Anchored 2x2 Editorial Accounts Grid (compact vertical density) */}
+            <div className="grid grid-cols-1 gap-px border border-hairline bg-hairline md:grid-cols-2">
               {/* OpenRouter */}
-              <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+              <div className="bg-surface-1 p-3.5">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] bg-accent-subtle text-accent">
-                      <Sparkles className="h-4 w-4" />
+                  <div className="flex items-center gap-2">
+                    <div className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] bg-accent-subtle text-accent">
+                      <Sparkles className="h-3.5 w-3.5" />
                     </div>
                     <div>
                       <h3 className="text-xs font-semibold text-ink-primary">
@@ -1554,7 +1589,7 @@ export function SettingsPage({
                 </div>
 
                 {accounts && (
-                  <dl className="mt-4 space-y-2 border-t border-hairline pt-3 text-xs">
+                  <dl className="mt-2.5 space-y-1.5 border-t border-hairline pt-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <dt className="text-ink-muted">Triagem</dt>
                       <dd className="tabular-nums-mono truncate text-ink-primary">
@@ -1592,11 +1627,11 @@ export function SettingsPage({
               </div>
 
               {/* Gmail OAuth2 */}
-              <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+              <div className="bg-surface-1 p-3.5">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] bg-status-info/15 text-status-info">
-                      <Mail className="h-4 w-4" />
+                  <div className="flex items-center gap-2">
+                    <div className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] bg-status-info/15 text-status-info">
+                      <Mail className="h-3.5 w-3.5" />
                     </div>
                     <div>
                       <h3 className="text-xs font-semibold text-ink-primary">
@@ -1627,10 +1662,15 @@ export function SettingsPage({
                 </div>
 
                 {accounts && (
-                  <dl className="mt-4 space-y-2 border-t border-hairline pt-3 text-xs">
+                  <dl className="mt-2.5 space-y-1.5 border-t border-hairline pt-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
-                      <dt className="text-ink-muted">credentials.json</dt>
-                      <dd className="flex items-center gap-1.5">
+                      <dt className="shrink-0 text-ink-muted">credentials.json</dt>
+                      <dd className="flex min-w-0 items-center gap-1.5">
+                        <CopyableText
+                          value={accounts.gmail.credentials_path}
+                          variant="inline"
+                          className="max-w-[180px]"
+                        />
                         <StatusPill
                           ok={accounts.gmail.credentials_present}
                           okLabel="Presente"
@@ -1638,13 +1678,14 @@ export function SettingsPage({
                         />
                       </dd>
                     </div>
-                    <CopyableText
-                      value={accounts.gmail.credentials_path}
-                      label="path"
-                    />
                     <div className="flex items-center justify-between gap-2">
-                      <dt className="text-ink-muted">token.json</dt>
-                      <dd className="flex items-center gap-1.5">
+                      <dt className="shrink-0 text-ink-muted">token.json</dt>
+                      <dd className="flex min-w-0 items-center gap-1.5">
+                        <CopyableText
+                          value={accounts.gmail.token_path}
+                          variant="inline"
+                          className="max-w-[180px]"
+                        />
                         <StatusPill
                           ok={accounts.gmail.token_present}
                           okLabel="Presente"
@@ -1653,14 +1694,10 @@ export function SettingsPage({
                         />
                       </dd>
                     </div>
-                    <CopyableText
-                      value={accounts.gmail.token_path}
-                      label="path"
-                    />
-                    <div className="space-y-1 pt-0.5">
-                      <dt className="text-ink-muted">GMAIL_QUERY</dt>
-                      <dd>
-                        <CopyableText value={accounts.gmail.query} />
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="shrink-0 text-ink-muted">GMAIL_QUERY</dt>
+                      <dd className="min-w-0 max-w-[75%]">
+                        <CopyableText value={accounts.gmail.query} variant="inline" />
                       </dd>
                     </div>
                   </dl>
@@ -1668,11 +1705,11 @@ export function SettingsPage({
               </div>
 
               {/* Perfil do Candidato */}
-              <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+              <div className="bg-surface-1 p-3.5">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] bg-status-ok/15 text-status-ok">
-                      <UserCheck className="h-4 w-4" />
+                  <div className="flex items-center gap-2">
+                    <div className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] bg-status-ok/15 text-status-ok">
+                      <UserCheck className="h-3.5 w-3.5" />
                     </div>
                     <div>
                       <h3 className="text-xs font-semibold text-ink-primary">
@@ -1697,10 +1734,12 @@ export function SettingsPage({
                 </div>
 
                 {accounts && (
-                  <div className="mt-4 space-y-2 border-t border-hairline pt-3 text-xs">
-                    <div className="space-y-1">
-                      <span className="text-ink-muted">Arquivo</span>
-                      <CopyableText value={accounts.profile.path} />
+                  <div className="mt-2.5 space-y-1.5 border-t border-hairline pt-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="shrink-0 text-ink-muted">Arquivo</span>
+                      <div className="min-w-0 max-w-[75%]">
+                        <CopyableText value={accounts.profile.path} variant="inline" />
+                      </div>
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-ink-muted">Existência / Validação</span>
@@ -1714,7 +1753,7 @@ export function SettingsPage({
                         {accounts.profile.error}
                       </div>
                     )}
-                    <div className="pt-1">
+                    <div className="pt-0.5">
                       <button
                         type="button"
                         onClick={() => setActiveTab("profile")}
@@ -1728,11 +1767,11 @@ export function SettingsPage({
               </div>
 
               {/* Chromium Persistente */}
-              <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+              <div className="bg-surface-1 p-3.5">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] bg-status-info/15 text-status-info">
-                      <Chrome className="h-4 w-4" />
+                  <div className="flex items-center gap-2">
+                    <div className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] bg-status-info/15 text-status-info">
+                      <Chrome className="h-3.5 w-3.5" />
                     </div>
                     <div>
                       <h3 className="text-xs font-semibold text-ink-primary">
@@ -1755,16 +1794,19 @@ export function SettingsPage({
                 </div>
 
                 {accounts && (
-                  <dl className="mt-4 space-y-2 border-t border-hairline pt-3 text-xs">
-                    <div className="space-y-1">
-                      <dt className="text-ink-muted">user_data_dir</dt>
-                      <dd>
-                        <CopyableText value={accounts.browser.user_data_dir} />
+                  <dl className="mt-2.5 space-y-1.5 border-t border-hairline pt-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="shrink-0 text-ink-muted">user_data_dir</dt>
+                      <dd className="min-w-0 max-w-[72%]">
+                        <CopyableText
+                          value={accounts.browser.user_data_dir}
+                          variant="inline"
+                        />
                       </dd>
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <dt className="shrink-0 text-ink-muted">Executável</dt>
-                      <dd className="min-w-0 max-w-[75%]">
+                      <dd className="min-w-0 max-w-[72%]">
                         {accounts.browser.executable_path ? (
                           <CopyableText
                             value={accounts.browser.executable_path}
@@ -1800,19 +1842,20 @@ export function SettingsPage({
             </div>
 
             {/* Services Health Grid */}
-            <div className="space-y-3">
+            <div className="editorial-rule space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-secondary">
+                <h3 className="editorial-headline text-lg text-ink-primary">
                   Saúde dos Serviços Locais
                 </h3>
                 <span className="text-[11px] text-ink-muted">
                   Probes HTTP diretos (timeout 1,5s)
                 </span>
               </div>
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div className="grid grid-cols-1 gap-px border border-hairline bg-hairline md:grid-cols-3">
                 <ServiceHealthCard
                   title="Proxy OpenRouter"
                   portHint="Porta padrão :8787"
+                  startCommand="python scripts/openrouter_nothink_proxy.py --host 127.0.0.1 --port 8787"
                   probe={services?.openrouter_proxy}
                   checking={
                     statusLoading || testingServiceId === "openrouter_proxy"
@@ -1839,6 +1882,7 @@ export function SettingsPage({
                 <ServiceHealthCard
                   title="Resume-Matcher Backend"
                   portHint="Porta padrão :8000"
+                  startCommand="cd ../Resume-Matcher/apps/backend && uv run app"
                   probe={services?.resumematcher_backend}
                   checking={
                     statusLoading ||
@@ -1866,6 +1910,7 @@ export function SettingsPage({
                 <ServiceHealthCard
                   title="Resume-Matcher Frontend"
                   portHint="Porta padrão :3000"
+                  startCommand="cd ../Resume-Matcher/apps/frontend && npm run dev"
                   probe={services?.resumematcher_frontend}
                   checking={
                     statusLoading ||
@@ -2024,7 +2069,7 @@ export function SettingsPage({
               envBaseline && (
                 <>
                   {/* Section 1: LLM & Triagem */}
-                  <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+                  <section className="editorial-rule bg-surface-1/60 px-4 pb-4">
                     <div className="mb-4 flex items-center gap-2 border-b border-hairline pb-2.5">
                       <Cpu className="h-4 w-4 text-accent" />
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-primary">
@@ -2268,7 +2313,7 @@ export function SettingsPage({
                   </section>
 
                   {/* Section 2: Navegador & Scraping */}
-                  <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+                  <section className="editorial-rule bg-surface-1/60 px-4 pb-4">
                     <div className="mb-4 flex items-center gap-2 border-b border-hairline pb-2.5">
                       <Chrome className="h-4 w-4 text-status-info" />
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-primary">
@@ -2367,7 +2412,7 @@ export function SettingsPage({
                   </section>
 
                   {/* Section 3: Resume-Matcher, Proxy & Gmail */}
-                  <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+                  <section className="editorial-rule bg-surface-1/60 px-4 pb-4">
                     <div className="mb-4 flex items-center gap-2 border-b border-hairline pb-2.5">
                       <Server className="h-4 w-4 text-status-ok" />
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-primary">

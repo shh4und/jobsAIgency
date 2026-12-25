@@ -3,7 +3,6 @@ import {
   Calendar,
   ChevronLeft,
   ChevronRight,
-  Coins,
   Cpu,
   DatabaseBackup,
   Layers,
@@ -296,6 +295,18 @@ export function CostsPage({
     return Math.max(...vals, 0);
   }, [summary?.series]);
 
+  const avgSeriesCost = useMemo(() => {
+    const pts = summary?.series ?? [];
+    if (pts.length === 0) return 0;
+    const sum = pts.reduce((acc, pt) => acc + pt.cost_usd, 0);
+    return sum / pts.length;
+  }, [summary?.series]);
+
+  const avgSeriesPct = useMemo(() => {
+    if (maxSeriesCost <= 0 || avgSeriesCost <= 0) return 0;
+    return Math.max(0, Math.min(100, (avgSeriesCost / maxSeriesCost) * 100));
+  }, [avgSeriesCost, maxSeriesCost]);
+
   const totalEvents = eventsData?.total ?? 0;
   const events = eventsData?.items ?? [];
   const hasPrevEvents = eventsOffset > 0;
@@ -303,23 +314,9 @@ export function CostsPage({
 
   return (
     <div className="h-full overflow-y-auto bg-canvas text-ink-primary">
-      <div className="mx-auto max-w-[1360px] space-y-6 px-6 py-6">
-        {/* Top Action Bar & Live OpenRouter Credits Pill */}
-        <section className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline pb-4">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-surface-1 text-accent">
-              <Coins className="h-4 w-4" />
-            </div>
-            <div>
-              <h2 className="font-editorial text-lg font-medium leading-tight text-ink-primary">
-                Resumo de Consumo LLM
-              </h2>
-              <p className="text-xs text-ink-secondary">
-                Custos consolidados em USD a partir do SQLite e logs de sessão
-              </p>
-            </div>
-          </div>
-
+      <div className="mx-auto max-w-[1360px] space-y-6 px-6 py-5">
+        {/* Clean Utility Bar (deduplicated from TopBar) */}
+        <section className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline pb-3.5">
           <div className="flex flex-wrap items-center gap-2">
             {/* OpenRouter live balance pill */}
             <button
@@ -359,7 +356,9 @@ export function CostsPage({
                 <span className="text-ink-muted">indisponível</span>
               )}
             </button>
+          </div>
 
+          <div className="flex flex-wrap items-center gap-2">
             {/* Historical backfill sync button */}
             <button
               type="button"
@@ -479,7 +478,7 @@ export function CostsPage({
         </section>
 
         {/* Filter Bar */}
-        <section className="panel-surface rounded-[var(--radius-card)] p-4">
+        <section className="editorial-grid px-4 py-3.5">
           <div className="flex flex-wrap items-end justify-between gap-3">
             {/* Quick Range Buttons */}
             <div className="space-y-1.5">
@@ -629,66 +628,102 @@ export function CostsPage({
           </div>
         </section>
 
-        {/* Time-series Breakdown */}
-        <section className="panel-surface rounded-[var(--radius-card)] p-5">
-          <div className="mb-4 flex items-center justify-between gap-2">
+        {/* Time-series Breakdown — Editorial 5px Bars + Average Reference Line + $/call */}
+        <section className="editorial-rule space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <TrendingUp className="h-4 w-4 text-accent" />
-              <h3 className="font-editorial text-base font-medium text-ink-primary">
+              <h3 className="editorial-headline text-xl text-ink-primary">
                 Evolução de Gastos ({groupBy === "day" ? "Diário" : groupBy === "week" ? "Semanal" : "Mensal"})
               </h3>
             </div>
-            <span className="tabular-nums-mono text-[11px] text-ink-muted">
-              {(summary?.series ?? []).length} período
-              {(summary?.series ?? []).length === 1 ? "" : "s"}
-            </span>
+            <div className="tabular-nums-mono flex flex-wrap items-center gap-3 text-[11px] text-ink-muted">
+              {(summary?.series ?? []).length > 0 && (
+                <span className="inline-flex items-center gap-1.5 text-ink-secondary">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-3 w-px border-l border-dashed border-ink-secondary/75"
+                  />
+                  <span>Média: {formatUsd4(avgSeriesCost)}/período</span>
+                </span>
+              )}
+              <span>
+                {(summary?.series ?? []).length} período
+                {(summary?.series ?? []).length === 1 ? "" : "s"}
+              </span>
+            </div>
           </div>
 
           {(summary?.series ?? []).length === 0 ? (
-            <div className="rounded-[var(--radius-control)] border border-hairline bg-canvas px-4 py-8 text-center text-xs text-ink-muted">
+            <div className="border-y border-hairline bg-surface-1/40 px-4 py-8 text-center text-xs text-ink-muted">
               Nenhum dado de custo encontrado para os filtros selecionados.
             </div>
           ) : (
-            <div className="space-y-2">
-              {(summary?.series ?? []).map((pt) => {
-                const widthPct =
-                  maxSeriesCost > 0
-                    ? Math.max(2, Math.round((pt.cost_usd / maxSeriesCost) * 100))
-                    : 0;
-                return (
-                  <div
-                    key={pt.bucket}
-                    className="grid grid-cols-[100px_1fr_92px_72px] items-center gap-3 text-xs"
-                  >
-                    <span className="tabular-nums-mono text-[11.5px] text-ink-secondary">
-                      {pt.bucket}
-                    </span>
-                    <div className="h-2.5 w-full overflow-hidden rounded-full bg-surface-2">
-                      <div
-                        className="h-full rounded-full bg-accent transition-all duration-300"
-                        style={{ width: `${widthPct}%` }}
-                      />
+            <div className="editorial-grid px-4 py-3">
+              {/* Column labels */}
+              <div className="mb-2 grid grid-cols-[100px_1fr_84px_82px_68px] items-center gap-3 border-b border-hairline pb-1.5 text-[10px] font-medium uppercase tracking-[0.08em] text-ink-muted">
+                <span>Período</span>
+                <span>Distribuição</span>
+                <span className="text-right">Custo</span>
+                <span className="text-right">$/call</span>
+                <span className="text-right">Chamadas</span>
+              </div>
+
+              <div className="relative space-y-2 py-1">
+                {(summary?.series ?? []).map((pt) => {
+                  const widthPct =
+                    maxSeriesCost > 0
+                      ? Math.max(2, Math.round((pt.cost_usd / maxSeriesCost) * 100))
+                      : 0;
+                  const costPerCall = pt.calls > 0 ? pt.cost_usd / pt.calls : 0;
+                  return (
+                    <div
+                      key={pt.bucket}
+                      className="grid grid-cols-[100px_1fr_84px_82px_68px] items-center gap-3 text-xs"
+                    >
+                      <span className="tabular-nums-mono text-[11.5px] text-ink-secondary">
+                        {pt.bucket}
+                      </span>
+                      <div className="relative flex h-4 items-center">
+                        <div className="h-[5px] w-full overflow-hidden rounded-none bg-[rgba(236,234,228,0.04)]">
+                          <div
+                            className="h-full rounded-none bg-accent transition-all duration-300"
+                            style={{ width: `${widthPct}%` }}
+                          />
+                        </div>
+                        {avgSeriesPct > 0 && (
+                          <span
+                            aria-hidden="true"
+                            title={`Média do período: ${formatUsd4(avgSeriesCost)}`}
+                            className="pointer-events-none absolute inset-y-0 border-l border-dashed border-ink-secondary/60"
+                            style={{ left: `${avgSeriesPct}%` }}
+                          />
+                        )}
+                      </div>
+                      <span className="tabular-nums-mono text-right text-[11.5px] font-medium text-ink-primary">
+                        {formatUsd4(pt.cost_usd)}
+                      </span>
+                      <span className="tabular-nums-mono text-right text-[11px] text-ink-secondary">
+                        {formatUsd4(costPerCall)}
+                      </span>
+                      <span className="tabular-nums-mono text-right text-[11px] text-ink-muted">
+                        {pt.calls} call{pt.calls === 1 ? "" : "s"}
+                      </span>
                     </div>
-                    <span className="tabular-nums-mono text-right text-[11.5px] font-medium text-ink-primary">
-                      {formatUsd4(pt.cost_usd)}
-                    </span>
-                    <span className="tabular-nums-mono text-right text-[11px] text-ink-muted">
-                      {pt.calls} call{pt.calls === 1 ? "" : "s"}
-                    </span>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
           )}
         </section>
 
         {/* Breakdown Grid: By Stage + By Model */}
-        <section className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <section className="grid grid-cols-1 gap-8 lg:grid-cols-2">
           {/* Cost by Stage */}
-          <div className="panel-surface rounded-[var(--radius-card)] p-5">
-            <div className="mb-4 flex items-center gap-2">
+          <div className="editorial-rule space-y-4">
+            <div className="flex items-center gap-2">
               <Layers className="h-4 w-4 text-accent" />
-              <h3 className="font-editorial text-base font-medium text-ink-primary">
+              <h3 className="editorial-headline text-xl text-ink-primary">
                 Custo por Etapa
               </h3>
             </div>
@@ -734,9 +769,9 @@ export function CostsPage({
                           </span>
                         </div>
                       </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
+                      <div className="h-[5px] w-full overflow-hidden rounded-none bg-[rgba(236,234,228,0.04)]">
                         <div
-                          className={`h-full rounded-full transition-all duration-300 ${meta.barClass}`}
+                          className={`h-full rounded-none transition-all duration-300 ${meta.barClass}`}
                           style={{ width: `${pct}%` }}
                         />
                       </div>
@@ -748,10 +783,10 @@ export function CostsPage({
           </div>
 
           {/* Cost by Model */}
-          <div className="panel-surface rounded-[var(--radius-card)] p-5">
-            <div className="mb-4 flex items-center gap-2">
+          <div className="editorial-rule space-y-4">
+            <div className="flex items-center gap-2">
               <Cpu className="h-4 w-4 text-accent" />
-              <h3 className="font-editorial text-base font-medium text-ink-primary">
+              <h3 className="editorial-headline text-xl text-ink-primary">
                 Custo por Modelo
               </h3>
             </div>
@@ -797,9 +832,9 @@ export function CostsPage({
                           </span>
                         </div>
                       </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
+                      <div className="h-[5px] w-full overflow-hidden rounded-none bg-[rgba(236,234,228,0.04)]">
                         <div
-                          className="h-full rounded-full bg-status-ok transition-all duration-300"
+                          className="h-full rounded-none bg-status-ok transition-all duration-300"
                           style={{ width: `${pct}%` }}
                         />
                       </div>
@@ -812,13 +847,13 @@ export function CostsPage({
         </section>
 
         {/* Recent Billable Events Table */}
-        <section className="panel-surface overflow-hidden rounded-[var(--radius-card)]">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline px-5 py-3.5">
+        <section className="editorial-rule space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="font-editorial text-base font-medium text-ink-primary">
+              <h3 className="editorial-headline text-xl text-ink-primary">
                 Eventos Faturáveis Recentes
               </h3>
-              <p className="text-[11.5px] text-ink-muted">
+              <p className="editorial-byline mt-0.5 text-xs">
                 Chamadas LLM individuais registradas no banco local
               </p>
             </div>
@@ -827,7 +862,7 @@ export function CostsPage({
             </span>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="editorial-grid overflow-x-auto">
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-hairline bg-surface-2/40 text-[10.5px] font-medium uppercase tracking-[0.06em] text-ink-muted">

@@ -184,8 +184,10 @@ describe("CostsPage, Sidebar, LiveLogDrawer & SessionsPage costs UI", () => {
     expect(screen.getAllByText("$0.0425").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText("$15.50 restantes")).toBeTruthy();
 
-    // Stage, model, series, and event row
+    // Stage, model, series (including average legend & $/call efficiency), and event row
     expect(screen.getByText("2026-12-19")).toBeTruthy();
+    expect(screen.getByText("Média: $0.0213/período")).toBeTruthy();
+    expect(screen.getByText("$/call")).toBeTruthy();
     expect(screen.getAllByText("google/gemma-4-31b-it").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("apply: custo passo")).toBeTruthy();
     expect(screen.getByText("$0.0016")).toBeTruthy();

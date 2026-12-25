@@ -33,15 +33,24 @@ export interface SessionsPageProps {
 }
 
 type DetailTab = "logs" | "artifacts";
-type LogLevelFilter = "ALL" | "DEBUG" | "INFO" | "WARNING" | "ERROR";
+type LogLevelFilter = "INFO+" | "ALL" | "DEBUG" | "INFO" | "WARNING" | "ERROR";
 
 const LOG_LEVELS: readonly LogLevelFilter[] = [
+  "INFO+",
   "ALL",
   "DEBUG",
   "INFO",
   "WARNING",
   "ERROR",
 ];
+
+const NOISY_TRANSPORT_LOGGER_RE =
+  /^(?:websockets(?:\.|$)|cdp_use(?:\.|$)|httpx(?:\.|$)|httpcore(?:\.|$)|urllib3(?:\.|$))/i;
+
+export function isTransportNoiseLogger(logger?: string | null): boolean {
+  if (!logger) return false;
+  return NOISY_TRANSPORT_LOGGER_RE.test(logger.trim());
+}
 
 const PAGE_SIZE = 200;
 const BASE_LOG_KEYS = new Set(["ts", "level", "logger", "message"]);
@@ -84,39 +93,67 @@ function extractStepLabel(remainder?: string): string | null {
   return cleaned.replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
-function formatSessionHeader(sessionId: string): {
+export function formatSessionHeader(sessionId: string): {
   title: string;
   isParsed: boolean;
 } {
-  // Pattern 1: 20261216_225906_ui_apply_17538
+  // Pattern 1: 20261216_225906_ui_apply_17538 (generated in UTC by src/logging_utils.py)
   const stdMatch = sessionId.match(
     /^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(?:_(.+))?$/,
   );
   if (stdMatch) {
-    const [, , mm, dd, hh, min, , rest] = stdMatch;
+    const [, yyyy, mm, dd, hh, min, ss, rest] = stdMatch;
     const monthIdx = Number(mm) - 1;
     const dayNum = Number(dd);
     if (monthIdx >= 0 && monthIdx < 12 && dayNum >= 1 && dayNum <= 31) {
+      const localDate = new Date(
+        Date.UTC(
+          Number(yyyy),
+          monthIdx,
+          dayNum,
+          Number(hh),
+          Number(min),
+          Number(ss),
+        ),
+      );
       const stepLabel = extractStepLabel(rest) ?? "Sessão";
+      const localDay = String(localDate.getDate()).padStart(2, "0");
+      const localMonth = MONTHS_PT[localDate.getMonth()];
+      const localHour = String(localDate.getHours()).padStart(2, "0");
+      const localMin = String(localDate.getMinutes()).padStart(2, "0");
       return {
-        title: `${stepLabel} · ${String(dayNum).padStart(2, "0")} ${MONTHS_PT[monthIdx]}, ${hh}:${min}`,
+        title: `${stepLabel} · ${localDay} ${localMonth}, ${localHour}:${localMin}`,
         isParsed: true,
       };
     }
   }
 
-  // Pattern 2: sess-20261212-010000
+  // Pattern 2: sess-20261212-010000 (UTC)
   const legacyMatch = sessionId.match(
     /^sess-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-(.+))?$/i,
   );
   if (legacyMatch) {
-    const [, , mm, dd, hh, min, , rest] = legacyMatch;
+    const [, yyyy, mm, dd, hh, min, ss, rest] = legacyMatch;
     const monthIdx = Number(mm) - 1;
     const dayNum = Number(dd);
     if (monthIdx >= 0 && monthIdx < 12 && dayNum >= 1 && dayNum <= 31) {
+      const localDate = new Date(
+        Date.UTC(
+          Number(yyyy),
+          monthIdx,
+          dayNum,
+          Number(hh),
+          Number(min),
+          Number(ss),
+        ),
+      );
       const stepLabel = extractStepLabel(rest) ?? "Sessão";
+      const localDay = String(localDate.getDate()).padStart(2, "0");
+      const localMonth = MONTHS_PT[localDate.getMonth()];
+      const localHour = String(localDate.getHours()).padStart(2, "0");
+      const localMin = String(localDate.getMinutes()).padStart(2, "0");
       return {
-        title: `${stepLabel} · ${String(dayNum).padStart(2, "0")} ${MONTHS_PT[monthIdx]}, ${hh}:${min}`,
+        title: `${stepLabel} · ${localDay} ${localMonth}, ${localHour}:${localMin}`,
         isParsed: true,
       };
     }
@@ -278,8 +315,9 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [detailError, setDetailError] = useState<string | null>(null);
 
-  // Log filters & expanded rows
-  const [levelFilter, setLevelFilter] = useState<LogLevelFilter>("ALL");
+  // Log filters & expanded rows (signal-focused defaults: INFO+ & hide CDP/WebSocket noise)
+  const [levelFilter, setLevelFilter] = useState<LogLevelFilter>("INFO+");
+  const [hideTransportNoise, setHideTransportNoise] = useState<boolean>(true);
   const [logSearch, setLogSearch] = useState<string>("");
   const [expandedRows, setExpandedRows] = useState<Set<string>>(() => new Set());
 
@@ -503,28 +541,50 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
     [activeSessionId],
   );
 
+  const transportNoiseCount = useMemo(() => {
+    let count = 0;
+    for (const entry of entries) {
+      if (isTransportNoiseLogger(entry.logger)) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [entries]);
+
+  const entriesAfterNoise = useMemo(() => {
+    if (!hideTransportNoise) return entries;
+    return entries.filter((entry) => !isTransportNoiseLogger(entry.logger));
+  }, [entries, hideTransportNoise]);
+
   const levelCounts = useMemo(() => {
     const counts: Record<LogLevelFilter, number> = {
-      ALL: entries.length,
+      "INFO+": 0,
+      ALL: entriesAfterNoise.length,
       DEBUG: 0,
       INFO: 0,
       WARNING: 0,
       ERROR: 0,
     };
-    for (const entry of entries) {
+    for (const entry of entriesAfterNoise) {
       const lvl = normalizeLevel(entry.level) as LogLevelFilter;
       if (lvl in counts) {
         counts[lvl] += 1;
       }
+      if (lvl === "INFO" || lvl === "WARNING" || lvl === "ERROR") {
+        counts["INFO+"] += 1;
+      }
     }
     return counts;
-  }, [entries]);
+  }, [entriesAfterNoise]);
 
   const filteredEntries = useMemo(() => {
     const q = logSearch.trim().toLowerCase();
-    return entries.filter((entry) => {
-      if (levelFilter !== "ALL") {
-        if (normalizeLevel(entry.level) !== levelFilter) return false;
+    return entriesAfterNoise.filter((entry) => {
+      const lvl = normalizeLevel(entry.level);
+      if (levelFilter === "INFO+") {
+        if (lvl === "DEBUG") return false;
+      } else if (levelFilter !== "ALL") {
+        if (lvl !== levelFilter) return false;
       }
       if (!q) return true;
       const msg = getEntryMessage(entry).toLowerCase();
@@ -545,7 +605,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
       }
       return false;
     });
-  }, [entries, levelFilter, logSearch]);
+  }, [entriesAfterNoise, levelFilter, logSearch]);
 
   const filteredArtifacts = useMemo(() => {
     const list = detail?.artifacts ?? [];
@@ -634,22 +694,17 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
   }, [formattedArtifactJson]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-canvas text-ink-primary">
-      {/* Page Header */}
-      <div className="flex shrink-0 items-center justify-between border-b border-hairline bg-surface-1 px-5 py-3">
-        <div className="flex items-center gap-3">
-          <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-surface-2 text-accent">
-            <Terminal className="h-4 w-4" />
-          </div>
-          <div>
-            <h1 className="font-editorial text-lg font-medium leading-tight text-ink-primary">
-              Sessões &amp; Artefatos
-            </h1>
-            <p className="text-xs text-ink-muted">
-              Histórico estruturado em{" "}
-              <code className="text-ink-secondary">data/logs/sessions/</code>
-            </p>
-          </div>
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-canvas text-ink-primary">
+      {/* Slim Utility Bar (TopBar already renders Sessões & Logs H1) */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline bg-surface-1 px-4 py-2">
+        <div className="flex items-center gap-2 text-xs text-ink-muted">
+          <Terminal className="h-3.5 w-3.5 text-accent" />
+          <span>
+            Diretório:{" "}
+            <code className="font-mono text-ink-secondary">
+              data/logs/sessions/
+            </code>
+          </span>
         </div>
         <div className="flex items-center gap-2">
           {activeSessionId && (
@@ -670,7 +725,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
             type="button"
             onClick={() => void fetchSessions()}
             disabled={sessionsLoading}
-            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-hairline-strong hover:bg-surface-3 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink-primary transition-colors hover:border-hairline-strong hover:bg-surface-3 disabled:opacity-50"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${sessionsLoading ? "animate-spin" : ""}`}
@@ -680,8 +735,8 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
         </div>
       </div>
 
-      {/* Main Split View */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[310px_1fr]">
+      {/* Main Split View (minmax(0,1fr) prevents right-pane min-content overflow clipping) */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[310px_minmax(0,1fr)]">
         {/* Left Column: Sessions List */}
         <aside className="flex min-h-0 flex-col border-b border-hairline bg-surface-1/70 lg:border-b-0 lg:border-r">
           <div className="shrink-0 border-b border-hairline p-3">
@@ -852,7 +907,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
         </aside>
 
         {/* Right Pane: Detail Viewer */}
-        <section className="flex min-h-0 flex-col bg-canvas">
+        <section className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-canvas">
           {!selectedSessionId ? (
             <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
               <Layers className="h-10 w-10 text-ink-muted" />
@@ -1000,6 +1055,28 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                           </button>
                         );
                       })}
+
+                      <label
+                        title="Oculta loggers de transporte ruidosos (websockets, cdp_use, httpx, httpcore, urllib3)"
+                        className={`ml-1 inline-flex cursor-pointer select-none items-center gap-1.5 rounded-[var(--radius-control)] border px-2 py-1 text-[11px] transition-colors ${
+                          hideTransportNoise
+                            ? "border-accent/40 bg-accent-subtle/60 text-ink-primary"
+                            : "border-hairline bg-surface-1 text-ink-secondary hover:border-hairline-strong"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={hideTransportNoise}
+                          onChange={(e) => setHideTransportNoise(e.target.checked)}
+                          className="h-3 w-3"
+                        />
+                        <span>Ocultar WebSocket/CDP</span>
+                        {hideTransportNoise && transportNoiseCount > 0 && (
+                          <span className="tabular-nums-mono text-[10px] text-ink-muted">
+                            ({transportNoiseCount} ocult.)
+                          </span>
+                        )}
+                      </label>
                     </div>
 
                     <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
@@ -1043,11 +1120,12 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                             ? "Nenhum registro encontrado em session.jsonl"
                             : "Nenhuma linha corresponde aos filtros aplicados"}
                         </p>
-                        {(levelFilter !== "ALL" || logSearch) && (
+                        {(levelFilter !== "ALL" || logSearch || hideTransportNoise) && (
                           <button
                             type="button"
                             onClick={() => {
                               setLevelFilter("ALL");
+                              setHideTransportNoise(false);
                               setLogSearch("");
                             }}
                             className="mt-2 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1 text-xs text-ink-primary hover:border-hairline-strong hover:bg-surface-3"
@@ -1226,7 +1304,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
 
               {/* Sub-tab 2: Artifacts */}
               {activeTab === "artifacts" && (
-                <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[270px_1fr]">
+                <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden md:grid-cols-[270px_minmax(0,1fr)]">
                   {/* Artifact List */}
                   <div className="flex min-h-0 flex-col border-b border-hairline bg-surface-1/50 md:border-b-0 md:border-r">
                     <div className="shrink-0 border-b border-hairline p-2.5">
