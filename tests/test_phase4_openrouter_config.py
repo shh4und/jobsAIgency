@@ -1076,6 +1076,125 @@ class TestPhase4TelemetryExtraction(unittest.IsolatedAsyncioTestCase):
             assert snap is not None
             self.assertEqual(snap["screenshot"], fake_jpeg)
 
+    def test_submission_confirmation_dialog_workatastartup_and_intermediate_post_apply(self) -> None:
+        from src.agent.applicator import (
+            _DEFAULT_MAX_STEPS,
+            _update_form_state_from_output,
+            detect_submission_confirmation,
+        )
+        from src.agent.ats_playbooks import get_ats_playbook
+
+        # 1) Glassdoor pós-SmartApply: modal de confirmação capturado via dialog_text (fora dos 4000 chars iniciais)
+        self.assertEqual(
+            detect_submission_confirmation(
+                {
+                    "url": "https://www.glassdoor.com.br/job-listing/python-developer-alphacrest.htm",
+                    "title": "AlphaCrest Technologies Inc. | Glassdoor",
+                    "visible_text": "Candidatura rápida " + ("x" * 3900),
+                    "dialog_text": "Application submission confirmation popup | Sua candidatura foi enviada.",
+                }
+            ),
+            "sua candidatura foi enviada",
+        )
+
+        # 2) Glassdoor com query param smart-apply-action=POST_APPLY
+        self.assertEqual(
+            detect_submission_confirmation(
+                {
+                    "url": "https://www.glassdoor.com.br/job-listing/job.htm?smart-apply-action=POST_APPLY",
+                    "title": "Glassdoor",
+                    "visible_text": "Detalhes da vaga",
+                }
+            ),
+            "smart-apply-action=post_apply",
+        )
+
+        # 3) Estado intermediário observado no SmartApply (/post-apply) preservado em form_state após redirect
+        form_state: dict[str, Any] = {"form_interacted": True, "current_url": ""}
+        _update_form_state_from_output(
+            form_state,
+            "[state] Sua candidatura foi enviada | Indeed | "
+            "https://smartapply.indeed.com/beta/indeedapply/form/post-apply\n## Enviando sua candidatura",
+        )
+        self.assertEqual(
+            detect_submission_confirmation(
+                {
+                    "url": "https://www.glassdoor.com.br/job-listing/python-developer-alphacrest.htm",
+                    "title": "AlphaCrest | Glassdoor",
+                    "visible_text": "AlphaCrest Technologies Inc. Descrição longa...",
+                },
+                form_state=form_state,
+            ),
+            "sua candidatura foi enviada",
+        )
+
+        # Sem form_interacted=True, saída intermediária NÃO gera confirmação automática
+        untouched_state: dict[str, Any] = {"form_interacted": False, "current_url": ""}
+        _update_form_state_from_output(
+            untouched_state,
+            "[state] Sua candidatura foi enviada | Indeed | https://smartapply.indeed.com/beta/indeedapply/form/post-apply",
+        )
+        self.assertIsNone(
+            detect_submission_confirmation(
+                {"url": "https://www.glassdoor.com.br/job-listing/x.htm", "visible_text": "Descrição"},
+                form_state=untouched_state,
+            )
+        )
+
+        # 4) Work at a Startup (YC): CTA muda de "Apply" para "Applied"
+        self.assertEqual(
+            detect_submission_confirmation(
+                {
+                    "url": "https://www.workatastartup.com/jobs/123045",
+                    "title": "Full-Stack Engineer (Remote) at Maintouch | Y Combinator's Work at a Startup",
+                    "visible_text": "Full-Stack Engineer (Remote) Applied Save Location Remote",
+                    "controls": [
+                        {"tag": "a", "text": "Applied"},
+                        {"tag": "a", "text": "Save"},
+                    ],
+                }
+            ),
+            "workatastartup:applied",
+        )
+        # Work at a Startup ANTES de aplicar (botão ainda "Apply") NÃO confirma
+        self.assertIsNone(
+            detect_submission_confirmation(
+                {
+                    "url": "https://www.workatastartup.com/jobs/123045",
+                    "title": "Full-Stack Engineer | Work at a Startup",
+                    "visible_text": "Full-Stack Engineer Apply Save Location Remote",
+                    "controls": [
+                        {"tag": "a", "text": "Apply"},
+                        {"tag": "a", "text": "Save"},
+                    ],
+                }
+            )
+        )
+        # Palavra "applied" na JD de outro site NÃO gera falso positivo
+        self.assertIsNone(
+            detect_submission_confirmation(
+                {
+                    "url": "https://example.com/jobs/1",
+                    "title": "Applied ML Engineer",
+                    "visible_text": "Applied ML Engineer role",
+                    "controls": [{"tag": "a", "text": "Applied"}],
+                }
+            )
+        )
+
+        # 5) Playbook Greenhouse otimizado e teto default de max_steps elevado para 50
+        gh_pb = get_ats_playbook("https://job-boards.greenhouse.io/canonical/jobs/3257589")
+        assert gh_pb is not None
+        self.assertIn("stale", gh_pb.playbook_text)
+        self.assertIn("[id*='-option-']", gh_pb.playbook_text)
+        self.assertIn("lotes", gh_pb.playbook_text)
+
+        self.assertEqual(_DEFAULT_MAX_STEPS, 50)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _sample_settings(Path(tmp), BROWSER_AGENT_MAX_STEPS=60)
+            applicator = JobApplicator(cfg, _sample_profile())
+            self.assertEqual(applicator._max_steps, 60)
+
 
 if __name__ == "__main__":
     unittest.main()

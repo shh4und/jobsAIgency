@@ -116,6 +116,7 @@ class Settings(BaseSettings):
         "effort_none"
     )
     BROWSER_AGENT_USE_VISION: bool = True
+    BROWSER_AGENT_MAX_STEPS: int = Field(default=50, ge=10, le=120)
 
     # TypeSafe Jev (System 1) & Concorrência de Triagem
     TRIAGE_CONCURRENCY: int = Field(default=4, ge=1, le=32)

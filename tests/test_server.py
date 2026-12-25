@@ -366,6 +366,59 @@ class TestLocalServerAPI(unittest.TestCase):
                 self.assertEqual(cancel.status_code, 200)
                 self.assertTrue(cancel.json()["cancelled"])
 
+    def test_update_job_status_rejects_cv_ready_without_pdf(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            settings = _make_settings(tmp_path)
+            settings.RESUMES_DIR.mkdir(parents=True, exist_ok=True)
+            valid_pdf = settings.RESUMES_DIR / "valid.pdf"
+            valid_pdf.write_bytes(b"%PDF-1.4\n%ok\n")
+
+            with JobRepository(settings.DB_PATH) as repo:
+                no_pdf_job = JobPosting(
+                    canonical_url="https://www.glassdoor.com.br/job-listing/no-pdf",
+                    source_platform=SourcePlatform.GLASSDOOR,
+                    title="Dev Full Stack",
+                    company="Jobbol",
+                    status=JobStatus.HITL_PENDING,
+                )
+                with_pdf_job = JobPosting(
+                    canonical_url="https://www.linkedin.com/jobs/view/999000",
+                    source_platform=SourcePlatform.LINKEDIN,
+                    title="Backend Engineer",
+                    company="Acme",
+                    status=JobStatus.HITL_PENDING,
+                    pdf_path=str(valid_pdf),
+                )
+                repo.insert_job(no_pdf_job)
+                repo.insert_job(with_pdf_job)
+
+            app = create_app(settings_provider=lambda: settings)
+            with TestClient(app) as client:
+                blocked = client.post(
+                    f"/api/jobs/{no_pdf_job.id}/status",
+                    json={"status": "CV_READY"},
+                )
+                self.assertEqual(blocked.status_code, 400)
+                self.assertIn("TRIAGED_IN", blocked.json()["error"])
+                self.assertIn("build-cv", blocked.json()["error"])
+
+                # Mover para TRIAGED_IN (para gerar PDF via build-cv) continua permitido
+                triaged = client.post(
+                    f"/api/jobs/{no_pdf_job.id}/status",
+                    json={"status": "TRIAGED_IN"},
+                )
+                self.assertEqual(triaged.status_code, 200)
+                self.assertEqual(triaged.json()["job"]["status"], "TRIAGED_IN")
+
+                # Com PDF existente no disco, mover para CV_READY funciona normalmente
+                allowed = client.post(
+                    f"/api/jobs/{with_pdf_job.id}/status",
+                    json={"status": "CV_READY"},
+                )
+                self.assertEqual(allowed.status_code, 200)
+                self.assertEqual(allowed.json()["job"]["status"], "CV_READY")
+
 
 if __name__ == "__main__":
     unittest.main()

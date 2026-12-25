@@ -508,6 +508,62 @@ class TestLinkedInTitleCompanyCleanup(unittest.TestCase):
             ("Desenvolvedor Full Stack | Python", None),
         )
 
+    def test_linkedin_partial_top_card_merges_sdui_and_preserves_pcd_qualifier(self) -> None:
+        html_onsite = """
+        <html>
+          <head><title>Desenvolvedor | Rede ANCORA | LinkedIn</title></head>
+          <body>
+            <main>
+              <p>Rede ANCORA</p>
+              <h1>Desenvolvedor</h1>
+              <div>São Paulo e Região · há 1 mês · Mais de 100 pessoas clicaram em Candidate-se</div>
+              <div class="job-details-fit-level-preferences"><span>Tempo integral</span></div>
+              <div>Presencial Tempo integral</div>
+              <h2>Sobre a vaga</h2>
+              <div data-testid="expandable-text-box">
+                <p>A Rede ANCORA está em busca de uma pessoa Desenvolvedora Júnior para atuar com Python, TypeScript, SQL, APIs REST e ferramentas de IA generativa no dia a dia.</p>
+              </div>
+            </main>
+          </body>
+        </html>
+        """
+        raw_jd, title, company = extract_job_content_from_html(
+            html_onsite, platform=SourcePlatform.LINKEDIN
+        )
+        self.assertEqual(title, "Desenvolvedor")
+        self.assertEqual(company, "Rede ANCORA")
+        self.assertIn("São Paulo e Região", raw_jd)
+        self.assertIn("Presencial", raw_jd)
+
+        html_pcd = """
+        <html>
+          <head><title>Desenvolvedor(a) Fullstack + AWS | Júnior e Pleno | Exclusiva para PcD | Accenture Brasil | LinkedIn</title></head>
+          <body>
+            <main>
+              <a class="topcard__org-name-link">Accenture Brasil</a>
+              <h1>Desenvolvedor(a) Fullstack + AWS | Júnior e Pleno | Exclusiva para PcD</h1>
+              <h2>Sobre a vaga</h2>
+              <div id="job-details">
+                <p>A Accenture ajuda as principais empresas do mundo a se reinventar com Python, Node.js, React, AWS e microsserviços em produção.</p>
+              </div>
+            </main>
+          </body>
+        </html>
+        """
+        pcd_jd, pcd_title, pcd_company = extract_job_content_from_html(
+            html_pcd, platform=SourcePlatform.LINKEDIN
+        )
+        self.assertEqual(pcd_company, "Accenture Brasil")
+        self.assertIn("Exclusiva para PcD", pcd_jd)
+        self.assertIn("Exclusiva para PcD", pcd_title or "")
+
+        # _clean_title_and_company nunca deve confundir "Exclusiva para PcD" com empresa
+        t_pcd, c_pcd = _clean_title_and_company(
+            "Desenvolvedor(a) Fullstack + AWS | Exclusiva para PcD", None
+        )
+        self.assertEqual(t_pcd, "Desenvolvedor(a) Fullstack + AWS | Exclusiva para PcD")
+        self.assertIsNone(c_pcd)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -67,18 +67,15 @@ ATS_PLAYBOOKS: dict[str, ATSPlaybook] = {
         supports_pdf_upload=True,
         one_click_submit_risk=False,
         playbook_text=(
-            "- Embed `?gh_jid=` / `iframe#grnhse_iframe`: `tid = iframe_target('job-boards.greenhouse.io')` "
-            "+ `js(..., target_id=tid)` + `click_at_xy`.\n"
-            "- Rode `bu.state(max=30000)` direto (ignore `textarea#g-recaptcha-response*`).\n"
-            "- `#country` + `#phone`: `bu.type(country_id, 'Brazil', enter=True)`. NUNCA cheque `#country.value` "
-            "(React-Select zera e foca `#phone`); valide via `.select__control`/`.iti__flag.iti__br`/"
-            "`button[aria-label*='Brazil (+55)']` e digite só DDD+número em `#phone`.\n"
-            "- Upload PDF (`#resume`): `cdp('DOM.setFileInputFiles', backendNodeId=resume_id, files=[abs_pdf])`. "
-            "NUNCA reconsulte `input#resume` (desmontado após upload); confirme pelo chip do PDF (não confunda com `cover_letter`).\n"
-            "- React-Selects (`#candidate-location`, `#question_*`, `#school--0`): digite → `Enter` → valide `.select__control`. "
-            "Em `School`: teste o nome da instituição do `perfil.json` (EN e PT); se 'No options', "
-            "deixe vazio se opcional ou chame `request_human_review` se obrigatório (`*`) — nunca invente.\n"
-            "- `recaptcha/enterprise/anchor` e `g-recaptcha-response` são passivos; só HITL se `bframe` (`width > 200`) bloquear."
+            "- Embed `?gh_jid=`/`iframe#grnhse_iframe`: `tid = iframe_target('job-boards.greenhouse.io')` + `js(..., target_id=tid)` + `click_at_xy`.\n"
+            "- Rode `bu.state(max=30000)` (ignore `g-recaptcha-response*`/`recaptcha/enterprise/anchor`; só HITL se `bframe` `width>200`).\n"
+            "- `#country`+`#phone`: `bu.type(country_id, 'Brazil', enter=True)`; valide via `.select__control`/`.iti__br`/`Brazil (+55)` (NUNCA `#country.value`) e digite só DDD+número.\n"
+            "- PDF (`#resume`): `cdp('DOM.setFileInputFiles', backendNodeId=resume_id, files=[abs_pdf])`; confirme pelo chip (não reconsulte `#resume`, não confunda com `cover_letter`).\n"
+            "- React-Selects (`#question_*`, `#candidate-location`, `#school--0`): digite → `Enter` → valide `.select__single-value`. "
+            "Se já exibir a opção, NÃO entre em loop em erro stale `'This field is required.'`. "
+            "Com várias opções no filtro, clique na opção `[id*='-option-']` exata. "
+            "Em `School`: teste EN/PT; se 'No options', vazio se opcional ou HITL se `*`. "
+            "Agrupe campos em lotes no mesmo passo Python para economizar passos."
         ),
         already_applied_markers=(
             "you have already applied",
@@ -214,10 +211,12 @@ ATS_PLAYBOOKS: dict[str, ATSPlaybook] = {
         confirmation_markers=(
             "sua candidatura foi enviada",
             "application submitted",
+            "smart-apply-action=post_apply",
         ),
         fresh_submission_markers=(
             "sua candidatura foi enviada",
             "application submitted",
+            "smart-apply-action=post_apply",
         ),
     ),
     "smartapply": ATSPlaybook(
@@ -250,10 +249,14 @@ ATS_PLAYBOOKS: dict[str, ATSPlaybook] = {
         confirmation_markers=(
             "sua candidatura foi enviada",
             "application submitted",
+            "/post-apply",
+            "smart-apply-action=post_apply",
         ),
         fresh_submission_markers=(
             "sua candidatura foi enviada",
             "application submitted",
+            "/post-apply",
+            "smart-apply-action=post_apply",
         ),
     ),
     "inhire": ATSPlaybook(
@@ -307,17 +310,14 @@ ATS_PLAYBOOKS: dict[str, ATSPlaybook] = {
         supports_pdf_upload=False,
         one_click_submit_risk=False,
         playbook_text=(
-            "- Usa currículo salvo no perfil da Gupy (sem upload de PDF por vaga — não procure `input[type=file]`).\n"
-            "- Clique em `'Candidatar-se'`. Se cair em `/candidates/signin`, chame `request_human_review` imediatamente. "
-            "Se cair em `/candidates/not-found` ou `'Ops! Não encontramos a página'` / 404, chame `mark_job_expired`.\n"
-            "- Em `'Dados adicionais'`, os 2 rádios (indicação / funcionário atual) já vêm marcados `'Não'`; confira com "
-            "`perfil.json`/`fixed_answers` e avance com `'Salvar e continuar'` (sem HITL desnecessário).\n"
-            "- Em `'Perguntas criadas pela empresa'`, se os controles já vierem pré-preenchidos e `disabled` (respostas "
-            "travadas de candidaturas anteriores na mesma empresa) e `'Salvar e continuar'` estiver habilitado, clique em "
-            "`'Salvar e continuar'` para avançar normalmente (sem acionar HITL por causa dos campos travados).\n"
-            "- Na etapa `'Apresente-se!'`, priorize clicar em `'Personalizar a minha candidatura'` / `'Personalizar candidatura'` "
-            "para redigir apresentação curta e verídica baseada no `perfil.json` + JD: com `auto_submit=True`, avance e clique em "
-            "`'Finalizar candidatura'`; com `auto_submit=False`, chame `request_human_review` antes de `'Finalizar candidatura'`."
+            "- Usa currículo salvo na Gupy (sem upload de PDF — não procure `input[type=file]`).\n"
+            "- Clique `'Candidatar-se'`. Se `/candidates/signin` → `request_human_review`. "
+            "Se `/candidates/not-found` ou `'Ops! Não encontramos a página'`/404 → `mark_job_expired`.\n"
+            "- Em `'Dados adicionais'`, os 2 rádios (indicação/funcionário) já vêm `'Não'`; confira e clique `'Salvar e continuar'`.\n"
+            "- Em `'Perguntas criadas pela empresa'`, se os campos já vierem pré-preenchidos e `disabled` com `'Salvar e continuar'` habilitado, "
+            "avance normalmente (sem HITL). Se toda a candidatura já estiver enviada/travada (`'Acompanhar candidatura'`), chame `mark_already_applied`.\n"
+            "- Em `'Apresente-se!'`, priorize `'Personalizar a minha candidatura'` (apresentação curta e verídica): "
+            "`auto_submit=True` → `'Finalizar candidatura'`; `auto_submit=False` → `request_human_review` antes de finalizar."
         ),
         already_applied_markers=(
             "acompanhar candidatura",
