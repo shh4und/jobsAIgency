@@ -281,6 +281,14 @@ def update_job_status(
         raise KeyError(job_id)
 
     cleaned_notes = notes.strip()
+    if target_status == JobStatus.CV_READY:
+        pdf_raw = str(existing.pdf_path).strip() if existing.pdf_path else ""
+        if not pdf_raw or not Path(pdf_raw).is_file():
+            raise ValueError(
+                "Não é possível mover para CV_READY sem currículo PDF gerado; "
+                "mova para TRIAGED_IN e execute build-cv primeiro."
+            )
+
     if target_status == JobStatus.APPLIED:
         repo.mark_applied(job_id)
     elif target_status == JobStatus.HITL_PENDING:

@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_MAX_STEPS = 35
+_DEFAULT_MAX_STEPS = 50
 _DEFAULT_GUARD_MIN_CONFIDENCE = 0.70
 _BROWSER_GUARD_OPTIONS: dict[str, str] = {
     "job_open": (
@@ -145,11 +145,19 @@ _PAGE_CATALOG_JS = r"""(() => {
     return item;
   });
   const bodyText = (document.body && document.body.innerText) ? document.body.innerText : '';
+  const dialogText = Array.from(
+    document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open]')
+  )
+    .map((el) => clean(el.innerText || el.textContent))
+    .filter(Boolean)
+    .join(' | ')
+    .slice(0, 2000);
   return JSON.stringify({
     url: location.href || '',
     title: document.title || '',
     ready: document.readyState || '',
     visible_text: bodyText.replace(/\s+/g, ' ').trim().slice(0, 4000),
+    dialog_text: dialogText,
     controls
   });
 })()"""
@@ -989,19 +997,93 @@ def _extract_run_telemetry(
     }
 
 
-def detect_submission_confirmation(page_catalog: dict[str, Any] | None) -> str | None:
-    """Detecta banner/confirmação explícita (EN + PT-BR, texto, título ou URL) de envio concluído."""
-    if not isinstance(page_catalog, dict):
+def _detect_workatastartup_applied_state(
+    page_catalog: dict[str, Any] | None,
+    form_state: dict[str, Any] | None = None,
+) -> str | None:
+    """Detecta confirmação estrutural no Work at a Startup (YC): botão CTA muda de 'Apply' para 'Applied'."""
+    url = str((page_catalog or {}).get("url") or "")
+    if match_ats_family(url) != "workatastartup":
         return None
-    visible_text = str(page_catalog.get("visible_text") or "")
-    title = str(page_catalog.get("title") or "")
-    url = str(page_catalog.get("url") or "")
-    if not visible_text and not title and not url:
+    if "/jobs/" not in url.casefold():
         return None
-    haystack = " ".join(f"{title} {visible_text[:2000]} {url}".split()).casefold()
+
+    controls = (page_catalog or {}).get("controls")
+    if isinstance(controls, list) and controls:
+        has_applied_cta = False
+        has_apply_cta = False
+        for ctrl in controls:
+            if not isinstance(ctrl, dict):
+                continue
+            tag = str(ctrl.get("tag") or "").lower()
+            role = str(ctrl.get("role") or "").lower()
+            if tag not in {"a", "button"} and role != "button":
+                continue
+            txt = " ".join(str(ctrl.get("text") or "").split()).casefold()
+            if txt == "applied":
+                has_applied_cta = True
+            elif txt in {"apply", "apply to role", "apply now"}:
+                has_apply_cta = True
+        if has_applied_cta and not has_apply_cta:
+            return "workatastartup:applied"
+
+    if isinstance(form_state, dict) and form_state.get("form_interacted"):
+        elements_map = form_state.get("elements_by_id")
+        if isinstance(elements_map, dict) and elements_map:
+            has_applied_ax = False
+            has_apply_ax = False
+            for role, label in elements_map.values():
+                if role not in {"link", "button"}:
+                    continue
+                lbl = " ".join(str(label or "").split()).casefold()
+                if lbl == "applied":
+                    has_applied_ax = True
+                elif lbl in {"apply", "apply to role", "apply now"}:
+                    has_apply_ax = True
+            if has_applied_ax and not has_apply_ax:
+                return "workatastartup:applied"
+    return None
+
+
+def _detect_confirmation_in_output(output_text: str, latest_url: str = "") -> str | None:
+    """Detecta confirmação explícita de envio em um snapshot intermediário do REPL."""
+    if not output_text and not latest_url:
+        return None
+    haystack = " ".join(f"{latest_url} {output_text[:3000]}".split()).casefold()
     for marker in _SUBMISSION_CONFIRMATION_MARKERS:
         if marker in haystack:
             return marker
+    return None
+
+
+def detect_submission_confirmation(
+    page_catalog: dict[str, Any] | None,
+    *,
+    form_state: dict[str, Any] | None = None,
+) -> str | None:
+    """Detecta banner/confirmação explícita (EN + PT-BR, texto, dialog, título, URL ou estado observado)."""
+    if isinstance(page_catalog, dict):
+        visible_text = str(page_catalog.get("visible_text") or "")
+        dialog_text = str(page_catalog.get("dialog_text") or "")
+        title = str(page_catalog.get("title") or "")
+        url = str(page_catalog.get("url") or "")
+        if visible_text or dialog_text or title or url:
+            haystack = " ".join(
+                f"{title} {dialog_text} {visible_text[:4000]} {url}".split()
+            ).casefold()
+            for marker in _SUBMISSION_CONFIRMATION_MARKERS:
+                if marker in haystack:
+                    return marker
+        waas_marker = _detect_workatastartup_applied_state(page_catalog, form_state=form_state)
+        if waas_marker is not None:
+            return waas_marker
+
+    if (
+        isinstance(form_state, dict)
+        and form_state.get("form_interacted")
+        and form_state.get("observed_confirmation_marker")
+    ):
+        return str(form_state["observed_confirmation_marker"])
     return None
 
 
@@ -1132,6 +1214,15 @@ def _update_form_state_from_output(
         elements_map.update(parsed_elements)
     if "[state]" in output_text or parsed_elements or not form_state.get("last_state_text"):
         form_state["last_state_text"] = output_text
+    if form_state.get("form_interacted") and not form_state.get("observed_confirmation_marker"):
+        observed_marker = _detect_confirmation_in_output(
+            output_text, latest_url or str(form_state.get("current_url") or "")
+        )
+        if observed_marker is not None:
+            form_state["observed_confirmation_marker"] = observed_marker
+            form_state["observed_confirmation_url"] = latest_url or str(
+                form_state.get("current_url") or ""
+            )
     if is_gupy_url(form_state.get("current_url")) and _GUPY_PERSONALIZE_HINT_RE.search(output_text):
         form_state["gupy_personalize_visible"] = True
 
@@ -2604,7 +2695,7 @@ class JobApplicator:
         dry_run: bool = False,
         auto_submit: bool = False,
         interactive: bool = False,
-        max_steps: int = _DEFAULT_MAX_STEPS,
+        max_steps: int | None = None,
         browser_factory: Callable[[Settings], Browser] | None = None,
         llm_factory: Callable[[Settings], Any] | None = None,
         agent_factory: Callable[..., Any] | None = None,
@@ -2621,7 +2712,12 @@ class JobApplicator:
         self._dry_run = dry_run
         self._auto_submit = auto_submit
         self._interactive = interactive
-        self._max_steps = max_steps
+        resolved_max_steps = (
+            max_steps
+            if max_steps is not None
+            else int(getattr(settings, "BROWSER_AGENT_MAX_STEPS", _DEFAULT_MAX_STEPS))
+        )
+        self._max_steps = max(1, resolved_max_steps)
         self._browser_factory = browser_factory or _create_chromium_browser
         self._llm_factory = llm_factory or _create_openrouter_llm
         self._agent_factory = agent_factory
@@ -3185,7 +3281,9 @@ class JobApplicator:
                 final_text = str(getattr(result, "text", None) or "").strip()
                 post_catalog = await self._capture_page_catalog(browser, job.canonical_url)
                 captured_post_catalog = post_catalog
-                confirm_marker = detect_submission_confirmation(post_catalog)
+                confirm_marker = detect_submission_confirmation(
+                    post_catalog, form_state=form_state
+                )
                 has_dom_text = bool(str((post_catalog or {}).get("visible_text") or "").strip())
                 unsubmitted_text = _looks_like_unsubmitted_or_hitl_text(final_text)
 
@@ -3916,6 +4014,7 @@ class JobApplicator:
                 "ready": str(dom_data.get("ready") or ""),
                 "open_tabs": open_tabs,
                 "visible_text": str(dom_data.get("visible_text") or ""),
+                "dialog_text": str(dom_data.get("dialog_text") or ""),
                 "controls": dom_data.get("controls") or [],
             }
 

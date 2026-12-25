@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
@@ -85,6 +86,14 @@ def mark_job_status(job_id: str, status: str, notes: str = "") -> dict[str, Any]
         existing = repo.get_job(job_id)
         if existing is None:
             raise ValueError(f"Vaga não encontrada: {job_id}")
+
+        if target_status == JobStatus.CV_READY:
+            pdf_raw = str(existing.pdf_path).strip() if existing.pdf_path else ""
+            if not pdf_raw or not Path(pdf_raw).is_file():
+                raise ValueError(
+                    "Não é possível mover para CV_READY sem currículo PDF gerado; "
+                    "mova para TRIAGED_IN e execute build-cv primeiro."
+                )
 
         if target_status == JobStatus.APPLIED:
             repo.mark_applied(job_id)

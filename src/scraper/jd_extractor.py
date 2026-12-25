@@ -355,6 +355,18 @@ _LINKEDIN_SDUI_WORK_MODE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_LINKEDIN_SDUI_WORK_MODE_INLINE_RE = re.compile(
+    r"\b(presencial|h[ií]brid[oa]|remot[oa]|trabalho\s+remoto"
+    r"|on[\s-]*site|onsite|hybrid|remote(?:\s+work)?)\b",
+    re.IGNORECASE,
+)
+
+_LINKEDIN_TITLE_QUALIFIER_RE = re.compile(
+    r"\b(?:pcd|pessoa\s+com\s+defici[êe]ncia|exclusiv[ao]\s+para\s+pcd|vaga\s+afirmativa"
+    r"|afirmativ[ao]|presencial|h[ií]brid[oa]|remot[oa]|on[\s-]*site|onsite|hybrid|remote)\b",
+    re.IGNORECASE,
+)
+
 _LINKEDIN_SDUI_EMPLOYMENT_TYPE_RE = re.compile(
     r"^(?:tempo\s+integral|meio\s+per[ií]odo|contrato|tempor[aá]ri[oa]"
     r"|est[aá]gio|volunt[aá]ri[oa]|aut[oô]nom[oa]|aprendiz"
@@ -804,6 +816,12 @@ def extract_job_content_from_html(
             title=title,
             company=company,
         )
+        raw_full_title = dom_title or ld_title or li_title or ""
+        raw_full_title_clean = _PLATFORM_TITLE_SUFFIX_RE.sub(
+            "", _LEADING_NOTIF_COUNT_RE.sub("", " ".join(raw_full_title.split())).strip()
+        ).strip()
+        if raw_full_title_clean and _LINKEDIN_TITLE_QUALIFIER_RE.search(raw_full_title_clean):
+            linkedin_top_card_lines = [f"Título da vaga: {raw_full_title_clean}", *linkedin_top_card_lines]
 
     # Agora remove <header>, banners e elementos ocultos antes de extrair o corpo da JD.
     for tag in soup.select(_POST_META_NOISE_SELECTORS):
@@ -1189,8 +1207,15 @@ def _extract_linkedin_top_card_metadata(
                 for part in re.split(r"\s*[·•|]\s*", raw_line):
                     _try_add(part)
 
-    # Fallback para layout React/SDUI do LinkedIn logado (sem classes Ember .job-details-jobs-unified-top-card__*)
-    if not collected:
+    # Fallback para layout React/SDUI do LinkedIn logado (também executa quando o Top Card
+    # clássico trouxe apenas parte dos metadados, ex.: faltando modalidade ou localidade).
+    has_work_mode = any(_LINKEDIN_SDUI_WORK_MODE_RE.match(item) for item in collected)
+    has_location = any(
+        _LINKEDIN_SDUI_LOCATION_GEO_RE.search(item)
+        or _LINKEDIN_SDUI_COMMA_LOCATION_RE.match(item)
+        for item in collected
+    )
+    if not collected or not (has_work_mode and has_location):
         pre_lines = _extract_linkedin_sdui_pre_heading_lines(soup)
         for line_idx, raw_line in enumerate(pre_lines):
             next_line = pre_lines[line_idx + 1] if line_idx + 1 < len(pre_lines) else ""
@@ -1221,6 +1246,15 @@ def _extract_linkedin_top_card_metadata(
                     cleaned, adjacent_meta_hint=adjacent_hint
                 ):
                     _try_add(cleaned)
+                elif len(cleaned.split()) <= 5 and _LINKEDIN_SDUI_WORK_MODE_INLINE_RE.search(cleaned):
+                    wm_match = _LINKEDIN_SDUI_WORK_MODE_INLINE_RE.search(cleaned)
+                    if wm_match:
+                        _try_add(wm_match.group(1))
+                        remainder = (
+                            cleaned[: wm_match.start()] + " " + cleaned[wm_match.end() :]
+                        ).strip(" ·•|-–—")
+                        if remainder and _LINKEDIN_SDUI_EMPLOYMENT_TYPE_RE.match(remainder):
+                            _try_add(remainder)
 
     for ld_line in ld_meta_lines:
         # Evita duplicar localidade do JSON-LD quando o Top Card já trouxe a cidade.
@@ -1675,7 +1709,8 @@ _TITLE_NON_COMPANY_TOKENS: frozenset[str] = frozenset(
         "staff", "lead", "intern", "estágio", "estagio", "trainee",
         "dev", "developer", "engineer", "engenheiro", "desenvolvedor", "analista",
         "software", "systems", "sistemas", "remoto", "remote", "híbrido", "hybrid",
-        "presencial",
+        "presencial", "pcd", "exclusiva", "exclusivo", "afirmativa", "afirmativo",
+        "deficiencia", "deficiência",
     }
 )
 
