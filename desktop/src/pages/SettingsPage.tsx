@@ -625,7 +625,7 @@ function TagListInput({
       </div>
       <div className="mt-2 flex flex-wrap gap-1.5">
         {values.length === 0 ? (
-          <span className="text-[11px] italic text-ink-muted">
+          <span className="text-[11px] text-ink-muted">
             Nenhum item adicionado.
           </span>
         ) : (
@@ -1524,7 +1524,7 @@ export function SettingsPage({
             {/* Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="editorial-headline text-xl text-ink-primary">
+                <h2 className="font-sans text-xl font-semibold tracking-tight text-ink-primary">
                   Status das Contas &amp; Integrações
                 </h2>
                 <p className="editorial-byline mt-0.5 text-xs">
@@ -1844,7 +1844,7 @@ export function SettingsPage({
             {/* Services Health Grid */}
             <div className="editorial-rule space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="editorial-headline text-lg text-ink-primary">
+                <h3 className="font-sans text-lg font-semibold tracking-tight text-ink-primary">
                   Saúde dos Serviços Locais
                 </h3>
                 <span className="text-[11px] text-ink-muted">

@@ -40,7 +40,7 @@ const STAGE_META: Record<
 > = {
   triage: {
     label: "Triagem",
-    badgeClass: "border-status-info/35 bg-status-info/12 text-[#9bb8d4]",
+    badgeClass: "border-status-info/35 bg-status-info/12 text-status-info-fg",
     barClass: "bg-status-info",
   },
   "build-cv": {
@@ -50,12 +50,12 @@ const STAGE_META: Record<
   },
   apply: {
     label: "Apply",
-    badgeClass: "border-status-ok/35 bg-status-ok/12 text-[#86bd99]",
+    badgeClass: "border-status-ok/35 bg-status-ok/12 text-status-ok-fg",
     barClass: "bg-status-ok",
   },
   jev: {
     label: "Jev Guard",
-    badgeClass: "border-status-warn/35 bg-status-warn/12 text-[#deb16a]",
+    badgeClass: "border-status-warn/35 bg-status-warn/12 text-status-warn-fg",
     barClass: "bg-status-warn",
   },
 };
@@ -341,7 +341,7 @@ export function CostsPage({
               )}
               <span className="text-ink-secondary">OpenRouter:</span>
               {credits?.available ? (
-                <span className="tabular-nums-mono font-medium text-[#86bd99]">
+                <span className="tabular-nums-mono font-medium text-status-ok-fg">
                   {credits.remaining_credits !== null &&
                   credits.remaining_credits !== undefined
                     ? `${formatUsdBalance(credits.remaining_credits)} restantes`
@@ -394,7 +394,7 @@ export function CostsPage({
         {backfillFeedback && (
           <div
             role="status"
-            className="rounded-[var(--radius-card)] border border-status-ok/35 bg-status-ok/10 px-3.5 py-2.5 text-xs text-[#86bd99]"
+            className="rounded-[var(--radius-card)] border border-status-ok/35 bg-status-ok/10 px-3.5 py-2.5 text-xs text-status-ok-fg"
           >
             {backfillFeedback}
           </div>
@@ -416,7 +416,7 @@ export function CostsPage({
               Hoje ($)
             </span>
             <div className="mt-2 flex items-baseline gap-2">
-              <span className="font-editorial tabular-nums-mono text-3xl font-normal tracking-tight text-ink-primary">
+              <span className="font-editorial tabular-data text-3xl font-normal tracking-tight text-ink-primary">
                 {loading && !summary ? "…" : formatUsd4(summary?.today_usd)}
               </span>
             </div>
@@ -430,7 +430,7 @@ export function CostsPage({
               Últimos 7 dias ($)
             </span>
             <div className="mt-2 flex items-baseline gap-2">
-              <span className="font-editorial tabular-nums-mono text-3xl font-normal tracking-tight text-ink-primary">
+              <span className="font-editorial tabular-data text-3xl font-normal tracking-tight text-ink-primary">
                 {loading && !summary ? "…" : formatUsd4(summary?.week_usd)}
               </span>
             </div>
@@ -444,7 +444,7 @@ export function CostsPage({
               Últimos 30 dias ($)
             </span>
             <div className="mt-2 flex items-baseline gap-2">
-              <span className="font-editorial tabular-nums-mono text-3xl font-normal tracking-tight text-ink-primary">
+              <span className="font-editorial tabular-data text-3xl font-normal tracking-tight text-ink-primary">
                 {loading && !summary ? "…" : formatUsd4(summary?.month_usd)}
               </span>
             </div>
@@ -458,7 +458,7 @@ export function CostsPage({
               Total Filtrado ($)
             </span>
             <div className="mt-2 flex items-baseline gap-2">
-              <span className="font-editorial tabular-nums-mono text-3xl font-normal tracking-tight text-accent">
+              <span className="font-editorial tabular-data text-3xl font-normal tracking-tight text-accent">
                 {loading && !summary ? "…" : formatUsd4(summary?.total_usd)}
               </span>
             </div>
@@ -633,7 +633,7 @@ export function CostsPage({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <TrendingUp className="h-4 w-4 text-accent" />
-              <h3 className="editorial-headline text-xl text-ink-primary">
+              <h3 className="font-sans text-xl font-semibold tracking-tight text-ink-primary">
                 Evolução de Gastos ({groupBy === "day" ? "Diário" : groupBy === "week" ? "Semanal" : "Mensal"})
               </h3>
             </div>
@@ -685,7 +685,7 @@ export function CostsPage({
                         {pt.bucket}
                       </span>
                       <div className="relative flex h-4 items-center">
-                        <div className="h-[5px] w-full overflow-hidden rounded-none bg-[rgba(236,234,228,0.04)]">
+                        <div className="h-[5px] w-full overflow-hidden rounded-none bg-track">
                           <div
                             className="h-full rounded-none bg-accent transition-all duration-300"
                             style={{ width: `${widthPct}%` }}
@@ -723,7 +723,7 @@ export function CostsPage({
           <div className="editorial-rule space-y-4">
             <div className="flex items-center gap-2">
               <Layers className="h-4 w-4 text-accent" />
-              <h3 className="editorial-headline text-xl text-ink-primary">
+              <h3 className="font-sans text-xl font-semibold tracking-tight text-ink-primary">
                 Custo por Etapa
               </h3>
             </div>
@@ -769,7 +769,7 @@ export function CostsPage({
                           </span>
                         </div>
                       </div>
-                      <div className="h-[5px] w-full overflow-hidden rounded-none bg-[rgba(236,234,228,0.04)]">
+                      <div className="h-[5px] w-full overflow-hidden rounded-none bg-track">
                         <div
                           className={`h-full rounded-none transition-all duration-300 ${meta.barClass}`}
                           style={{ width: `${pct}%` }}
@@ -786,7 +786,7 @@ export function CostsPage({
           <div className="editorial-rule space-y-4">
             <div className="flex items-center gap-2">
               <Cpu className="h-4 w-4 text-accent" />
-              <h3 className="editorial-headline text-xl text-ink-primary">
+              <h3 className="font-sans text-xl font-semibold tracking-tight text-ink-primary">
                 Custo por Modelo
               </h3>
             </div>
@@ -832,7 +832,7 @@ export function CostsPage({
                           </span>
                         </div>
                       </div>
-                      <div className="h-[5px] w-full overflow-hidden rounded-none bg-[rgba(236,234,228,0.04)]">
+                      <div className="h-[5px] w-full overflow-hidden rounded-none bg-track">
                         <div
                           className="h-full rounded-none bg-status-ok transition-all duration-300"
                           style={{ width: `${pct}%` }}
@@ -850,7 +850,7 @@ export function CostsPage({
         <section className="editorial-rule space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="editorial-headline text-xl text-ink-primary">
+              <h3 className="font-sans text-xl font-semibold tracking-tight text-ink-primary">
                 Eventos Faturáveis Recentes
               </h3>
               <p className="editorial-byline mt-0.5 text-xs">
@@ -931,7 +931,7 @@ export function CostsPage({
                             ? `${formatInt(evt.input_tokens)} / ${formatInt(evt.output_tokens)}`
                             : "—"}
                         </td>
-                        <td className="tabular-nums-mono whitespace-nowrap px-4 py-2 text-right font-medium text-[#86bd99]">
+                        <td className="tabular-nums-mono whitespace-nowrap px-4 py-2 text-right font-medium text-status-ok-fg">
                           {formatUsd4(evt.cost_usd)}
                         </td>
                       </tr>

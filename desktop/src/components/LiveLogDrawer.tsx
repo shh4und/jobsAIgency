@@ -105,13 +105,13 @@ function normalizeLevel(level: string): string {
 function getLevelPillClass(level: string): string {
   const norm = normalizeLevel(level);
   if (norm === "ERROR" || norm === "CRITICAL") {
-    return "border-status-err/35 bg-status-err/15 text-[#e49691]";
+    return "border-status-err/35 bg-status-err/15 text-status-err-fg";
   }
   if (norm === "WARNING") {
-    return "border-status-warn/35 bg-status-warn/15 text-[#deb16a]";
+    return "border-status-warn/35 bg-status-warn/15 text-status-warn-fg";
   }
   if (norm === "INFO") {
-    return "border-status-info/30 bg-status-info/12 text-[#9bb8d4]";
+    return "border-status-info/30 bg-status-info/12 text-status-info-fg";
   }
   return "border-hairline bg-surface-2 text-ink-secondary";
 }
@@ -282,7 +282,7 @@ export function LiveLogDrawer({
           </span>
 
           {unreadErrors > 0 ? (
-            <span className="tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/15 px-1.5 py-0.5 text-[10px] font-medium text-[#e49691]">
+            <span className="tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/15 px-1.5 py-0.5 text-[10px] font-medium text-status-err-fg">
               {unreadErrors} erro{unreadErrors > 1 ? "s" : ""}
             </span>
           ) : unreadCount > 0 ? (
@@ -444,7 +444,7 @@ export function LiveLogDrawer({
                       {costUsd !== null && (
                         <span
                           title={`Custo deste evento: $${costUsd.toFixed(6)} USD`}
-                          className="tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-1.5 py-0.5 text-[10px] font-medium text-[#86bd99]"
+                          className="tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-1.5 py-0.5 text-[10px] font-medium text-status-ok-fg"
                         >
                           {formatEventCostUsd(costUsd)}
                         </span>
@@ -468,7 +468,7 @@ export function LiveLogDrawer({
                           <EditorialJsonView data={entry.extras} />
                         )}
                         {entry.exc_info && (
-                          <pre className="overflow-x-auto rounded-[var(--radius-control)] border border-status-err/30 bg-status-err/10 p-2.5 text-[10.5px] text-[#e49691]">
+                          <pre className="overflow-x-auto rounded-[var(--radius-control)] border border-status-err/30 bg-status-err/10 p-2.5 text-[10.5px] text-status-err-fg">
                             {entry.exc_info}
                           </pre>
                         )}

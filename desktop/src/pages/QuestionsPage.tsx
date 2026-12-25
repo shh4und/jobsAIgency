@@ -44,7 +44,7 @@ const STATUS_META: Record<
   ANSWERED: {
     label: "Respondida",
     dotClass: "bg-status-ok",
-    badgeClass: "border-status-ok/35 bg-status-ok/14 text-[#86bd99]",
+    badgeClass: "border-status-ok/35 bg-status-ok/14 text-status-ok-fg",
   },
   IGNORED: {
     label: "Ignorada",
@@ -505,7 +505,7 @@ export function QuestionsPage({
         <aside className="flex w-[340px] shrink-0 flex-col border-r border-hairline bg-surface-1/60 xl:w-[380px]">
           <div className="min-h-0 flex-1 overflow-y-auto">
             {error ? (
-              <div className="m-3 flex items-center gap-2 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 p-3 text-xs text-[#e49691]">
+              <div className="m-3 flex items-center gap-2 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 p-3 text-xs text-status-err-fg">
                 <AlertCircle className="h-4 w-4 shrink-0" />
                 <span>{error}</span>
               </div>
@@ -604,8 +604,8 @@ export function QuestionsPage({
                 role="status"
                 className={`flex items-center gap-2 rounded-[var(--radius-control)] border px-3.5 py-2 text-xs ${
                   feedback.kind === "ok"
-                    ? "border-status-ok/35 bg-status-ok/12 text-[#86bd99]"
-                    : "border-status-err/35 bg-status-err/12 text-[#e49691]"
+                    ? "border-status-ok/35 bg-status-ok/12 text-status-ok-fg"
+                    : "border-status-err/35 bg-status-err/12 text-status-err-fg"
                 }`}
               >
                 {feedback.kind === "ok" ? (
@@ -764,7 +764,7 @@ export function QuestionsPage({
                       </span>
                     </div>
 
-                    <h2 className="font-editorial text-xl font-normal leading-snug text-ink-primary">
+                    <h2 className="font-sans text-xl font-semibold leading-snug tracking-tight text-ink-primary">
                       {selectedItem.question_text}
                     </h2>
                   </div>
@@ -804,7 +804,7 @@ export function QuestionsPage({
                       onClick={() => void handleDelete(selectedItem)}
                       title="Excluir pergunta"
                       aria-label="Excluir pergunta"
-                      className="inline-flex items-center justify-center rounded-[var(--radius-control)] border border-status-err/30 bg-status-err/10 p-1.5 text-[#e49691] hover:bg-status-err/20 disabled:opacity-50"
+                      className="inline-flex items-center justify-center rounded-[var(--radius-control)] border border-status-err/30 bg-status-err/10 p-1.5 text-status-err-fg hover:bg-status-err/20 disabled:opacity-50"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>

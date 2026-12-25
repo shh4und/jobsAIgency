@@ -1255,7 +1255,7 @@ export function JobsPage({
                 ) : (
                   <div>
                     <div className="flex items-start justify-between gap-3">
-                      <h2 className="editorial-headline min-w-0 break-words text-[26px] text-ink-primary lg:text-[32px]">
+                      <h2 className="editorial-headline editorial-title-long min-w-0 break-words text-[26px] text-ink-primary lg:text-[32px]">
                         {detail.title || "Vaga sem título"}
                       </h2>
                       <button

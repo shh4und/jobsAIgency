@@ -129,7 +129,7 @@ export function Sidebar({
       {/* Brand header */}
       <div className="flex h-16 items-center gap-3 border-b border-hairline px-4">
         <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-[2px] border border-accent/60 bg-surface-2">
-          <span className="font-editorial italic text-[15px] leading-none tracking-tight text-ink-primary">
+          <span className="font-editorial text-[15px] leading-none tracking-tight text-ink-primary">
             JA<span className="text-accent">.</span>
           </span>
           {pipelineRunning && (
@@ -197,7 +197,7 @@ export function Sidebar({
               <span className="flex-1 truncate">{item.label}</span>
 
               {item.id === "hitl" && hitlCount > 0 && (
-                <span className="tabular-nums-mono inline-flex min-w-5 items-center justify-center rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#deb16a]">
+                <span className="tabular-nums-mono inline-flex min-w-5 items-center justify-center rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-status-warn-fg">
                   {hitlCount}
                 </span>
               )}

@@ -387,7 +387,7 @@ export function HitlReviewPage({
               <span className="text-xs font-medium text-ink-primary">
                 Fila de Revisão
               </span>
-              <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-[#deb16a]">
+              <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-status-warn-fg">
                 {hitlCount}
               </span>
             </div>
@@ -427,7 +427,7 @@ export function HitlReviewPage({
 
         <div className="flex-1 overflow-y-auto">
           {queueError && (
-            <div className="m-2.5 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 p-2.5 text-xs text-[#e49691]">
+            <div className="m-2.5 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 p-2.5 text-xs text-status-err-fg">
               {queueError}
             </div>
           )}
@@ -477,7 +477,7 @@ export function HitlReviewPage({
                       </span>
                     </div>
                     {job.hitl_reason && (
-                      <p className="mt-1.5 line-clamp-2 rounded-[var(--radius-control)] border border-status-warn/25 bg-status-warn/10 px-2 py-1 text-[10.5px] leading-snug text-[#deb16a]">
+                      <p className="mt-1.5 line-clamp-2 rounded-[var(--radius-control)] border border-status-warn/25 bg-status-warn/10 px-2 py-1 text-[10.5px] leading-snug text-status-warn-fg">
                         {job.hitl_reason}
                       </p>
                     )}
@@ -525,7 +525,7 @@ export function HitlReviewPage({
             <span>Carregando vaga...</span>
           </div>
         ) : detailError ? (
-          <div className="m-4 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 p-4 text-xs text-[#e49691]">
+          <div className="m-4 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 p-4 text-xs text-status-err-fg">
             {detailError}
           </div>
         ) : detail ? (
@@ -548,7 +548,7 @@ export function HitlReviewPage({
                       </span>
                     )}
                   </div>
-                  <h2 className="editorial-headline mt-1 text-[24px] text-ink-primary lg:text-[28px]">
+                  <h2 className="editorial-headline editorial-title-long mt-1 text-[24px] text-ink-primary lg:text-[28px]">
                     {detail.title || "Vaga sem título"}{" "}
                     <span className="editorial-byline text-[17px] lg:text-[20px]">
                       — {detail.company || "Empresa não informada"}
@@ -577,7 +577,7 @@ export function HitlReviewPage({
                     disabled={busyAction !== null}
                     onClick={() => void handleMarkStatus("APPLIED", "applied")}
                     title="Marcar vaga como APPLIED"
-                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-status-ok/40 bg-status-ok/14 px-2.5 py-1.5 text-xs font-medium text-[#86bd99] transition-colors hover:bg-status-ok/22 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-status-ok/40 bg-status-ok/14 px-2.5 py-1.5 text-xs font-medium text-status-ok-fg transition-colors hover:bg-status-ok/22 disabled:opacity-50"
                   >
                     {busyAction === "applied" ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -613,7 +613,7 @@ export function HitlReviewPage({
                       void handleMarkStatus("TRIAGED_OUT", "discard")
                     }
                     title="Mover vaga para TRIAGED_OUT"
-                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 px-2.5 py-1.5 text-xs font-medium text-[#e49691] transition-colors hover:bg-status-err/22 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 px-2.5 py-1.5 text-xs font-medium text-status-err-fg transition-colors hover:bg-status-err/22 disabled:opacity-50"
                   >
                     {busyAction === "discard" ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -627,7 +627,7 @@ export function HitlReviewPage({
 
               {/* Compact HITL reason banner with line-clamp-2 + blocker chips */}
               {parsedHitl.summary && (
-                <div className="rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/10 px-3 py-2 text-xs text-[#e5c185]">
+                <div className="rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/10 px-3 py-2 text-xs text-status-warn-fg">
                   <div className="flex items-start gap-2">
                     <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warn" />
                     <div className="min-w-0 flex-1">
@@ -639,7 +639,7 @@ export function HitlReviewPage({
                               : ""
                           }`}
                         >
-                          <span className="font-medium text-[#deb16a]">
+                          <span className="font-medium text-status-warn-fg">
                             Motivo HITL:{" "}
                           </span>
                           <span>{parsedHitl.summary}</span>
@@ -648,7 +648,7 @@ export function HitlReviewPage({
                           <button
                             type="button"
                             onClick={() => setReasonExpanded((v) => !v)}
-                            className="inline-flex shrink-0 items-center gap-0.5 rounded-[var(--radius-control)] border border-status-warn/35 bg-canvas/50 px-1.5 py-0.5 text-[10.5px] font-medium text-[#deb16a] transition-colors hover:bg-canvas"
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded-[var(--radius-control)] border border-status-warn/35 bg-canvas/50 px-1.5 py-0.5 text-[10.5px] font-medium text-status-warn-fg transition-colors hover:bg-canvas"
                           >
                             {reasonExpanded ? (
                               <>
@@ -670,7 +670,7 @@ export function HitlReviewPage({
                           {parsedHitl.chips.map((chip) => (
                             <span
                               key={chip}
-                              className="tabular-nums-mono rounded-[var(--radius-control)] border border-status-warn/35 bg-canvas/70 px-1.5 py-0.5 text-[10px] font-medium text-[#e5c185]"
+                              className="tabular-nums-mono rounded-[var(--radius-control)] border border-status-warn/35 bg-canvas/70 px-1.5 py-0.5 text-[10px] font-medium text-status-warn-fg"
                             >
                               {chip}
                             </span>
@@ -683,7 +683,7 @@ export function HitlReviewPage({
               )}
 
               {detail.last_error && (
-                <div className="flex items-start gap-2 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 px-3 py-1.5 text-xs text-[#e49691]">
+                <div className="flex items-start gap-2 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 px-3 py-1.5 text-xs text-status-err-fg">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span className="truncate font-mono text-[11px]">
                     {detail.last_error}
@@ -825,7 +825,7 @@ export function HitlReviewPage({
                           {detail.missing_requirements.map((req, idx) => (
                             <span
                               key={`${req}-${idx}`}
-                              className="rounded-[var(--radius-control)] border border-status-warn/30 bg-status-warn/12 px-2 py-0.5 text-[11px] text-[#deb16a]"
+                              className="rounded-[var(--radius-control)] border border-status-warn/30 bg-status-warn/12 px-2 py-0.5 text-[11px] text-status-warn-fg"
                             >
                               {req}
                             </span>

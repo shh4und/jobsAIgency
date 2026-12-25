@@ -668,7 +668,7 @@ export default function App() {
                       toast.onAction?.();
                       setToast(null);
                     }}
-                    className="mt-2 rounded-[var(--radius-control)] border border-status-warn/40 bg-status-warn/15 px-2 py-0.5 text-[11px] font-medium text-[#deb16a] hover:bg-status-warn/25"
+                    className="mt-2 rounded-[var(--radius-control)] border border-status-warn/40 bg-status-warn/15 px-2 py-0.5 text-[11px] font-medium text-status-warn-fg hover:bg-status-warn/25"
                   >
                     {toast.actionLabel}
                   </button>

@@ -886,7 +886,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                         session.cost_usd > 0 && (
                           <span
                             title={`Custo total da sessão: $${session.cost_usd.toFixed(6)} USD`}
-                            className="tabular-nums-mono ml-auto rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#86bd99]"
+                            className="tabular-nums-mono ml-auto rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-status-ok-fg"
                           >
                             {formatEventCostUsd(session.cost_usd)}
                           </span>
@@ -928,7 +928,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                 <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="tabular-data truncate font-editorial text-xl font-medium leading-tight text-ink-primary">
+                      <h2 className="tabular-data truncate font-sans text-xl font-semibold leading-tight tracking-tight text-ink-primary">
                         {selectedHeader?.title ?? selectedSessionId}
                       </h2>
                       {activeSessionId === selectedSessionId && (
@@ -947,7 +947,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                         selectedSummary.cost_usd > 0 && (
                           <span
                             title={`Custo total registrado na sessão: $${selectedSummary.cost_usd.toFixed(6)} USD`}
-                            className="tabular-nums-mono inline-flex items-center rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-2 py-0.5 text-[11px] font-medium text-[#86bd99]"
+                            className="tabular-nums-mono inline-flex items-center rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-2 py-0.5 text-[11px] font-medium text-status-ok-fg"
                           >
                             {formatEventCostUsd(selectedSummary.cost_usd)}
                           </span>
@@ -1195,7 +1195,7 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                                 {eventCostUsd !== null && (
                                   <span
                                     title={`Custo deste evento: $${eventCostUsd.toFixed(6)} USD`}
-                                    className="tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#86bd99]"
+                                    className="tabular-nums-mono shrink-0 rounded-[var(--radius-control)] border border-status-ok/30 bg-status-ok/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-status-ok-fg"
                                   >
                                     {formatEventCostUsd(eventCostUsd)}
                                   </span>

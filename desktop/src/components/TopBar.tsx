@@ -105,7 +105,7 @@ export function TopBar({
               type="button"
               disabled={cancellingPipeline}
               onClick={onCancelPipeline}
-              className="ml-0.5 inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/15 px-2 py-0.5 text-[11px] font-medium text-[#e49691] transition-colors hover:bg-status-err/25 disabled:cursor-not-allowed disabled:opacity-60"
+              className="ml-0.5 inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/15 px-2 py-0.5 text-[11px] font-medium text-status-err-fg transition-colors hover:bg-status-err/25 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Square className="h-2.5 w-2.5 fill-current" />
               <span>{cancellingPipeline ? "Cancelando..." : "Cancelar"}</span>
