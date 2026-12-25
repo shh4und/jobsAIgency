@@ -28,6 +28,7 @@ import type {
   PipelineRunRequest,
   PipelineStatusResponse,
   PipelineStep,
+  PublicSettings,
   SessionSummary,
   SummaryResponse,
   TaskRunState,
@@ -249,6 +250,7 @@ export function DashboardPage({
   const [refreshing, setRefreshing] = useState(false);
   const [lastPersistedSession, setLastPersistedSession] =
     useState<SessionSummary | null>(null);
+  const [envSettings, setEnvSettings] = useState<PublicSettings | null>(null);
 
   const isRunning = Boolean(pipeline?.running);
   const selectedStepConfig =
@@ -298,6 +300,19 @@ export function DashboardPage({
 
   const activeOrLastRun: TaskRunState | null =
     pipeline?.active ?? pipeline?.recent?.[0] ?? null;
+
+  // Load current .env settings so parameter placeholders show explicit default values
+  useEffect(() => {
+    const controller = new AbortController();
+    Promise.resolve(api.getSettings?.(controller.signal))
+      .then((res) => {
+        if (!controller.signal.aborted && res) {
+          setEnvSettings(res);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
 
   // Fallback to latest persisted session on disk when no run occurred in current session
   useEffect(() => {
@@ -400,6 +415,28 @@ export function DashboardPage({
     }
   }
 
+  function getNumericPlaceholder(key: NumericLimit["key"]): string {
+    switch (key) {
+      case "max_emails":
+        return "Padrão: todos (sem limite)";
+      case "max_jobs": {
+        if (selectedStep === "apply") {
+          const dailyLimit =
+            envSettings?.MAX_DAILY_APPLICATIONS ??
+            (maxDaily > 0 ? maxDaily : null);
+          return dailyLimit
+            ? `Padrão: até ${dailyLimit}/dia`
+            : "Padrão: todas (cota diária)";
+        }
+        return "Padrão: todas (sem limite)";
+      }
+      case "concurrency": {
+        const defaultConc = envSettings?.TRIAGE_CONCURRENCY ?? 4;
+        return `Padrão: ${defaultConc}`;
+      }
+    }
+  }
+
   function renderNumericField(key: NumericLimit["key"]) {
     const { limit, value, setValue, error } = numericFieldMap[key];
     return (
@@ -420,7 +457,7 @@ export function DashboardPage({
           step={1}
           value={value}
           onChange={(e) => setValue(e.target.value)}
-          placeholder="Padrão (.env)"
+          placeholder={getNumericPlaceholder(key)}
           disabled={isRunning}
           aria-invalid={error !== null}
           className={`tabular-nums-mono w-full rounded-[var(--radius-control)] border bg-canvas px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:outline-none disabled:opacity-50 ${
@@ -441,6 +478,9 @@ export function DashboardPage({
   }
 
   function renderHeadlessField() {
+    const defaultHeadlessLabel = envSettings?.HEADLESS
+      ? "Padrão: Headless"
+      : "Padrão: Visível";
     return (
       <div className="block">
         <span className="mb-1 flex items-baseline justify-between gap-2">
@@ -456,7 +496,7 @@ export function DashboardPage({
           aria-label="Modo headless do navegador"
           className="w-full rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
         >
-          <option value="default">Padrão (.env)</option>
+          <option value="default">{defaultHeadlessLabel}</option>
           <option value="true">Headless (oculto)</option>
           <option value="false">Visível (com janela)</option>
         </Select>

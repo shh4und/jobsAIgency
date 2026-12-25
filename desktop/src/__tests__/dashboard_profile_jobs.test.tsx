@@ -353,6 +353,9 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
     expect(onRunStep).not.toHaveBeenCalled();
     expect(screen.getByLabelText(/dry_run/i)).toBeTruthy();
     expect(screen.getByLabelText(/auto_submit/i)).toBeTruthy();
+    expect(
+      (screen.getByLabelText(/max_jobs/i) as HTMLInputElement).placeholder,
+    ).toBe("Padrão: até 10/dia");
     expect(screen.getByLabelText(/retry_hitl/i)).toBeTruthy();
     expect(screen.getByLabelText(/retry_errors/i)).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
