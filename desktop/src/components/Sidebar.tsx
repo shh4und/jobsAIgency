@@ -6,15 +6,24 @@ import {
   LayoutDashboard,
   Loader2,
   MessageSquareText,
+  PanelLeftClose,
+  PanelLeftOpen,
   RefreshCw,
   ScrollText,
   Settings,
   ShieldAlert,
-  Terminal,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ComponentType } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentType,
+} from "react";
+import { createPortal } from "react-dom";
 import type { BackendSidecarStatus } from "../lib/types";
 import type { WsConnectionState } from "../lib/ws";
+import { BrandMark } from "./BrandMark";
 
 export type NavView =
   | "dashboard"
@@ -27,18 +36,19 @@ export type NavView =
 
 interface NavItem {
   id: NavView;
+  folio: string;
   label: string;
   icon: ComponentType<{ className?: string }>;
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { id: "jobs", label: "Vagas", icon: Briefcase },
-  { id: "hitl", label: "Revisão HITL", icon: ShieldAlert },
-  { id: "questions", label: "Perguntas / Q&A", icon: MessageSquareText },
-  { id: "sessions", label: "Sessões & Logs", icon: ScrollText },
-  { id: "costs", label: "Custos & Créditos", icon: Coins },
-  { id: "settings", label: "Configurações", icon: Settings },
+  { id: "dashboard", folio: "01", label: "Dashboard", icon: LayoutDashboard },
+  { id: "jobs", folio: "02", label: "Vagas", icon: Briefcase },
+  { id: "hitl", folio: "03", label: "Revisão HITL", icon: ShieldAlert },
+  { id: "questions", folio: "04", label: "Perguntas / Q&A", icon: MessageSquareText },
+  { id: "sessions", folio: "05", label: "Sessões & Logs", icon: ScrollText },
+  { id: "costs", folio: "06", label: "Custos & Créditos", icon: Coins },
+  { id: "settings", folio: "07", label: "Configurações", icon: Settings },
 ];
 
 export interface SidebarProps {
@@ -53,6 +63,8 @@ export interface SidebarProps {
   restartingBackend: boolean;
   pipelineRunning: boolean;
   launchingBrowser?: boolean;
+  collapsed?: boolean;
+  onToggleCollapsed?: () => void;
   onRestartBackend: () => void;
   onLaunchChromium?: () => void;
 }
@@ -83,6 +95,12 @@ const WS_STATE_UI: Record<
   },
 };
 
+interface RailTooltipState {
+  label: string;
+  top: number;
+  left: number;
+}
+
 export function Sidebar({
   activeView,
   onSelectView,
@@ -95,10 +113,13 @@ export function Sidebar({
   restartingBackend,
   pipelineRunning,
   launchingBrowser = false,
+  collapsed = false,
+  onToggleCollapsed,
   onRestartBackend,
   onLaunchChromium,
 }: SidebarProps) {
   const [popoverOpen, setPopoverOpen] = useState(false);
+  const [tooltip, setTooltip] = useState<RailTooltipState | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
 
   const wsUi = WS_STATE_UI[wsState];
@@ -106,6 +127,29 @@ export function Sidebar({
     wsState === "disconnected" ||
     wsState === "reconnecting" ||
     (inTauri && sidecarStatus !== null && !sidecarStatus.running);
+
+  const showRailTooltip = useCallback(
+    (label: string, el: HTMLElement | null) => {
+      if (!collapsed || !el) return;
+      const rect = el.getBoundingClientRect();
+      setTooltip({
+        label,
+        top: rect.top + rect.height / 2,
+        left: rect.right + 10,
+      });
+    },
+    [collapsed],
+  );
+
+  const hideRailTooltip = useCallback(() => {
+    setTooltip(null);
+  }, []);
+
+  useEffect(() => {
+    if (!collapsed) {
+      setTooltip(null);
+    }
+  }, [collapsed]);
 
   useEffect(() => {
     if (!popoverOpen) return;
@@ -124,51 +168,130 @@ export function Sidebar({
     };
   }, [popoverOpen]);
 
+  function getNavTooltip(item: NavItem): string {
+    if (item.id === "hitl" && hitlCount > 0) {
+      return `${item.label} · ${hitlCount}`;
+    }
+    if (item.id === "questions" && pendingQuestionsCount > 0) {
+      return `${item.label} · ${pendingQuestionsCount}`;
+    }
+    if (item.id === "jobs" && totalJobs > 0) {
+      return `${item.label} · ${totalJobs}`;
+    }
+    return item.label;
+  }
+
+  const sidecarLabel = `WS · ${inTauri ? "Sidecar" : "API"} :8788`;
+
   return (
-    <aside className="flex h-full w-[224px] shrink-0 select-none flex-col border-r border-hairline bg-surface-1">
-      {/* Brand header */}
-      <div className="flex h-14 items-center gap-2.5 border-b border-hairline px-4">
-        <div className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 text-accent">
-          <Terminal className="h-3.5 w-3.5" />
-          {pipelineRunning && (
-            <span
-              className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-accent ring-2 ring-surface-1 animate-pulse"
-              title="Pipeline em execução"
-            />
+    <aside
+      data-collapsed={collapsed ? "true" : "false"}
+      className={`surface-grain flex h-full shrink-0 select-none flex-col border-r border-hairline bg-surface-1 transition-[width] duration-150 ease-out ${
+        collapsed ? "w-[56px]" : "w-[228px]"
+      }`}
+    >
+      {/* Brand header — clean vector BrandMark without box/border */}
+      {collapsed ? (
+        <div className="flex min-h-16 flex-col items-center justify-center gap-1 border-b border-hairline px-1.5 py-2">
+          <div className="relative inline-flex items-center justify-center text-ink-primary">
+            <BrandMark />
+            {pipelineRunning && (
+              <span
+                className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-accent ring-2 ring-surface-1 animate-pulse"
+                title="Pipeline em execução"
+              />
+            )}
+          </div>
+          {onToggleCollapsed && (
+            <button
+              type="button"
+              onClick={() => {
+                hideRailTooltip();
+                onToggleCollapsed();
+              }}
+              onMouseEnter={(e) =>
+                showRailTooltip("Expandir barra lateral (Ctrl+B)", e.currentTarget)
+              }
+              onMouseLeave={hideRailTooltip}
+              onFocus={(e) =>
+                showRailTooltip("Expandir barra lateral (Ctrl+B)", e.currentTarget)
+              }
+              onBlur={hideRailTooltip}
+              aria-label="Expandir barra lateral"
+              title="Expandir barra lateral (Ctrl+B)"
+              className="inline-flex h-6 w-7 items-center justify-center rounded-[var(--radius-control)] text-ink-muted transition-colors hover:bg-surface-2 hover:text-ink-primary"
+            >
+              <PanelLeftOpen className="h-3.5 w-3.5" />
+            </button>
           )}
         </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className="font-editorial truncate text-[16px] font-medium leading-none tracking-tight text-ink-primary">
+      ) : (
+        <div className="flex min-h-16 items-center justify-between gap-2 border-b border-hairline px-4">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="relative inline-flex shrink-0 items-center justify-center text-ink-primary">
+              <BrandMark />
+              {pipelineRunning && (
+                <span
+                  className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-accent ring-2 ring-surface-1 animate-pulse"
+                  title="Pipeline em execução"
+                />
+              )}
+            </span>
+            <span className="truncate font-sans text-base font-semibold leading-none tracking-[-0.02em] text-ink-primary">
               Jobs AI-gency
             </span>
-            <span className="rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1 py-0.5 font-mono text-[9px] text-ink-muted">
-              {inTauri ? "APP" : "WEB"}
-            </span>
           </div>
-          <p className="mt-0.5 truncate text-[10.5px] text-ink-muted">
-            Automação &amp; Revisão
-          </p>
+
+          {onToggleCollapsed && (
+            <button
+              type="button"
+              onClick={onToggleCollapsed}
+              aria-label="Recolher barra lateral"
+              title="Recolher barra lateral (Ctrl+B)"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] text-ink-muted transition-colors hover:bg-surface-2 hover:text-ink-primary"
+            >
+              <PanelLeftClose className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
-      </div>
+      )}
 
       {/* Navigation */}
       <nav
-        className="flex-1 space-y-0.5 overflow-y-auto px-2.5 py-3.5"
+        className={`flex-1 space-y-0.5 overflow-y-auto py-3.5 ${
+          collapsed ? "px-1.5" : "px-2.5"
+        }`}
         aria-label="Principal"
       >
-        <div className="px-2 pb-1.5 text-[10px] font-medium uppercase tracking-[0.08em] text-ink-muted">
-          Navegação
-        </div>
+        {!collapsed && (
+          <div className="px-2 pb-1.5 text-[0.6875rem] font-medium uppercase tracking-[0.12em] text-ink-muted">
+            Índice
+          </div>
+        )}
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = activeView === item.id;
+          const railTooltip = getNavTooltip(item);
+
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => onSelectView(item.id)}
-              className={`group relative flex w-full items-center gap-2.5 rounded-[var(--radius-control)] px-2.5 py-2 text-left text-[13px] font-medium transition-colors ${
+              onClick={() => {
+                hideRailTooltip();
+                onSelectView(item.id);
+              }}
+              onMouseEnter={(e) => showRailTooltip(railTooltip, e.currentTarget)}
+              onMouseLeave={hideRailTooltip}
+              onFocus={(e) => showRailTooltip(railTooltip, e.currentTarget)}
+              onBlur={hideRailTooltip}
+              aria-label={item.label}
+              title={collapsed ? railTooltip : undefined}
+              className={`group relative flex w-full items-center rounded-[var(--radius-control)] font-medium transition-colors ${
+                collapsed
+                  ? "justify-center px-0 py-2.5"
+                  : "gap-2 px-2.5 py-2 text-left text-[0.8125rem]"
+              } ${
                 isActive
                   ? "bg-surface-2 text-ink-primary"
                   : "text-ink-secondary hover:bg-surface-2/60 hover:text-ink-primary"
@@ -176,36 +299,77 @@ export function Sidebar({
             >
               {isActive && (
                 <span
-                  className="absolute bottom-1.5 left-0 top-1.5 w-[2px] rounded-r bg-accent"
+                  className="absolute bottom-1.5 left-0 top-1.5 w-[2px] bg-accent"
                   aria-hidden="true"
                 />
               )}
+
+              {!collapsed && (
+                <span
+                  aria-hidden="true"
+                  className={`tabular-nums-mono w-4 shrink-0 text-[0.6875rem] ${
+                    isActive ? "text-accent" : "text-ink-muted/80"
+                  }`}
+                >
+                  {item.folio}
+                </span>
+              )}
+
               <Icon
                 className={`h-4 w-4 shrink-0 transition-colors ${
+                  collapsed ? "" : "h-3.5 w-3.5"
+                } ${
                   isActive
                     ? "text-accent"
                     : "text-ink-muted group-hover:text-ink-secondary"
                 }`}
               />
-              <span className="flex-1 truncate">{item.label}</span>
 
-              {item.id === "hitl" && hitlCount > 0 && (
-                <span className="tabular-nums-mono inline-flex min-w-5 items-center justify-center rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#deb16a]">
+              <span className={collapsed ? "sr-only" : "flex-1 truncate"}>
+                {item.label}
+              </span>
+
+              {/* Badges in expanded mode */}
+              {!collapsed && item.id === "hitl" && hitlCount > 0 && (
+                <span className="tabular-nums-mono inline-flex min-w-5 items-center justify-center rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/15 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-status-warn-fg">
                   {hitlCount}
                 </span>
               )}
 
-              {item.id === "questions" && pendingQuestionsCount > 0 && (
-                <span className="tabular-nums-mono inline-flex min-w-5 items-center justify-center rounded-[var(--radius-control)] border border-status-info/35 bg-status-info/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#9bb8d4]">
-                  {pendingQuestionsCount}
-                </span>
-              )}
+              {!collapsed &&
+                item.id === "questions" &&
+                pendingQuestionsCount > 0 && (
+                  <span className="tabular-nums-mono inline-flex min-w-5 items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-ink-secondary">
+                    {pendingQuestionsCount}
+                  </span>
+                )}
 
-              {item.id === "jobs" && totalJobs > 0 && (
-                <span className="tabular-nums-mono text-[10.5px] text-ink-muted">
+              {!collapsed && item.id === "jobs" && totalJobs > 0 && (
+                <span className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
                   {totalJobs}
                 </span>
               )}
+
+              {/* Compact micro-badges in rail mode */}
+              {collapsed && item.id === "hitl" && hitlCount > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="tabular-nums-mono absolute right-1 top-1 inline-flex min-w-3.5 items-center justify-center rounded-[var(--radius-control)] border border-status-warn/50 bg-surface-1 px-0.5 text-[0.625rem] font-semibold leading-tight text-status-warn-fg"
+                >
+                  {hitlCount > 99 ? "99" : hitlCount}
+                </span>
+              )}
+
+              {collapsed &&
+                item.id === "questions" &&
+                pendingQuestionsCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="tabular-nums-mono absolute right-1 top-1 inline-flex min-w-3.5 items-center justify-center rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-0.5 text-[0.625rem] font-semibold leading-tight text-ink-secondary"
+                  >
+                    {pendingQuestionsCount > 99 ? "99" : pendingQuestionsCount}
+                  </span>
+                )}
             </button>
           );
         })}
@@ -214,32 +378,62 @@ export function Sidebar({
       {/* Footer: discrete Chromium shortcut + consolidated Sidecar/WS status popover */}
       <div
         ref={footerRef}
-        className="relative border-t border-hairline px-2.5 py-2.5 space-y-1.5"
+        className={`relative border-t border-hairline py-2.5 space-y-1.5 ${
+          collapsed ? "px-1.5" : "px-2.5"
+        }`}
       >
         {onLaunchChromium && (
           <button
             type="button"
             disabled={launchingBrowser}
-            onClick={onLaunchChromium}
+            onClick={() => {
+              hideRailTooltip();
+              onLaunchChromium();
+            }}
+            onMouseEnter={(e) => showRailTooltip("Abrir Chromium", e.currentTarget)}
+            onMouseLeave={hideRailTooltip}
+            onFocus={(e) => showRailTooltip("Abrir Chromium", e.currentTarget)}
+            onBlur={hideRailTooltip}
+            aria-label="Abrir Chromium"
             title="Abre o Chromium persistente em uma janela normal"
-            className="flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left text-[12px] font-medium text-ink-secondary transition-colors hover:bg-surface-2 hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-50"
+            className={`flex w-full items-center rounded-[var(--radius-control)] text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-2 hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-50 ${
+              collapsed ? "justify-center px-0 py-2" : "gap-2 px-2.5 py-1.5 text-left"
+            }`}
           >
             {launchingBrowser ? (
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
             ) : (
               <Globe className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
             )}
-            <span className="truncate">Abrir Chromium</span>
+            <span className={collapsed ? "sr-only" : "truncate"}>
+              Abrir Chromium
+            </span>
           </button>
         )}
 
         <button
           type="button"
-          onClick={() => setPopoverOpen((open) => !open)}
+          onClick={() => {
+            hideRailTooltip();
+            setPopoverOpen((open) => !open);
+          }}
+          onMouseEnter={(e) =>
+            showRailTooltip(`${sidecarLabel} (${wsUi.label})`, e.currentTarget)
+          }
+          onMouseLeave={hideRailTooltip}
+          onFocus={(e) =>
+            showRailTooltip(`${sidecarLabel} (${wsUi.label})`, e.currentTarget)
+          }
+          onBlur={hideRailTooltip}
           aria-expanded={popoverOpen}
           aria-haspopup="dialog"
-          title="Status do backend e WebSocket"
-          className={`flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left transition-colors ${
+          aria-label="Status do backend e WebSocket"
+          title={`${sidecarLabel} (${wsUi.label})`}
+          className={`flex w-full items-center rounded-[var(--radius-control)] transition-colors ${
+            collapsed
+              ? "justify-center px-0 py-2"
+              : "justify-between gap-2 px-2.5 py-1.5 text-left"
+          } ${
             hasConnectionIssue
               ? "border border-status-err/35 bg-status-err/10 text-ink-primary"
               : popoverOpen
@@ -247,20 +441,29 @@ export function Sidebar({
                 : "text-ink-secondary hover:bg-surface-2 hover:text-ink-primary"
           }`}
         >
-          <span className="flex min-w-0 items-center gap-2">
+          {collapsed ? (
             <span
-              className={`h-1.5 w-1.5 shrink-0 rounded-full ${wsUi.dotClass}`}
+              className={`h-2 w-2 shrink-0 rounded-full ${wsUi.dotClass}`}
               aria-hidden="true"
             />
-            <span className="tabular-nums-mono truncate text-[11px]">
-              WS · {inTauri ? "Sidecar" : "API"} :8788
-            </span>
-          </span>
-          <ChevronUp
-            className={`h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform ${
-              popoverOpen ? "rotate-180" : ""
-            }`}
-          />
+          ) : (
+            <>
+              <span className="flex min-w-0 items-center gap-2">
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${wsUi.dotClass}`}
+                  aria-hidden="true"
+                />
+                <span className="tabular-nums-mono truncate text-xs">
+                  {sidecarLabel}
+                </span>
+              </span>
+              <ChevronUp
+                className={`h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform ${
+                  popoverOpen ? "rotate-180" : ""
+                }`}
+              />
+            </>
+          )}
         </button>
 
         {/* Sidecar & WebSocket Popover */}
@@ -268,18 +471,22 @@ export function Sidebar({
           <div
             role="dialog"
             aria-label="Detalhes do Backend"
-            className="panel-elevated absolute bottom-full left-2.5 right-2.5 z-40 mb-2 rounded-[var(--radius-card)] p-3 shadow-2xl shadow-black/60"
+            className={`panel-elevated absolute z-40 rounded-[var(--radius-card)] p-3 shadow-xl shadow-black/25 ${
+              collapsed
+                ? "bottom-2 left-full ml-2 w-56"
+                : "bottom-full left-2.5 right-2.5 mb-2"
+            }`}
           >
             <div className="flex items-center justify-between gap-2 border-b border-hairline pb-2">
-              <span className="text-[11px] font-medium uppercase tracking-wider text-ink-secondary">
+              <span className="text-xs font-medium uppercase tracking-wider text-ink-secondary">
                 Backend Local
               </span>
-              <span className={`text-[11px] font-medium ${wsUi.textClass}`}>
+              <span className={`text-xs font-medium ${wsUi.textClass}`}>
                 {wsUi.label}
               </span>
             </div>
 
-            <dl className="mt-2 space-y-1.5 text-[11px]">
+            <dl className="mt-2 space-y-1.5 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-ink-muted">Endpoint</dt>
                 <dd className="tabular-nums-mono text-ink-secondary">
@@ -308,7 +515,7 @@ export function Sidebar({
               onClick={() => {
                 onRestartBackend();
               }}
-              className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-3 px-2.5 py-1.5 text-[11px] font-medium text-ink-primary transition-colors hover:border-accent/50 disabled:cursor-not-allowed disabled:opacity-60"
+              className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-3 px-2.5 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-accent/50 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <RefreshCw
                 className={`h-3 w-3 ${restartingBackend ? "animate-spin" : ""}`}
@@ -324,6 +531,26 @@ export function Sidebar({
           </div>
         )}
       </div>
+
+      {/* Portal Tooltip for rail mode (avoids overflow-y-auto clipping on nav) */}
+      {collapsed &&
+        tooltip &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            role="tooltip"
+            style={{
+              position: "fixed",
+              top: tooltip.top,
+              left: tooltip.left,
+              transform: "translateY(-50%)",
+            }}
+            className="panel-elevated pointer-events-none z-50 whitespace-nowrap rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium text-ink-primary shadow-lg shadow-black/20"
+          >
+            {tooltip.label}
+          </div>,
+          document.body,
+        )}
     </aside>
   );
 }

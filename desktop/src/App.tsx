@@ -4,6 +4,7 @@ import { LiveLogDrawer, type LiveLogEntry } from "./components/LiveLogDrawer";
 import { Sidebar, type NavView } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { ApiError, api } from "./lib/api";
+import { useAppearance } from "./lib/appearance";
 import {
   getBackendStatus,
   isTauri,
@@ -31,7 +32,7 @@ import { HitlReviewPage } from "./pages/HitlReviewPage";
 import { JobsPage } from "./pages/JobsPage";
 import { QuestionsPage } from "./pages/QuestionsPage";
 import { SessionsPage } from "./pages/SessionsPage";
-import { SettingsPage } from "./pages/SettingsPage";
+import { SettingsPage, type SettingsTab } from "./pages/SettingsPage";
 
 const LOG_BUFFER_LIMIT = 500;
 const DEFAULT_BROWSER_URL = "https://www.linkedin.com/jobs/";
@@ -130,6 +131,8 @@ export default function App() {
   const [jobsInitialStatus, setJobsInitialStatus] = useState<JobStatus | "ALL">(
     "ALL",
   );
+  const [settingsInitialTab, setSettingsInitialTab] =
+    useState<SettingsTab>("accounts");
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
     null,
   );
@@ -507,17 +510,32 @@ export default function App() {
     setActiveView("sessions");
   }, []);
 
-  // Global keyboard shortcut: Ctrl+` toggles LiveLogDrawer
+  const handleNavigateToSettings = useCallback(
+    (tab: SettingsTab = "accounts") => {
+      setSettingsInitialTab(tab);
+      setActiveView("settings");
+    },
+    [],
+  );
+
+  const { prefs: appearance, toggleSidebar } = useAppearance();
+
+  // Global keyboard shortcuts: Ctrl+` toggles LiveLogDrawer, Ctrl+B toggles Sidebar
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === "`" || e.code === "Backquote")) {
         e.preventDefault();
         setLogDrawerOpen((open) => !open);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleSidebar();
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [toggleSidebar]);
 
   const hitlCount = summary?.counts.HITL_PENDING ?? 0;
   const pendingQuestionsCount = summary?.pending_questions ?? 0;
@@ -526,7 +544,7 @@ export default function App() {
     selectedSessionId ?? pipeline?.active?.session_id ?? null;
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-canvas text-ink-primary">
+    <div className="surface-grain flex h-full w-full overflow-hidden bg-canvas text-ink-primary">
       <Sidebar
         activeView={activeView}
         onSelectView={setActiveView}
@@ -539,6 +557,8 @@ export default function App() {
         restartingBackend={restartingBackend}
         pipelineRunning={Boolean(pipeline?.running)}
         launchingBrowser={launchingBrowser}
+        collapsed={appearance.sidebarCollapsed}
+        onToggleCollapsed={toggleSidebar}
         onRestartBackend={() => void handleRestartBackend()}
         onLaunchChromium={() => void handleLaunchBrowser().catch(() => {})}
       />
@@ -580,6 +600,8 @@ export default function App() {
               refreshSignal={refreshSignal}
               onLaunchBrowser={(url) => handleLaunchBrowser(url)}
               onSummaryChanged={handleSummaryChanged}
+              onRunStep={handleRunStep}
+              onNavigateToSettings={handleNavigateToSettings}
             />
           )}
 
@@ -613,6 +635,7 @@ export default function App() {
 
           {activeView === "settings" && (
             <SettingsPage
+              initialTab={settingsInitialTab}
               onLaunchBrowser={(url: string) => handleLaunchBrowser(url)}
             />
           )}
@@ -621,7 +644,7 @@ export default function App() {
           {toast && (
             <div
               role="status"
-              className={`panel-elevated absolute bottom-4 right-4 z-30 flex max-w-sm items-start gap-2.5 rounded-[var(--radius-card)] p-3.5 shadow-2xl shadow-black/60 ${
+              className={`panel-elevated absolute bottom-4 right-4 z-30 flex max-w-sm items-start gap-2.5 rounded-[var(--radius-card)] p-3.5 shadow-xl shadow-black/25 ${
                 toast.kind === "error"
                   ? "border-status-err/45"
                   : toast.kind === "warning"
@@ -644,7 +667,7 @@ export default function App() {
               <div className="min-w-0 flex-1 text-xs">
                 <div className="font-medium text-ink-primary">{toast.title}</div>
                 {toast.body && (
-                  <p className="mt-0.5 line-clamp-2 text-[11.5px] text-ink-secondary">
+                  <p className="mt-0.5 line-clamp-2 text-xs text-ink-secondary">
                     {toast.body}
                   </p>
                 )}
@@ -655,7 +678,7 @@ export default function App() {
                       toast.onAction?.();
                       setToast(null);
                     }}
-                    className="mt-2 rounded-[var(--radius-control)] border border-status-warn/40 bg-status-warn/15 px-2 py-0.5 text-[11px] font-medium text-[#deb16a] hover:bg-status-warn/25"
+                    className="mt-2 rounded-[var(--radius-control)] border border-status-warn/40 bg-status-warn/15 px-2 py-0.5 text-xs font-medium text-status-warn-fg hover:bg-status-warn/25"
                   >
                     {toast.actionLabel}
                   </button>

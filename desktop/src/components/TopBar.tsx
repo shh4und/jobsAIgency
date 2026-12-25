@@ -30,7 +30,7 @@ const VIEW_META: Record<NavView, { title: string; subtitle: string }> = {
   },
   settings: {
     title: "Configurações",
-    subtitle: "Contas, saúde dos serviços, variáveis .env e perfil.json",
+    subtitle: "Contas, aparência, saúde dos serviços, variáveis .env e perfil.json",
   },
 };
 
@@ -61,19 +61,18 @@ export function TopBar({
   const isRunning = Boolean(pipeline?.running && pipeline.active);
   const activeTask = pipeline?.active ?? null;
 
-  // Contextual header: avoid duplicating "Rodar Pipeline" on Dashboard (has its own stage trigger)
-  // and omit pipeline trigger on non-operational views (Sessions, Settings).
-  const showQuickPipelineAction =
-    activeView === "jobs" || activeView === "hitl";
+  // Editorial hierarchy: quick "Rodar Pipeline" trigger lives exclusively on Dashboard.
+  // Active execution indicator & Cancel remain globally visible on every view.
+  const showQuickPipelineAction = activeView === "dashboard";
 
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-canvas px-5">
+    <header className="flex min-h-16 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-canvas/95 px-6 py-2">
       {/* Left: Editorial View title */}
       <div className="min-w-0">
-        <h1 className="font-editorial truncate text-[21px] font-medium leading-tight tracking-tight text-ink-primary">
+        <h1 className="editorial-headline truncate text-[1.625rem] text-ink-primary lg:text-[1.875rem]">
           {viewInfo.title}
         </h1>
-        <p className="hidden truncate text-[11.5px] text-ink-secondary sm:block">
+        <p className="editorial-byline mt-0.5 hidden truncate text-[0.8125rem] leading-snug sm:block">
           {viewInfo.subtitle}
         </p>
       </div>
@@ -95,7 +94,7 @@ export function TopBar({
                 type="button"
                 onClick={() => onOpenSession(activeTask.session_id!)}
                 title={`Abrir sessão ${activeTask.session_id}`}
-                className="hidden items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-canvas/70 px-1.5 py-0.5 font-mono text-[10.5px] text-ink-secondary transition-colors hover:text-ink-primary md:inline-flex"
+                className="hidden items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-canvas/70 px-1.5 py-0.5 font-mono text-[0.6875rem] text-ink-secondary transition-colors hover:text-ink-primary md:inline-flex"
               >
                 <TerminalSquare className="h-3 w-3" />
                 <span>{activeTask.session_id.slice(0, 12)}</span>
@@ -106,7 +105,7 @@ export function TopBar({
               type="button"
               disabled={cancellingPipeline}
               onClick={onCancelPipeline}
-              className="ml-0.5 inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/15 px-2 py-0.5 text-[11px] font-medium text-[#e49691] transition-colors hover:bg-status-err/25 disabled:cursor-not-allowed disabled:opacity-60"
+              className="ml-0.5 inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/15 px-2 py-0.5 text-xs font-medium text-status-err-fg transition-colors hover:bg-status-err/25 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Square className="h-2.5 w-2.5 fill-current" />
               <span>{cancellingPipeline ? "Cancelando..." : "Cancelar"}</span>

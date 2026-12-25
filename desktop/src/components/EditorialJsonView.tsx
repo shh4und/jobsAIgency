@@ -72,7 +72,7 @@ export function EditorialJsonView({
 
   return (
     <pre
-      className={`overflow-x-auto rounded-[var(--radius-control)] border border-hairline bg-canvas p-3 font-mono text-[11px] leading-[1.6] text-ink-primary ${className}`}
+      className={`overflow-x-auto rounded-[var(--radius-control)] border border-hairline bg-canvas p-3 font-mono text-xs leading-[1.6] text-ink-primary ${className}`}
     >
       {lines.map((line, i) => (
         <Fragment key={i}>

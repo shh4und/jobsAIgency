@@ -16,7 +16,7 @@ export const JOB_STATUS_META: Record<JobStatus, JobStatusMeta> = {
     shortLabel: "Nova",
     description: "Vaga ingerida aguardando coleta da descrição",
     dotClass: "bg-status-info",
-    badgeClass: "bg-status-info/12 text-status-info border-status-info/25",
+    badgeClass: "bg-status-info/12 text-status-info-fg border-status-info/25",
     barClass: "bg-status-info",
     tileHoverClass: "hover:border-status-info/45",
   },
@@ -33,9 +33,9 @@ export const JOB_STATUS_META: Record<JobStatus, JobStatusMeta> = {
     label: "JD Coletada",
     shortLabel: "JD Coletada",
     description: "Descrição completa coletada, pronta para triagem",
-    dotClass: "bg-[#7f9bb8]",
-    badgeClass: "bg-status-info/15 text-[#a7bfd6] border-status-info/30",
-    barClass: "bg-[#7f9bb8]",
+    dotClass: "bg-status-info",
+    badgeClass: "bg-status-info/15 text-status-info-fg border-status-info/30",
+    barClass: "bg-status-info",
     tileHoverClass: "hover:border-status-info/50",
   },
   TRIAGED_IN: {
@@ -43,7 +43,7 @@ export const JOB_STATUS_META: Record<JobStatus, JobStatusMeta> = {
     shortLabel: "Aprovada",
     description: "Aprovada na triagem, aguardando geração de CV",
     dotClass: "bg-status-ok/85",
-    badgeClass: "bg-status-ok/12 text-[#86bd99] border-status-ok/30",
+    badgeClass: "bg-status-ok/12 text-status-ok-fg border-status-ok/30",
     barClass: "bg-status-ok/85",
     tileHoverClass: "hover:border-status-ok/45",
   },
@@ -61,7 +61,7 @@ export const JOB_STATUS_META: Record<JobStatus, JobStatusMeta> = {
     shortLabel: "CV Pronto",
     description: "Currículo adaptado gerado e pronto para aplicação",
     dotClass: "bg-accent",
-    badgeClass: "bg-accent-subtle text-[#e09d6f] border-accent/30",
+    badgeClass: "bg-accent-subtle text-accent border-accent/30",
     barClass: "bg-accent",
     tileHoverClass: "hover:border-accent/50",
   },
@@ -70,7 +70,7 @@ export const JOB_STATUS_META: Record<JobStatus, JobStatusMeta> = {
     shortLabel: "HITL",
     description: "Aguardando intervenção humana para concluir",
     dotClass: "bg-status-warn",
-    badgeClass: "bg-status-warn/14 text-[#deb16a] border-status-warn/35",
+    badgeClass: "bg-status-warn/14 text-status-warn-fg border-status-warn/35",
     barClass: "bg-status-warn",
     tileHoverClass: "hover:border-status-warn/50",
   },
@@ -79,7 +79,7 @@ export const JOB_STATUS_META: Record<JobStatus, JobStatusMeta> = {
     shortLabel: "Aplicada",
     description: "Candidatura enviada com sucesso",
     dotClass: "bg-status-ok",
-    badgeClass: "bg-status-ok/14 text-[#86bd99] border-status-ok/35",
+    badgeClass: "bg-status-ok/14 text-status-ok-fg border-status-ok/35",
     barClass: "bg-status-ok",
     tileHoverClass: "hover:border-status-ok/50",
   },
@@ -88,7 +88,7 @@ export const JOB_STATUS_META: Record<JobStatus, JobStatusMeta> = {
     shortLabel: "Erro",
     description: "Falha durante coleta, geração ou aplicação",
     dotClass: "bg-status-err",
-    badgeClass: "bg-status-err/14 text-[#de8b86] border-status-err/35",
+    badgeClass: "bg-status-err/14 text-status-err-fg border-status-err/35",
     barClass: "bg-status-err",
     tileHoverClass: "hover:border-status-err/50",
   },
@@ -111,8 +111,8 @@ interface StatusBadgeProps {
 }
 
 const SIZE_CLASSES: Record<NonNullable<StatusBadgeProps["size"]>, string> = {
-  xs: "px-1.5 py-0.5 text-[10px] gap-1",
-  sm: "px-2 py-0.5 text-[11px] gap-1.5",
+  xs: "px-1.5 py-0.5 text-[0.6875rem] gap-1",
+  sm: "px-2 py-0.5 text-xs gap-1.5",
   md: "px-2.5 py-1 text-xs gap-1.5",
 };
 
@@ -147,7 +147,7 @@ interface PlatformBadgeProps {
 export function PlatformBadge({ platform, className = "" }: PlatformBadgeProps) {
   return (
     <span
-      className={`inline-flex items-center rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-ink-secondary ${className}`}
+      className={`inline-flex items-center rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[0.6875rem] font-medium uppercase tracking-wider text-ink-secondary ${className}`}
     >
       {PLATFORM_LABELS[platform] ?? platform}
     </span>

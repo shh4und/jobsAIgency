@@ -564,7 +564,7 @@ describe("Desktop UI rendering smoke tests", () => {
       }),
     );
 
-    fireEvent.click(screen.getByText("Marcar APPLIED"));
+    fireEvent.click(screen.getByText("Confirmar envio"));
     await waitFor(() => {
       expect(apiMock.updateJobStatus).toHaveBeenCalledWith("job-hitl-1", {
         status: "APPLIED",
@@ -573,7 +573,7 @@ describe("Desktop UI rendering smoke tests", () => {
       expect(onSummaryChanged).toHaveBeenCalled();
     });
 
-    fireEvent.click(screen.getByText("Reenviar (Apply --retry-hitl)"));
+    fireEvent.click(screen.getByText("Retentar agente"));
     await waitFor(() => {
       expect(onRunApplyRetryHitl).toHaveBeenCalledWith("job-hitl-1");
     });
@@ -662,6 +662,14 @@ describe("Desktop UI rendering smoke tests", () => {
       expect(apiMock.getAccountsStatus).toHaveBeenCalled();
       expect(screen.getByText("OpenRouter & Modelos")).toBeTruthy();
     });
+
+    // Ctrl+B toggles collapsible Sidebar rail
+    const aside = document.querySelector("aside");
+    expect(aside?.getAttribute("data-collapsed")).toBe("false");
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    expect(aside?.getAttribute("data-collapsed")).toBe("true");
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    expect(aside?.getAttribute("data-collapsed")).toBe("false");
   });
 
   it("renders JobsPage with copyable URL/ID, Chromium PDF routing, PdfViewer, and custom Select", async () => {
@@ -689,6 +697,8 @@ describe("Desktop UI rendering smoke tests", () => {
     fireEvent.click(screen.getByText("Abrir Link da Vaga"));
     expect(onLaunchBrowser).toHaveBeenCalledWith(mockHitlJobDetail.hitl_url);
 
+    // Secondary PDF actions live inside the PdfSplitButton dropdown menu
+    fireEvent.click(screen.getByLabelText("Mais ações do PDF"));
     fireEvent.click(screen.getByText("PDF no Gerenciador de Arquivos"));
     expect(tauriMock.revealInFileManager).toHaveBeenCalledWith(
       mockHitlJobDetail.pdf_path,

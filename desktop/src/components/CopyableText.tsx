@@ -53,8 +53,8 @@ export function CopyableText({
 
   const baseClass =
     variant === "inline"
-      ? "group inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-[var(--radius-control)] px-1.5 py-0.5 text-left font-mono text-[11px] text-ink-secondary transition-colors hover:bg-surface-2 hover:text-ink-primary"
-      : "group flex w-full min-w-0 items-center gap-2 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-left font-mono text-[11px] text-ink-secondary transition-colors hover:border-hairline-strong hover:text-ink-primary";
+      ? "group inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-[var(--radius-control)] px-1.5 py-0.5 text-left font-mono text-xs text-ink-secondary transition-colors hover:bg-surface-2 hover:text-ink-primary"
+      : "group flex w-full min-w-0 items-center gap-2 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-left font-mono text-xs text-ink-secondary transition-colors hover:border-hairline-strong hover:text-ink-primary";
 
   return (
     <button

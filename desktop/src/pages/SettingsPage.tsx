@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Chrome,
   Code2,
+  Copy,
   Cpu,
   ExternalLink,
   Eye,
@@ -14,6 +15,7 @@ import {
   Globe,
   KeyRound,
   Mail,
+  Palette,
   Play,
   Plus,
   RefreshCw,
@@ -29,6 +31,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
+import { AppearanceSettingsTab } from "../components/AppearanceSettingsTab";
 import { CopyableText } from "../components/CopyableText";
 import { Select } from "../components/Select";
 import {
@@ -54,11 +57,13 @@ import type {
   WorkModel,
 } from "@/lib/types";
 
+export type SettingsTab = "accounts" | "appearance" | "env" | "profile";
+
 export interface SettingsPageProps {
   onLaunchBrowser?: (url: string) => Promise<void>;
+  initialTab?: SettingsTab;
 }
 
-type SettingsTab = "accounts" | "env" | "profile";
 type ProfileEditorMode = "form" | "json";
 
 interface ParsedApiError {
@@ -402,7 +407,7 @@ function StatusPill({
 }) {
   if (ok) {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-status-ok/35 bg-status-ok/15 px-2 py-0.5 text-[11px] font-medium text-status-ok">
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-status-ok/35 bg-status-ok/15 px-2 py-0.5 text-xs font-medium text-status-ok">
         <span className="h-1.5 w-1.5 rounded-full bg-status-ok" />
         {okLabel}
       </span>
@@ -410,14 +415,14 @@ function StatusPill({
   }
   if (warn) {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-status-warn/35 bg-status-warn/15 px-2 py-0.5 text-[11px] font-medium text-status-warn">
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-status-warn/35 bg-status-warn/15 px-2 py-0.5 text-xs font-medium text-status-warn">
         <span className="h-1.5 w-1.5 rounded-full bg-status-warn" />
         {failLabel}
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-status-err/35 bg-status-err/15 px-2 py-0.5 text-[11px] font-medium text-status-err">
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-status-err/35 bg-status-err/15 px-2 py-0.5 text-xs font-medium text-status-err">
       <span className="h-1.5 w-1.5 rounded-full bg-status-err" />
       {failLabel}
     </span>
@@ -456,7 +461,7 @@ function ToggleSwitch({
           )}
         </div>
         {description && (
-          <p className="mt-0.5 text-[11px] text-ink-muted">{description}</p>
+          <p className="mt-0.5 text-xs text-ink-muted">{description}</p>
         )}
       </div>
       <button
@@ -497,7 +502,7 @@ function ErrorAlert({
           <div className="min-w-0">
             <p className="font-semibold text-ink-primary">{error.message}</p>
             {error.issues.length > 0 && (
-              <ul className="mt-1.5 list-disc space-y-1 pl-4 font-mono text-[11px] text-status-err">
+              <ul className="mt-1.5 list-disc space-y-1 pl-4 font-mono text-xs text-status-err">
                 {error.issues.map((issue, idx) => (
                   <li key={idx} className="break-words">
                     {issue}
@@ -596,7 +601,7 @@ function TagListInput({
   return (
     <div>
       <label className="block text-xs font-medium text-ink-secondary">{label}</label>
-      {helper && <p className="mt-0.5 text-[11px] text-ink-muted">{helper}</p>}
+      {helper && <p className="mt-0.5 text-xs text-ink-muted">{helper}</p>}
       <div className="mt-1.5 flex gap-1.5">
         <input
           type="text"
@@ -622,14 +627,14 @@ function TagListInput({
       </div>
       <div className="mt-2 flex flex-wrap gap-1.5">
         {values.length === 0 ? (
-          <span className="text-[11px] italic text-ink-muted">
+          <span className="text-xs text-ink-muted">
             Nenhum item adicionado.
           </span>
         ) : (
           values.map((item, idx) => (
             <span
               key={`${item}-${idx}`}
-              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${chipClass}`}
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium ${chipClass}`}
             >
               <span>{item}</span>
               <button
@@ -657,6 +662,7 @@ interface ServiceActionFeedback {
 function ServiceHealthCard({
   title,
   portHint,
+  startCommand,
   probe,
   checking,
   starting,
@@ -670,6 +676,7 @@ function ServiceHealthCard({
 }: {
   title: string;
   portHint: string;
+  startCommand: string;
   probe?: ServiceProbe;
   checking: boolean;
   starting: boolean;
@@ -681,13 +688,25 @@ function ServiceHealthCard({
   onStop: () => void;
   onRestart: () => void;
 }) {
+  const [copiedCmd, setCopiedCmd] = useState(false);
   const healthy = probe?.healthy ?? false;
   const processResponding = Boolean(
     probe && (healthy || probe.status_code !== undefined),
   );
   const busy = checking || starting || stopping || restarting;
+
+  async function handleCopyCmd() {
+    try {
+      await navigator.clipboard.writeText(startCommand);
+      setCopiedCmd(true);
+      setTimeout(() => setCopiedCmd(false), 1600);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
   return (
-    <div className="flex flex-col rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-3.5">
+    <div className="flex flex-col bg-surface-1 p-3.5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
@@ -696,21 +715,21 @@ function ServiceHealthCard({
               {title}
             </h4>
           </div>
-          <p className="tabular-nums-mono mt-0.5 text-[11px] text-ink-muted">
+          <p className="tabular-nums-mono mt-0.5 text-xs text-ink-muted">
             {portHint}
           </p>
         </div>
         {probe ? (
           <StatusPill ok={healthy} okLabel="Online" failLabel="Offline" />
         ) : (
-          <span className="rounded-full border border-hairline bg-surface-2 px-2 py-0.5 text-[11px] text-ink-muted">
+          <span className="rounded-full border border-hairline bg-surface-2 px-2 py-0.5 text-xs text-ink-muted">
             Verificando...
           </span>
         )}
       </div>
 
       {probe && (
-        <div className="mt-3 space-y-1.5 border-t border-hairline pt-2.5 text-[11px]">
+        <div className="mt-3 space-y-1.5 border-t border-hairline pt-2.5 text-xs">
           <CopyableText value={probe.url} variant="inline" className="-ml-1.5" />
           {probe.status_code !== undefined ? (
             <div
@@ -726,7 +745,7 @@ function ServiceHealthCard({
               <span>HTTP {probe.status_code}</span>
             </div>
           ) : probe.error ? (
-            <div className="break-words font-mono text-[10px] text-status-err">
+            <div className="break-words font-mono text-[0.6875rem] text-status-err">
               {probe.error}
             </div>
           ) : null}
@@ -735,7 +754,7 @@ function ServiceHealthCard({
 
       {feedback && (
         <div
-          className={`mt-2.5 space-y-1.5 rounded-[var(--radius-control)] border px-2.5 py-2 text-[11px] ${
+          className={`mt-2.5 space-y-1.5 rounded-[var(--radius-control)] border px-2.5 py-2 text-xs ${
             feedback.ok
               ? "border-status-ok/35 bg-status-ok/10 text-status-ok"
               : "border-status-err/35 bg-status-err/10 text-status-err"
@@ -753,25 +772,45 @@ function ServiceHealthCard({
           type="button"
           onClick={onTest}
           disabled={busy}
-          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary disabled:opacity-50"
+          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-xs font-medium text-ink-secondary transition hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary disabled:opacity-50"
         >
           <RefreshCw className={`h-3 w-3 ${checking ? "animate-spin" : ""}`} />
           <span>Testar</span>
         </button>
         {probe && !healthy && (
-          <button
-            type="button"
-            onClick={onStart}
-            disabled={busy}
-            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2.5 py-1 text-[11px] font-medium text-accent transition hover:border-accent hover:bg-accent hover:text-canvas disabled:opacity-50"
-          >
-            {starting ? (
-              <RefreshCw className="h-3 w-3 animate-spin" />
-            ) : (
-              <Play className="h-3 w-3" />
-            )}
-            <span>{starting ? "Iniciando..." : "Iniciar"}</span>
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => void handleCopyCmd()}
+              title={`Copiar comando de inicialização: ${startCommand}`}
+              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-xs font-medium text-ink-secondary transition hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary"
+            >
+              {copiedCmd ? (
+                <>
+                  <Check className="h-3 w-3 text-status-ok" />
+                  <span className="text-status-ok">Copiado</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3" />
+                  <span>Copiar cmd</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={onStart}
+              disabled={busy}
+              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2.5 py-1 text-xs font-medium text-accent transition hover:border-accent hover:bg-accent hover:text-canvas disabled:opacity-50"
+            >
+              {starting ? (
+                <RefreshCw className="h-3 w-3 animate-spin" />
+              ) : (
+                <Play className="h-3 w-3" />
+              )}
+              <span>{starting ? "Iniciando..." : "Iniciar"}</span>
+            </button>
+          </>
         )}
         {processResponding && (
           <>
@@ -780,7 +819,7 @@ function ServiceHealthCard({
               onClick={onRestart}
               disabled={busy}
               title="Encerrar processo atual e iniciar novamente"
-              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2 py-1 text-[11px] font-medium text-accent transition hover:border-accent hover:bg-accent hover:text-canvas disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2 py-1 text-xs font-medium text-accent transition hover:border-accent hover:bg-accent hover:text-canvas disabled:opacity-50"
             >
               <RotateCcw
                 className={`h-3 w-3 ${restarting ? "animate-spin" : ""}`}
@@ -792,7 +831,7 @@ function ServiceHealthCard({
               onClick={onStop}
               disabled={busy}
               title="Encerrar processo deste serviço (SIGTERM/SIGKILL)"
-              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/10 px-2 py-1 text-[11px] font-medium text-status-err transition hover:border-status-err hover:bg-status-err hover:text-canvas disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/10 px-2 py-1 text-xs font-medium text-status-err transition hover:border-status-err hover:bg-status-err hover:text-canvas disabled:opacity-50"
             >
               {stopping ? (
                 <RefreshCw className="h-3 w-3 animate-spin" />
@@ -812,8 +851,15 @@ function ServiceHealthCard({
 // Main Component
 // ---------------------------------------------------------------------------
 
-export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>("accounts");
+export function SettingsPage({
+  onLaunchBrowser,
+  initialTab = "accounts",
+}: SettingsPageProps) {
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   // --- Aba 1: Contas & Serviços ---
   const [accounts, setAccounts] = useState<AccountsStatus | null>(null);
@@ -1430,6 +1476,19 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
 
           <button
             type="button"
+            onClick={() => setActiveTab("appearance")}
+            className={`inline-flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs font-medium transition ${
+              activeTab === "appearance"
+                ? "border-accent text-ink-primary"
+                : "border-transparent text-ink-secondary hover:text-ink-primary"
+            }`}
+          >
+            <Palette className="h-3.5 w-3.5" />
+            <span>Aparência</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab("env")}
             className={`inline-flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs font-medium transition ${
               activeTab === "env"
@@ -1441,7 +1500,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
             <span>Configurações (.env)</span>
             {envIsDirty && (
               <span
-                className="tabular-nums-mono rounded-full bg-accent-subtle px-1.5 py-0.5 text-[10px] font-semibold text-accent"
+                className="tabular-nums-mono rounded-full bg-accent-subtle px-1.5 py-0.5 text-[0.6875rem] font-semibold text-accent"
                 title="Alterações não salvas"
               >
                 {envChangedKeys.length}
@@ -1473,24 +1532,29 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
       {/* Tab Body */}
       <div className="min-h-0 flex-1 overflow-y-auto p-5">
         {/* ================================================================= */}
+        {/* ABA: APARÊNCIA                                                    */}
+        {/* ================================================================= */}
+        {activeTab === "appearance" && <AppearanceSettingsTab />}
+
+        {/* ================================================================= */}
         {/* ABA 1: CONTAS & SERVIÇOS                                          */}
         {/* ================================================================= */}
         {activeTab === "accounts" && (
-          <div className="mx-auto max-w-6xl space-y-6">
+          <div className="mx-auto max-w-6xl space-y-5">
             {/* Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-ink-primary">
+                <h2 className="font-sans text-xl font-semibold tracking-tight text-ink-primary">
                   Status das Contas &amp; Integrações
                 </h2>
-                <p className="text-xs text-ink-muted">
+                <p className="editorial-byline mt-0.5 text-xs">
                   Diagnóstico de credenciais, perfil local, Chromium persistente
                   e serviços auxiliares.
                 </p>
               </div>
               <div className="flex items-center gap-3">
                 {lastCheckedAt && (
-                  <span className="tabular-nums-mono text-[11px] text-ink-muted">
+                  <span className="tabular-nums-mono text-xs text-ink-muted">
                     Verificado às {lastCheckedAt}
                   </span>
                 )}
@@ -1515,20 +1579,20 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
               />
             )}
 
-            {/* 4 Accounts Status Cards */}
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {/* Anchored 2x2 Editorial Accounts Grid (compact vertical density) */}
+            <div className="grid grid-cols-1 gap-px border border-hairline bg-hairline md:grid-cols-2">
               {/* OpenRouter */}
-              <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+              <div className="bg-surface-1 p-3.5">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] bg-accent-subtle text-accent">
-                      <Sparkles className="h-4 w-4" />
+                  <div className="flex items-center gap-2">
+                    <div className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] bg-accent-subtle text-accent">
+                      <Sparkles className="h-3.5 w-3.5" />
                     </div>
                     <div>
                       <h3 className="text-xs font-semibold text-ink-primary">
                         OpenRouter &amp; Modelos
                       </h3>
-                      <p className="text-[11px] text-ink-muted">
+                      <p className="text-xs text-ink-muted">
                         Triagem LLM, browser-use e Jev System 1
                       </p>
                     </div>
@@ -1545,7 +1609,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                 </div>
 
                 {accounts && (
-                  <dl className="mt-4 space-y-2 border-t border-hairline pt-3 text-xs">
+                  <dl className="mt-2.5 space-y-1.5 border-t border-hairline pt-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <dt className="text-ink-muted">Triagem</dt>
                       <dd className="tabular-nums-mono truncate text-ink-primary">
@@ -1583,17 +1647,17 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
               </div>
 
               {/* Gmail OAuth2 */}
-              <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+              <div className="bg-surface-1 p-3.5">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] bg-status-info/15 text-status-info">
-                      <Mail className="h-4 w-4" />
+                  <div className="flex items-center gap-2">
+                    <div className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] bg-status-info/15 text-status-info">
+                      <Mail className="h-3.5 w-3.5" />
                     </div>
                     <div>
                       <h3 className="text-xs font-semibold text-ink-primary">
                         Gmail OAuth2
                       </h3>
-                      <p className="text-[11px] text-ink-muted">
+                      <p className="text-xs text-ink-muted">
                         Ingestão de alertas de vagas por e-mail
                       </p>
                     </div>
@@ -1618,10 +1682,15 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                 </div>
 
                 {accounts && (
-                  <dl className="mt-4 space-y-2 border-t border-hairline pt-3 text-xs">
+                  <dl className="mt-2.5 space-y-1.5 border-t border-hairline pt-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
-                      <dt className="text-ink-muted">credentials.json</dt>
-                      <dd className="flex items-center gap-1.5">
+                      <dt className="shrink-0 text-ink-muted">credentials.json</dt>
+                      <dd className="flex min-w-0 items-center gap-1.5">
+                        <CopyableText
+                          value={accounts.gmail.credentials_path}
+                          variant="inline"
+                          className="max-w-[180px]"
+                        />
                         <StatusPill
                           ok={accounts.gmail.credentials_present}
                           okLabel="Presente"
@@ -1629,13 +1698,14 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         />
                       </dd>
                     </div>
-                    <CopyableText
-                      value={accounts.gmail.credentials_path}
-                      label="path"
-                    />
                     <div className="flex items-center justify-between gap-2">
-                      <dt className="text-ink-muted">token.json</dt>
-                      <dd className="flex items-center gap-1.5">
+                      <dt className="shrink-0 text-ink-muted">token.json</dt>
+                      <dd className="flex min-w-0 items-center gap-1.5">
+                        <CopyableText
+                          value={accounts.gmail.token_path}
+                          variant="inline"
+                          className="max-w-[180px]"
+                        />
                         <StatusPill
                           ok={accounts.gmail.token_present}
                           okLabel="Presente"
@@ -1644,14 +1714,10 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         />
                       </dd>
                     </div>
-                    <CopyableText
-                      value={accounts.gmail.token_path}
-                      label="path"
-                    />
-                    <div className="space-y-1 pt-0.5">
-                      <dt className="text-ink-muted">GMAIL_QUERY</dt>
-                      <dd>
-                        <CopyableText value={accounts.gmail.query} />
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="shrink-0 text-ink-muted">GMAIL_QUERY</dt>
+                      <dd className="min-w-0 max-w-[75%]">
+                        <CopyableText value={accounts.gmail.query} variant="inline" />
                       </dd>
                     </div>
                   </dl>
@@ -1659,17 +1725,17 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
               </div>
 
               {/* Perfil do Candidato */}
-              <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+              <div className="bg-surface-1 p-3.5">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] bg-status-ok/15 text-status-ok">
-                      <UserCheck className="h-4 w-4" />
+                  <div className="flex items-center gap-2">
+                    <div className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] bg-status-ok/15 text-status-ok">
+                      <UserCheck className="h-3.5 w-3.5" />
                     </div>
                     <div>
                       <h3 className="text-xs font-semibold text-ink-primary">
                         Perfil do Candidato
                       </h3>
-                      <p className="text-[11px] text-ink-muted">
+                      <p className="text-xs text-ink-muted">
                         Schema v2 anti-alucinação (perfil.json)
                       </p>
                     </div>
@@ -1688,10 +1754,12 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                 </div>
 
                 {accounts && (
-                  <div className="mt-4 space-y-2 border-t border-hairline pt-3 text-xs">
-                    <div className="space-y-1">
-                      <span className="text-ink-muted">Arquivo</span>
-                      <CopyableText value={accounts.profile.path} />
+                  <div className="mt-2.5 space-y-1.5 border-t border-hairline pt-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="shrink-0 text-ink-muted">Arquivo</span>
+                      <div className="min-w-0 max-w-[75%]">
+                        <CopyableText value={accounts.profile.path} variant="inline" />
+                      </div>
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-ink-muted">Existência / Validação</span>
@@ -1701,15 +1769,15 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                       </span>
                     </div>
                     {accounts.profile.error && (
-                      <div className="rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/10 p-2 font-mono text-[11px] break-words text-status-err">
+                      <div className="rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/10 p-2 font-mono text-xs break-words text-status-err">
                         {accounts.profile.error}
                       </div>
                     )}
-                    <div className="pt-1">
+                    <div className="pt-0.5">
                       <button
                         type="button"
                         onClick={() => setActiveTab("profile")}
-                        className="text-[11px] font-medium text-accent hover:underline"
+                        className="text-xs font-medium text-accent hover:underline"
                       >
                         Abrir editor de perfil →
                       </button>
@@ -1719,17 +1787,17 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
               </div>
 
               {/* Chromium Persistente */}
-              <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+              <div className="bg-surface-1 p-3.5">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] bg-status-info/15 text-status-info">
-                      <Chrome className="h-4 w-4" />
+                  <div className="flex items-center gap-2">
+                    <div className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)] bg-status-info/15 text-status-info">
+                      <Chrome className="h-3.5 w-3.5" />
                     </div>
                     <div>
                       <h3 className="text-xs font-semibold text-ink-primary">
                         Chromium Persistente
                       </h3>
-                      <p className="text-[11px] text-ink-muted">
+                      <p className="text-xs text-ink-muted">
                         Sessões autenticadas e scraping Playwright
                       </p>
                     </div>
@@ -1746,23 +1814,26 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                 </div>
 
                 {accounts && (
-                  <dl className="mt-4 space-y-2 border-t border-hairline pt-3 text-xs">
-                    <div className="space-y-1">
-                      <dt className="text-ink-muted">user_data_dir</dt>
-                      <dd>
-                        <CopyableText value={accounts.browser.user_data_dir} />
+                  <dl className="mt-2.5 space-y-1.5 border-t border-hairline pt-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="shrink-0 text-ink-muted">user_data_dir</dt>
+                      <dd className="min-w-0 max-w-[72%]">
+                        <CopyableText
+                          value={accounts.browser.user_data_dir}
+                          variant="inline"
+                        />
                       </dd>
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <dt className="shrink-0 text-ink-muted">Executável</dt>
-                      <dd className="min-w-0 max-w-[75%]">
+                      <dd className="min-w-0 max-w-[72%]">
                         {accounts.browser.executable_path ? (
                           <CopyableText
                             value={accounts.browser.executable_path}
                             variant="inline"
                           />
                         ) : (
-                          <span className="tabular-nums-mono text-[11px] text-ink-muted">
+                          <span className="tabular-nums-mono text-xs text-ink-muted">
                             Não definido
                           </span>
                         )}
@@ -1770,7 +1841,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <dt className="shrink-0 text-ink-muted">CDP URL</dt>
-                      <dd className="tabular-nums-mono truncate text-[11px] text-ink-secondary">
+                      <dd className="tabular-nums-mono truncate text-xs text-ink-secondary">
                         {accounts.browser.cdp_url || "— (lançamento direto)"}
                       </dd>
                     </div>
@@ -1791,19 +1862,20 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
             </div>
 
             {/* Services Health Grid */}
-            <div className="space-y-3">
+            <div className="editorial-rule space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-secondary">
+                <h3 className="font-sans text-lg font-semibold tracking-tight text-ink-primary">
                   Saúde dos Serviços Locais
                 </h3>
-                <span className="text-[11px] text-ink-muted">
+                <span className="text-xs text-ink-muted">
                   Probes HTTP diretos (timeout 1,5s)
                 </span>
               </div>
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div className="grid grid-cols-1 gap-px border border-hairline bg-hairline md:grid-cols-3">
                 <ServiceHealthCard
                   title="Proxy OpenRouter"
                   portHint="Porta padrão :8787"
+                  startCommand="python scripts/openrouter_nothink_proxy.py --host 127.0.0.1 --port 8787"
                   probe={services?.openrouter_proxy}
                   checking={
                     statusLoading || testingServiceId === "openrouter_proxy"
@@ -1830,6 +1902,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                 <ServiceHealthCard
                   title="Resume-Matcher Backend"
                   portHint="Porta padrão :8000"
+                  startCommand="cd ../Resume-Matcher/apps/backend && uv run app"
                   probe={services?.resumematcher_backend}
                   checking={
                     statusLoading ||
@@ -1857,6 +1930,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                 <ServiceHealthCard
                   title="Resume-Matcher Frontend"
                   portHint="Porta padrão :3000"
+                  startCommand="cd ../Resume-Matcher/apps/frontend && npm run dev"
                   probe={services?.resumematcher_frontend}
                   checking={
                     statusLoading ||
@@ -1923,7 +1997,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                         <div className="text-xs font-semibold text-ink-primary">
                           {portal.label}
                         </div>
-                        <div className="tabular-nums-mono truncate text-[10px] text-ink-muted">
+                        <div className="tabular-nums-mono truncate text-[0.6875rem] text-ink-muted">
                           {portal.subtitle}
                         </div>
                       </div>
@@ -2015,7 +2089,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
               envBaseline && (
                 <>
                   {/* Section 1: LLM & Triagem */}
-                  <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+                  <section className="editorial-rule bg-surface-1/60 px-4 pb-4">
                     <div className="mb-4 flex items-center gap-2 border-b border-hairline pb-2.5">
                       <Cpu className="h-4 w-4 text-accent" />
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-primary">
@@ -2031,7 +2105,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                             <KeyRound className="h-3.5 w-3.5 text-status-warn" />
                             <span>OPENROUTER_API_KEY</span>
                             {envDirtySet.has("OPENROUTER_API_KEY") && (
-                              <span className="rounded-[var(--radius-control)] bg-accent-subtle px-1.5 py-0.5 text-[10px] text-accent">
+                              <span className="rounded-[var(--radius-control)] bg-accent-subtle px-1.5 py-0.5 text-[0.6875rem] text-accent">
                                 Nova chave será salva
                               </span>
                             )}
@@ -2076,7 +2150,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                             )}
                           </button>
                         </div>
-                        <p className="mt-1 text-[11px] text-ink-muted">
+                        <p className="mt-1 text-xs text-ink-muted">
                           Por segurança, a chave atual nunca é reenviada. Só é
                           atualizada no <code>.env</code> se você digitar um novo
                           valor acima.
@@ -2259,7 +2333,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                   </section>
 
                   {/* Section 2: Navegador & Scraping */}
-                  <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+                  <section className="editorial-rule bg-surface-1/60 px-4 pb-4">
                     <div className="mb-4 flex items-center gap-2 border-b border-hairline pb-2.5">
                       <Chrome className="h-4 w-4 text-status-info" />
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-primary">
@@ -2358,7 +2432,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                   </section>
 
                   {/* Section 3: Resume-Matcher, Proxy & Gmail */}
-                  <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+                  <section className="editorial-rule bg-surface-1/60 px-4 pb-4">
                     <div className="mb-4 flex items-center gap-2 border-b border-hairline pb-2.5">
                       <Server className="h-4 w-4 text-status-ok" />
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-primary">
@@ -2579,7 +2653,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           {envChangedKeys.length === 1
                             ? "alteração pendente"
                             : "alterações pendentes"}{" "}
-                          <span className="hidden font-mono text-[11px] text-ink-muted sm:inline">
+                          <span className="hidden font-mono text-xs text-ink-muted sm:inline">
                             ({envChangedKeys.join(", ")})
                           </span>
                         </span>
@@ -3227,7 +3301,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                           </div>
 
                           <div className="col-span-2 border-t border-hairline pt-3">
-                            <span className="block text-[11px] font-semibold uppercase tracking-wider text-ink-secondary">
+                            <span className="block text-xs font-semibold uppercase tracking-wider text-ink-secondary">
                               Valores em Dólar (USD) &amp; Câmbio
                             </span>
                           </div>
@@ -3542,7 +3616,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                                     },
                                   }))
                                 }
-                                className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[11px] text-ink-primary hover:bg-surface-3"
+                                className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-xs text-ink-primary hover:bg-surface-3"
                               >
                                 <Plus className="h-3 w-3" />
                                 <span>País</span>
@@ -3577,7 +3651,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                                     }
                                     className={`w-28 ${inputBaseClass()}`}
                                   />
-                                  <label className="inline-flex items-center gap-1 text-[11px] text-ink-secondary">
+                                  <label className="inline-flex items-center gap-1 text-xs text-ink-secondary">
                                     <input
                                       type="checkbox"
                                       checked={wa.authorized}
@@ -3603,7 +3677,7 @@ export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
                                     />
                                     <span>Autorizado</span>
                                   </label>
-                                  <label className="inline-flex items-center gap-1 text-[11px] text-ink-secondary">
+                                  <label className="inline-flex items-center gap-1 text-xs text-ink-secondary">
                                     <input
                                       type="checkbox"
                                       checked={wa.requires_sponsorship}
