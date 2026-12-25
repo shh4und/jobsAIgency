@@ -689,6 +689,8 @@ describe("Desktop UI rendering smoke tests", () => {
     fireEvent.click(screen.getByText("Abrir Link da Vaga"));
     expect(onLaunchBrowser).toHaveBeenCalledWith(mockHitlJobDetail.hitl_url);
 
+    // Secondary PDF actions live inside the PdfSplitButton dropdown menu
+    fireEvent.click(screen.getByLabelText("Mais ações do PDF"));
     fireEvent.click(screen.getByText("PDF no Gerenciador de Arquivos"));
     expect(tauriMock.revealInFileManager).toHaveBeenCalledWith(
       mockHitlJobDetail.pdf_path,

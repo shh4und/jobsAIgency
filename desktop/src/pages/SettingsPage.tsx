@@ -54,11 +54,13 @@ import type {
   WorkModel,
 } from "@/lib/types";
 
+export type SettingsTab = "accounts" | "env" | "profile";
+
 export interface SettingsPageProps {
   onLaunchBrowser?: (url: string) => Promise<void>;
+  initialTab?: SettingsTab;
 }
 
-type SettingsTab = "accounts" | "env" | "profile";
 type ProfileEditorMode = "form" | "json";
 
 interface ParsedApiError {
@@ -812,8 +814,15 @@ function ServiceHealthCard({
 // Main Component
 // ---------------------------------------------------------------------------
 
-export function SettingsPage({ onLaunchBrowser }: SettingsPageProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>("accounts");
+export function SettingsPage({
+  onLaunchBrowser,
+  initialTab = "accounts",
+}: SettingsPageProps) {
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   // --- Aba 1: Contas & Serviços ---
   const [accounts, setAccounts] = useState<AccountsStatus | null>(null);

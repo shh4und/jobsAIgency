@@ -1,27 +1,28 @@
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertTriangle,
   Calendar,
   Check,
-  ChevronLeft,
-  ChevronRight,
   Clock,
   Code2,
   Copy,
-  FileArchive,
   FileText,
   Filter,
   Globe,
   Loader2,
   Pencil,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CopyableText } from "../components/CopyableText";
 import { EditorialJsonView } from "../components/EditorialJsonView";
+import { PdfSplitButton } from "../components/PdfSplitButton";
 import { PdfViewer } from "../components/PdfViewer";
 import { Select } from "../components/Select";
 import {
@@ -31,6 +32,7 @@ import {
   StatusBadge,
 } from "../components/StatusBadge";
 import { ApiError, api, getJobPdfUrl } from "../lib/api";
+import { parseJobError } from "../lib/errorParser";
 import { revealInFileManager } from "../lib/tauri";
 import {
   JOB_STATUSES,
@@ -38,12 +40,16 @@ import {
   type JobDetail,
   type JobRecord,
   type JobStatus,
+  type PipelineRunRequest,
+  type PipelineStep,
   type PossibleDuplicateRef,
   type SourcePlatform,
   type SummaryResponse,
 } from "../lib/types";
+import type { SettingsTab } from "./SettingsPage";
 
-const PAGE_SIZE = 50;
+const BATCH_SIZE = 200;
+const LOAD_MORE_THRESHOLD = 30;
 
 const ATS_SUBSCORE_LABELS: Record<string, string> = {
   keyword_match: "Correspondência de Keywords",
@@ -275,12 +281,44 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return Boolean(target.closest("[contenteditable='true']"));
 }
 
+function inferRetryRequest(
+  detail: JobDetail,
+  parsedStage: PipelineStep | null,
+): PipelineRunRequest {
+  const step: PipelineStep =
+    parsedStage ??
+    (detail.status === "CV_READY" ||
+    detail.status === "HITL_PENDING" ||
+    detail.status === "ERROR"
+      ? "apply"
+      : detail.status === "TRIAGED_IN"
+        ? "build-cv"
+        : detail.status === "JD_FETCHED"
+          ? "triage"
+          : "fetch-jd");
+
+  if (step === "apply") {
+    return {
+      step: "apply",
+      job_id: detail.id,
+      retry_errors: true,
+      retry_hitl: detail.status === "HITL_PENDING",
+    };
+  }
+  return {
+    step,
+    job_id: detail.id,
+  };
+}
+
 export interface JobsPageProps {
   initialStatus?: JobStatus | "ALL";
   summary?: SummaryResponse | null;
   refreshSignal: number;
   onLaunchBrowser: (url: string) => Promise<void>;
   onSummaryChanged: () => void;
+  onRunStep?: (request: PipelineRunRequest) => Promise<void>;
+  onNavigateToSettings?: (tab?: SettingsTab) => void;
 }
 
 export function JobsPage({
@@ -289,6 +327,8 @@ export function JobsPage({
   refreshSignal,
   onLaunchBrowser,
   onSummaryChanged,
+  onRunStep,
+  onNavigateToSettings,
 }: JobsPageProps) {
   const [statusFilter, setStatusFilter] = useState<JobStatus | "ALL">(
     initialStatus,
@@ -298,11 +338,11 @@ export function JobsPage({
   );
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [offset, setOffset] = useState(0);
 
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [total, setTotal] = useState(0);
   const [loadingList, setLoadingList] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
 
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
@@ -314,6 +354,8 @@ export function JobsPage({
   const [statusNotes, setStatusNotes] = useState("");
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [reexportingPdf, setReexportingPdf] = useState(false);
+  const [retryingError, setRetryingError] = useState(false);
+  const [copiedError, setCopiedError] = useState(false);
   const [actionFeedback, setActionFeedback] = useState<{
     kind: "ok" | "err";
     text: string;
@@ -329,48 +371,66 @@ export function JobsPage({
   const [companyDraft, setCompanyDraft] = useState("");
   const [savingMeta, setSavingMeta] = useState(false);
 
-  const itemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const loadingMoreRef = useRef(false);
   const prevDetailRef = useRef<{ id: string; updatedAt: string } | null>(null);
   const lastRefreshSignalRef = useRef(refreshSignal);
 
   // Sync external initialStatus navigation (e.g., from Dashboard funnel click)
   useEffect(() => {
     setStatusFilter(initialStatus);
-    setOffset(0);
   }, [initialStatus]);
 
   // Debounce search query
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedQuery(searchInput.trim());
-      setOffset(0);
     }, 300);
     return () => clearTimeout(timer);
   }, [searchInput]);
 
-  const fetchList = useCallback(
-    async (signal?: AbortSignal) => {
-      setLoadingList(true);
-      setListError(null);
+  const fetchBatch = useCallback(
+    async (
+      nextOffset: number,
+      mode: "replace" | "append",
+      signal?: AbortSignal,
+    ) => {
+      if (mode === "append") {
+        if (loadingMoreRef.current) return;
+        loadingMoreRef.current = true;
+        setLoadingMore(true);
+      } else {
+        setLoadingList(true);
+        setListError(null);
+      }
+
       try {
         const res = await api.listJobs(
           {
             status: statusFilter,
             platform: platformFilter,
             q: debouncedQuery || undefined,
-            limit: PAGE_SIZE,
-            offset,
+            limit: BATCH_SIZE,
+            offset: nextOffset,
           },
           signal,
         );
-        setJobs(res.items);
         setTotal(res.total);
-        setSelectedJobId((prev) => {
-          if (prev && res.items.some((j) => j.id === prev)) {
-            return prev;
-          }
-          return res.items.length > 0 ? res.items[0].id : null;
-        });
+        if (mode === "append") {
+          setJobs((prev) => {
+            const seen = new Set(prev.map((j) => j.id));
+            const uniqueNew = res.items.filter((j) => !seen.has(j.id));
+            return [...prev, ...uniqueNew];
+          });
+        } else {
+          setJobs(res.items);
+          setSelectedJobId((prev) => {
+            if (prev && res.items.some((j) => j.id === prev)) {
+              return prev;
+            }
+            return res.items.length > 0 ? res.items[0].id : null;
+          });
+        }
       } catch (err) {
         if ((err as Error).name === "AbortError") return;
         setListError(
@@ -379,17 +439,63 @@ export function JobsPage({
             : "Erro ao carregar lista de vagas.",
         );
       } finally {
-        setLoadingList(false);
+        if (mode === "append") {
+          loadingMoreRef.current = false;
+          setLoadingMore(false);
+        } else {
+          setLoadingList(false);
+        }
       }
     },
-    [statusFilter, platformFilter, debouncedQuery, offset],
+    [statusFilter, platformFilter, debouncedQuery],
   );
 
   useEffect(() => {
     const controller = new AbortController();
-    void fetchList(controller.signal);
+    void fetchBatch(0, "replace", controller.signal);
+    if (listScrollRef.current) {
+      listScrollRef.current.scrollTop = 0;
+    }
     return () => controller.abort();
-  }, [fetchList, refreshSignal]);
+  }, [fetchBatch, refreshSignal]);
+
+  const hasMore = jobs.length < total;
+
+  const rowVirtualizer = useVirtualizer({
+    count: jobs.length,
+    getScrollElement: () => listScrollRef.current,
+    estimateSize: () => 98,
+    overscan: 8,
+    initialRect: { width: 380, height: 640 },
+    observeElementRect: (instance, cb) => {
+      const el = instance.scrollElement;
+      if (!el) return;
+      const emit = () => {
+        const rect = el.getBoundingClientRect();
+        cb({
+          width: rect.width > 0 ? rect.width : 380,
+          height: rect.height > 0 ? rect.height : 640,
+        });
+      };
+      emit();
+      if (typeof ResizeObserver === "undefined") return;
+      const ro = new ResizeObserver(emit);
+      ro.observe(el);
+      return () => ro.disconnect();
+    },
+  });
+
+  const virtualItems = rowVirtualizer.getVirtualItems();
+
+  // Trigger incremental batch load when scrolled within LOAD_MORE_THRESHOLD of end
+  useEffect(() => {
+    if (!hasMore || loadingList || loadingMore) return;
+    const lastItem = virtualItems[virtualItems.length - 1];
+    if (!lastItem) return;
+    if (lastItem.index >= jobs.length - LOAD_MORE_THRESHOLD) {
+      void fetchBatch(jobs.length, "append");
+    }
+  }, [virtualItems, jobs.length, hasMore, loadingList, loadingMore, fetchBatch]);
 
   const fetchDetail = useCallback(
     async (
@@ -437,6 +543,7 @@ export function JobsPage({
     setActionFeedback(null);
     setStatusNotes("");
     setEditingMeta(false);
+    setCopiedError(false);
   }, [selectedJobId]);
 
   useEffect(() => {
@@ -454,7 +561,7 @@ export function JobsPage({
     return () => controller.abort();
   }, [selectedJobId, fetchDetail, refreshSignal]);
 
-  // Keyboard navigation: j/ArrowDown, k/ArrowUp, o (open browser), p (toggle PDF)
+  // Keyboard navigation: j/ArrowDown, k/ArrowUp (virtualized scrollToIndex), o (open browser), p (toggle PDF)
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -466,11 +573,15 @@ export function JobsPage({
         setSelectedJobId((prev) => {
           const idx = jobs.findIndex((j) => j.id === prev);
           const nextIdx = idx < 0 ? 0 : Math.min(jobs.length - 1, idx + 1);
-          const nextId = jobs[nextIdx]?.id ?? null;
-          if (nextId) {
-            itemRefs.current.get(nextId)?.scrollIntoView({ block: "nearest" });
+          rowVirtualizer.scrollToIndex(nextIdx, { align: "auto" });
+          if (
+            hasMore &&
+            !loadingMoreRef.current &&
+            nextIdx >= jobs.length - LOAD_MORE_THRESHOLD
+          ) {
+            void fetchBatch(jobs.length, "append");
           }
-          return nextId;
+          return jobs[nextIdx]?.id ?? null;
         });
         return;
       }
@@ -481,11 +592,8 @@ export function JobsPage({
         setSelectedJobId((prev) => {
           const idx = jobs.findIndex((j) => j.id === prev);
           const nextIdx = idx <= 0 ? 0 : idx - 1;
-          const nextId = jobs[nextIdx]?.id ?? null;
-          if (nextId) {
-            itemRefs.current.get(nextId)?.scrollIntoView({ block: "nearest" });
-          }
-          return nextId;
+          rowVirtualizer.scrollToIndex(nextIdx, { align: "auto" });
+          return jobs[nextIdx]?.id ?? null;
         });
         return;
       }
@@ -508,7 +616,7 @@ export function JobsPage({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [jobs, detail, onLaunchBrowser]);
+  }, [jobs, detail, onLaunchBrowser, rowVirtualizer, hasMore, fetchBatch]);
 
   function startEditingMeta() {
     if (!detail) return;
@@ -543,7 +651,7 @@ export function JobsPage({
         kind: "ok",
         text: "Título e empresa atualizados com sucesso.",
       });
-      void fetchList();
+      void fetchBatch(0, "replace");
     } catch (err) {
       setActionFeedback({
         kind: "err",
@@ -576,7 +684,7 @@ export function JobsPage({
         text: `Status atualizado para ${JOB_STATUS_META[nextStatus].label}.`,
       });
       onSummaryChanged();
-      void fetchList();
+      void fetchBatch(0, "replace");
     } catch (err) {
       setActionFeedback({
         kind: "err",
@@ -604,7 +712,7 @@ export function JobsPage({
         text: `PDF re-exportado pelo Resume-Matcher (${kb} KB).`,
       });
       onSummaryChanged();
-      void fetchList();
+      void fetchBatch(0, "replace");
     } catch (err) {
       setActionFeedback({
         kind: "err",
@@ -626,6 +734,46 @@ export function JobsPage({
       setTimeout(() => setCopiedJd(false), 1800);
     } catch {
       // Clipboard may be unavailable
+    }
+  }
+
+  async function handleCopyError() {
+    if (!detail?.last_error) return;
+    try {
+      await navigator.clipboard.writeText(detail.last_error);
+      setCopiedError(true);
+      setTimeout(() => setCopiedError(false), 1800);
+    } catch {
+      // ignore
+    }
+  }
+
+  const parsedError = useMemo(
+    () => (detail?.last_error ? parseJobError(detail.last_error) : null),
+    [detail?.last_error],
+  );
+
+  async function handleRetryFailedJob() {
+    if (!detail || !onRunStep) return;
+    setRetryingError(true);
+    setActionFeedback(null);
+    try {
+      const req = inferRetryRequest(detail, parsedError?.stage ?? null);
+      await onRunStep(req);
+      setActionFeedback({
+        kind: "ok",
+        text: `Nova tentativa iniciada na etapa "${req.step}".`,
+      });
+    } catch (err) {
+      setActionFeedback({
+        kind: "err",
+        text:
+          err instanceof ApiError
+            ? err.message
+            : "Não foi possível retentar esta vaga.",
+      });
+    } finally {
+      setRetryingError(false);
     }
   }
 
@@ -662,9 +810,6 @@ export function JobsPage({
     () => getDuplicateInfo(detail?.possible_duplicate_of),
     [detail?.possible_duplicate_of],
   );
-
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
 
   const pdfCacheKey = detail
     ? pdfRefreshNonce > 0
@@ -707,7 +852,6 @@ export function JobsPage({
               value={platformFilter}
               onChange={(e) => {
                 setPlatformFilter(e.target.value as SourcePlatform | "all");
-                setOffset(0);
               }}
               aria-label="Filtrar por plataforma"
               className="min-w-[165px] rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
@@ -724,7 +868,7 @@ export function JobsPage({
           <button
             type="button"
             onClick={() => {
-              void fetchList();
+              void fetchBatch(0, "replace");
               if (selectedJobId) {
                 void fetchDetail(selectedJobId, undefined, {
                   forcePdfReload: true,
@@ -755,10 +899,7 @@ export function JobsPage({
             type="button"
             role="tab"
             aria-selected={statusFilter === "ALL"}
-            onClick={() => {
-              setStatusFilter("ALL");
-              setOffset(0);
-            }}
+            onClick={() => setStatusFilter("ALL")}
             className={`inline-flex shrink-0 items-baseline gap-1.5 border-b-2 pb-2.5 pt-1 text-xs font-medium transition-colors ${
               statusFilter === "ALL"
                 ? "border-accent text-ink-primary"
@@ -787,10 +928,7 @@ export function JobsPage({
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => {
-                  setStatusFilter(st);
-                  setOffset(0);
-                }}
+                onClick={() => setStatusFilter(st)}
                 className={`inline-flex shrink-0 items-baseline gap-1.5 border-b-2 pb-2.5 pt-1 text-xs font-medium transition-colors ${
                   active
                     ? "border-accent text-ink-primary"
@@ -815,9 +953,9 @@ export function JobsPage({
 
       {/* Master-detail split */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Left master list */}
+        {/* Left master virtualized list */}
         <div className="flex w-[360px] shrink-0 flex-col border-r border-hairline bg-surface-1/60 xl:w-[400px]">
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto">
             {listError && (
               <div className="m-3 rounded-[var(--radius-card)] border border-status-err/35 bg-status-err/10 p-3 text-xs text-status-err">
                 {listError}
@@ -839,8 +977,16 @@ export function JobsPage({
                 </p>
               </div>
             ) : (
-              <div className="divide-y divide-hairline">
-                {jobs.map((job) => {
+              <div
+                style={{
+                  height: `${rowVirtualizer.getTotalSize()}px`,
+                  width: "100%",
+                  position: "relative",
+                }}
+              >
+                {virtualItems.map((virtualRow) => {
+                  const job = jobs[virtualRow.index];
+                  if (!job) return null;
                   const selected = job.id === selectedJobId;
                   const meta = JOB_STATUS_META[job.status];
                   const postedInfo = getPostedDateInfo(
@@ -860,144 +1006,144 @@ export function JobsPage({
                   }
 
                   return (
-                    <button
+                    <div
                       key={job.id}
-                      ref={(el) => {
-                        if (el) {
-                          itemRefs.current.set(job.id, el);
-                        } else {
-                          itemRefs.current.delete(job.id);
-                        }
+                      data-index={virtualRow.index}
+                      ref={rowVirtualizer.measureElement}
+                      style={{
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        width: "100%",
+                        transform: `translateY(${virtualRow.start}px)`,
                       }}
-                      type="button"
-                      onClick={() => setSelectedJobId(job.id)}
-                      className={`w-full border-l-2 px-4 py-3 text-left transition-colors ${
-                        selected
-                          ? "border-accent bg-surface-2"
-                          : "border-transparent hover:bg-surface-2/50"
-                      }`}
+                      className="border-b border-hairline"
                     >
-                      {/* Line 1: Title */}
-                      <div className="truncate text-[13px] font-medium text-ink-primary">
-                        {job.title || "Vaga sem título"}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedJobId(job.id)}
+                        className={`w-full border-l-2 px-4 py-3 text-left transition-colors ${
+                          selected
+                            ? "border-accent bg-surface-2"
+                            : "border-transparent hover:bg-surface-2/50"
+                        }`}
+                      >
+                        {/* Line 1: Title */}
+                        <div className="truncate text-[13px] font-medium text-ink-primary">
+                          {job.title || "Vaga sem título"}
+                        </div>
 
-                      {/* Line 2: Company + Platform */}
-                      <div className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-secondary">
-                        <span className="truncate">
-                          {job.company || "Empresa não informada"}
-                        </span>
-                        <span className="shrink-0 text-ink-muted" aria-hidden="true">
-                          ·
-                        </span>
-                        <span className="shrink-0 text-ink-meta">
-                          {PLATFORM_LABELS[job.source_platform] ?? job.source_platform}
-                        </span>
-                      </div>
-
-                      {/* Line 3: Subtle status + dot + right-aligned scores */}
-                      <div className="mt-1.5 flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-[11px] text-ink-secondary">
-                            <span
-                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`}
-                              aria-hidden="true"
-                            />
-                            <span className="truncate">{meta.shortLabel}</span>
+                        {/* Line 2: Company + Platform */}
+                        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-secondary">
+                          <span className="editorial-byline truncate text-[12.5px]">
+                            {job.company || "Empresa não informada"}
                           </span>
-                          {job.has_pdf && (
-                            <span
-                              title="Currículo PDF disponível"
-                              className="inline-flex items-center gap-0.5 rounded-[var(--radius-control)] border border-hairline bg-surface-3/70 px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary"
-                            >
-                              <FileText className="h-2.5 w-2.5 text-accent" />
-                              PDF
+                          <span className="shrink-0 text-ink-muted" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="shrink-0 text-[11px] text-ink-meta">
+                            {PLATFORM_LABELS[job.source_platform] ?? job.source_platform}
+                          </span>
+                        </div>
+
+                        {/* Line 3: Subtle status + dot + right-aligned scores */}
+                        <div className="mt-1.5 flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] text-ink-secondary">
+                              <span
+                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`}
+                                aria-hidden="true"
+                              />
+                              <span className="truncate">{meta.shortLabel}</span>
+                            </span>
+                            {job.has_pdf && (
+                              <span
+                                title="Currículo PDF disponível"
+                                className="inline-flex items-center gap-0.5 rounded-[var(--radius-control)] border border-hairline bg-surface-3/70 px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary"
+                              >
+                                <FileText className="h-2.5 w-2.5 text-accent" />
+                                PDF
+                              </span>
+                            )}
+                          </div>
+
+                          {scoreParts.length > 0 && (
+                            <span className="tabular-nums-mono shrink-0 text-[11px] text-ink-meta">
+                              {scoreParts.join(" · ")}
                             </span>
                           )}
                         </div>
 
-                        {scoreParts.length > 0 && (
-                          <span className="tabular-nums-mono shrink-0 text-[11px] text-ink-meta">
-                            {scoreParts.join(" · ")}
-                          </span>
+                        {/* Line 4: Optional dates & possible duplicate badge */}
+                        {(postedInfo || expiresInfo || duplicateInfo) && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                            {postedInfo && (
+                              <span
+                                title={postedInfo.tooltip}
+                                className="tabular-nums-mono inline-flex items-center gap-1 text-ink-muted"
+                              >
+                                <Calendar className="h-2.5 w-2.5 shrink-0" />
+                                <span>{postedInfo.label}</span>
+                              </span>
+                            )}
+                            {expiresInfo && (
+                              <span
+                                title={expiresInfo.tooltip}
+                                className={`tabular-nums-mono inline-flex items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 ${
+                                  expiresInfo.urgency === "expired"
+                                    ? "border border-status-err/35 bg-status-err/12 font-medium text-status-err"
+                                    : expiresInfo.urgency === "soon"
+                                      ? "border border-status-warn/35 bg-status-warn/12 font-medium text-status-warn"
+                                      : "text-ink-muted"
+                                }`}
+                              >
+                                <Clock className="h-2.5 w-2.5 shrink-0" />
+                                <span>{expiresInfo.label}</span>
+                              </span>
+                            )}
+                            {duplicateInfo && (
+                              <span
+                                title={duplicateInfo.tooltip}
+                                className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/12 px-1.5 py-0.5 text-[10px] font-medium text-status-warn"
+                              >
+                                <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                                <span>{duplicateInfo.label}</span>
+                              </span>
+                            )}
+                          </div>
                         )}
-                      </div>
-
-                      {/* Line 4: Optional dates & possible duplicate badge */}
-                      {(postedInfo || expiresInfo || duplicateInfo) && (
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px]">
-                          {postedInfo && (
-                            <span
-                              title={postedInfo.tooltip}
-                              className="tabular-nums-mono inline-flex items-center gap-1 text-ink-muted"
-                            >
-                              <Calendar className="h-2.5 w-2.5 shrink-0" />
-                              <span>{postedInfo.label}</span>
-                            </span>
-                          )}
-                          {expiresInfo && (
-                            <span
-                              title={expiresInfo.tooltip}
-                              className={`tabular-nums-mono inline-flex items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 ${
-                                expiresInfo.urgency === "expired"
-                                  ? "border border-status-err/35 bg-status-err/12 font-medium text-status-err"
-                                  : expiresInfo.urgency === "soon"
-                                    ? "border border-status-warn/35 bg-status-warn/12 font-medium text-status-warn"
-                                    : "text-ink-muted"
-                              }`}
-                            >
-                              <Clock className="h-2.5 w-2.5 shrink-0" />
-                              <span>{expiresInfo.label}</span>
-                            </span>
-                          )}
-                          {duplicateInfo && (
-                            <span
-                              title={duplicateInfo.tooltip}
-                              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/12 px-1.5 py-0.5 text-[10px] font-medium text-status-warn"
-                            >
-                              <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
-                              <span>{duplicateInfo.label}</span>
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </button>
+                      </button>
+                    </div>
                   );
                 })}
               </div>
             )}
           </div>
 
-          {/* Pagination footer */}
-          {total > PAGE_SIZE && (
-            <div className="flex shrink-0 items-center justify-between border-t border-hairline bg-surface-1 px-3 py-2 text-xs text-ink-secondary">
-              <button
-                type="button"
-                disabled={offset === 0}
-                onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
-                className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[11px] text-ink-primary transition-colors hover:border-hairline-strong hover:bg-surface-3 disabled:opacity-40"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-                Anterior
-              </button>
-              <span className="tabular-nums-mono text-[11px] text-ink-meta">
-                {currentPage} / {totalPages}
+          {/* Discrete virtualized list footer */}
+          <div className="flex shrink-0 items-center justify-between border-t border-hairline bg-surface-1 px-3.5 py-2 text-[11px] text-ink-meta">
+            <span className="tabular-nums-mono">
+              Exibindo {jobs.length} de {total} {total === 1 ? "vaga" : "vagas"}
+            </span>
+            {loadingMore ? (
+              <span className="inline-flex items-center gap-1.5 text-ink-secondary">
+                <Loader2 className="h-3 w-3 animate-spin text-accent" />
+                <span>Carregando lote...</span>
               </span>
+            ) : hasMore ? (
               <button
                 type="button"
-                disabled={offset + PAGE_SIZE >= total}
-                onClick={() => setOffset((o) => o + PAGE_SIZE)}
-                className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[11px] text-ink-primary transition-colors hover:border-hairline-strong hover:bg-surface-3 disabled:opacity-40"
+                onClick={() => void fetchBatch(jobs.length, "append")}
+                className="text-accent hover:underline"
               >
-                Próxima
-                <ChevronRight className="h-3.5 w-3.5" />
+                Carregar mais
               </button>
-            </div>
-          )}
+            ) : null}
+          </div>
         </div>
 
-        {/* Right editorial detail inspector */}
-        <div className="min-w-0 flex-1 overflow-y-auto bg-canvas p-5 lg:p-6">
+        {/* Right editorial detail inspector (anchored sections, no floating card islands) */}
+        <div className="min-w-0 flex-1 overflow-y-auto bg-canvas px-6 py-6 lg:px-8">
           {!selectedJobId ? (
             <div className="flex h-full items-center justify-center text-xs text-ink-muted">
               Selecione uma vaga na lista para inspecionar os detalhes.
@@ -1012,9 +1158,9 @@ export function JobsPage({
               {detailError}
             </div>
           ) : detail ? (
-            <div className="mx-auto max-w-4xl space-y-5">
-              {/* Header & actions */}
-              <div className="panel-surface rounded-[var(--radius-card)] p-5">
+            <div className="mx-auto max-w-4xl space-y-6">
+              {/* Editorial Header & Actions */}
+              <section className="space-y-4 pb-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <StatusBadge status={detail.status} size="md" />
                   <PlatformBadge platform={detail.source_platform} />
@@ -1033,7 +1179,7 @@ export function JobsPage({
                 </div>
 
                 {editingMeta ? (
-                  <div className="mt-3 space-y-2 rounded-[var(--radius-control)] border border-accent/40 bg-canvas p-3">
+                  <div className="space-y-2 rounded-[var(--radius-control)] border border-accent/40 bg-surface-1 p-3.5">
                     <div>
                       <label className="mb-1 block text-[10px] font-medium uppercase tracking-wider text-ink-muted">
                         Título / Cargo
@@ -1052,7 +1198,7 @@ export function JobsPage({
                         }}
                         autoFocus
                         placeholder="Ex.: Desenvolvedor Python Júnior"
-                        className="w-full rounded-[var(--radius-control)] border border-hairline-strong bg-surface-1 px-2.5 py-1.5 text-sm font-medium text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+                        className="w-full rounded-[var(--radius-control)] border border-hairline-strong bg-canvas px-2.5 py-1.5 text-sm font-medium text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                       />
                     </div>
                     <div>
@@ -1072,7 +1218,7 @@ export function JobsPage({
                           }
                         }}
                         placeholder="Nome da empresa"
-                        className="w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+                        className="w-full rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                       />
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -1107,93 +1253,60 @@ export function JobsPage({
                     </div>
                   </div>
                 ) : (
-                  <>
-                    <div className="mt-3 flex items-start justify-between gap-2">
-                      <h2 className="min-w-0 break-words font-editorial text-2xl font-medium leading-tight text-ink-primary">
+                  <div>
+                    <div className="flex items-start justify-between gap-3">
+                      <h2 className="editorial-headline min-w-0 break-words text-[26px] text-ink-primary lg:text-[32px]">
                         {detail.title || "Vaga sem título"}
                       </h2>
                       <button
                         type="button"
                         onClick={startEditingMeta}
                         title="Editar título/cargo e empresa desta vaga"
-                        className="mt-1 inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-accent/50 hover:bg-surface-3 hover:text-ink-primary"
+                        className="mt-1 inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-accent/50 hover:bg-surface-2 hover:text-ink-primary"
                       >
                         <Pencil className="h-3 w-3" />
                         <span>Editar título</span>
                       </button>
                     </div>
-                    <p className="mt-1 text-sm text-ink-secondary">
+                    <p className="editorial-byline mt-1 text-base">
                       {detail.company || "Empresa não informada"}
                     </p>
-                  </>
+                  </div>
                 )}
 
-                <div className="mt-4 flex flex-wrap items-center gap-2">
+                {/* Clear action hierarchy: single solid primary CTA + PdfSplitButton */}
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     title="Abre a vaga no Chromium persistente (atalho: o)"
                     onClick={() =>
                       void onLaunchBrowser(detail.hitl_url || detail.canonical_url)
                     }
-                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-accent/45 bg-accent-subtle px-3 py-1.5 text-xs font-medium text-accent transition-colors hover:border-accent/70 hover:bg-accent/20"
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3.5 py-1.5 text-xs font-semibold text-canvas transition-opacity hover:opacity-90"
                   >
                     <Globe className="h-3.5 w-3.5" />
                     <span>Abrir Link da Vaga</span>
                   </button>
 
-                  {detail.has_pdf && (
-                    <>
-                      <button
-                        type="button"
-                        title="Alternar preview do PDF (atalho: p)"
-                        onClick={() => setShowInlinePdf((v) => !v)}
-                        className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-3 py-1.5 text-xs font-medium transition-colors ${
-                          showInlinePdf
-                            ? "border-accent/50 bg-accent-subtle text-accent"
-                            : "border-hairline-strong bg-surface-2 text-ink-primary hover:bg-surface-3"
-                        }`}
-                      >
-                        <FileText className="h-3.5 w-3.5" />
-                        <span>{showInlinePdf ? "Ocultar PDF" : "Preview PDF"}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!detail.pdf_path}
-                        onClick={() => {
-                          if (detail.pdf_path) {
-                            void revealInFileManager(detail.pdf_path);
-                          }
-                        }}
-                        title="Abrir pasta do PDF no gerenciador de arquivos do sistema"
-                        className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-secondary transition-colors hover:border-hairline-strong hover:bg-surface-2 hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <FileArchive className="h-3.5 w-3.5" />
-                        <span>PDF no Gerenciador de Arquivos</span>
-                      </button>
-                    </>
-                  )}
-                  {tailoredResumeId && (
-                    <button
-                      type="button"
-                      disabled={reexportingPdf}
-                      onClick={() => void handleReexportPdf()}
-                      title="Baixa novamente o PDF oficial do Resume-Matcher sem re-executar o LLM"
-                      className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-accent/50 hover:bg-surface-3 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {reexportingPdf ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
-                      ) : (
-                        <RefreshCw className="h-3.5 w-3.5 text-accent" />
-                      )}
-                      <span>
-                        {reexportingPdf ? "Re-exportando..." : "Re-exportar PDF"}
-                      </span>
-                    </button>
-                  )}
+                  <PdfSplitButton
+                    hasPdf={detail.has_pdf}
+                    showInlinePdf={showInlinePdf}
+                    onToggleInlinePdf={() => setShowInlinePdf((v) => !v)}
+                    pdfPath={detail.pdf_path}
+                    onRevealInFileManager={() => {
+                      if (detail.pdf_path) {
+                        void revealInFileManager(detail.pdf_path);
+                      }
+                    }}
+                    onOpenInChromium={() => void onLaunchBrowser(pdfUrl)}
+                    canReexport={Boolean(tailoredResumeId)}
+                    reexporting={reexportingPdf}
+                    onReexportPdf={() => void handleReexportPdf()}
+                  />
                 </div>
 
-                {/* Metadata row */}
-                <div className="mt-4 grid grid-cols-2 gap-3 border-t border-hairline pt-3.5 text-xs sm:grid-cols-4">
+                {/* Metadata strip */}
+                <div className="grid grid-cols-2 gap-3 border-y border-hairline py-3.5 text-xs sm:grid-cols-4">
                   <div>
                     <div className="text-[10px] font-medium uppercase tracking-wider text-ink-muted">
                       Match Score
@@ -1233,7 +1346,7 @@ export function JobsPage({
                 </div>
 
                 {(detailPostedInfo || detailExpiresInfo) && (
-                  <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-hairline pt-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
                     {detailPostedInfo && (
                       <span
                         title={detailPostedInfo.tooltip}
@@ -1261,15 +1374,15 @@ export function JobsPage({
                   </div>
                 )}
 
-                <div className="mt-3.5 flex flex-col gap-1.5">
+                <div className="flex flex-col gap-1.5">
                   <CopyableText label="URL" value={detail.canonical_url} />
                   <CopyableText label="ID" value={detail.id} />
                 </div>
-              </div>
+              </section>
 
-              {/* Alerts: HITL reason & Last error */}
+              {/* Alerts: HITL reason & Actionable Last Error */}
               {detail.hitl_reason && (
-                <div className="flex items-start gap-2.5 rounded-[var(--radius-card)] border border-status-warn/35 bg-status-warn/10 p-4 text-xs text-ink-primary">
+                <section className="flex items-start gap-2.5 border-l-2 border-status-warn bg-status-warn/10 px-4 py-3 text-xs text-ink-primary">
                   <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-status-warn" />
                   <div className="min-w-0 flex-1">
                     <div className="font-medium text-status-warn">
@@ -1279,26 +1392,103 @@ export function JobsPage({
                       {detail.hitl_reason}
                     </p>
                   </div>
-                </div>
+                </section>
               )}
 
-              {detail.last_error && (
-                <div className="flex items-start gap-2.5 rounded-[var(--radius-card)] border border-status-err/35 bg-status-err/10 p-4 text-xs text-ink-primary">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-status-err" />
-                  <div className="min-w-0 flex-1">
-                    <div className="font-medium text-status-err">
-                      Último Erro
+              {parsedError && (
+                <section
+                  aria-label="Último Erro"
+                  className="space-y-3 border-l-2 border-status-err bg-status-err/10 px-4 py-3.5 text-xs text-ink-primary"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 items-start gap-2">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-status-err" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-status-err">
+                            {parsedError.code}
+                          </span>
+                          {parsedError.stageLabel && (
+                            <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-status-err/30 bg-canvas/70 px-1.5 py-0.5 text-[10px] text-ink-secondary">
+                              {parsedError.stageLabel}
+                            </span>
+                          )}
+                          {parsedError.model && (
+                            <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-hairline-strong bg-canvas/70 px-1.5 py-0.5 text-[10px] text-ink-primary">
+                              {parsedError.model}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 text-[12.5px] leading-snug text-ink-primary">
+                          {parsedError.summary}
+                        </p>
+                      </div>
                     </div>
-                    <pre className="editorial-prose mt-1 overflow-x-auto whitespace-pre-wrap font-mono text-[11.5px] text-ink-primary">
-                      {detail.last_error}
-                    </pre>
+
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      {onRunStep && (
+                        <button
+                          type="button"
+                          disabled={retryingError}
+                          onClick={() => void handleRetryFailedJob()}
+                          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-ink-primary transition-colors hover:border-accent/50 hover:bg-surface-3 disabled:opacity-50"
+                        >
+                          {retryingError ? (
+                            <Loader2 className="h-3 w-3 animate-spin text-accent" />
+                          ) : (
+                            <RotateCcw className="h-3 w-3 text-accent" />
+                          )}
+                          <span>Retentar</span>
+                        </button>
+                      )}
+                      {onNavigateToSettings && parsedError.suggestChangeModel && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigateToSettings("env")}
+                          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2.5 py-1 text-[11px] font-medium text-accent transition-colors hover:bg-accent/20"
+                        >
+                          <SlidersHorizontal className="h-3 w-3" />
+                          <span>Trocar modelo</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
+
+                  <details className="border-t border-status-err/20 pt-2">
+                    <summary className="cursor-pointer select-none text-[11px] text-ink-secondary hover:text-ink-primary">
+                      Ver detalhes técnicos brutos
+                    </summary>
+                    <div className="mt-2 space-y-1.5">
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyError()}
+                          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2 py-0.5 text-[10.5px] text-ink-secondary hover:text-ink-primary"
+                        >
+                          {copiedError ? (
+                            <>
+                              <Check className="h-3 w-3 text-status-ok" />
+                              <span>Copiado</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              <span>Copiar erro</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <pre className="max-h-48 overflow-auto rounded-[var(--radius-control)] border border-hairline bg-canvas p-2.5 font-mono text-[11px] whitespace-pre-wrap text-ink-secondary">
+                        {parsedError.raw}
+                      </pre>
+                    </div>
+                  </details>
+                </section>
               )}
 
               {/* Unified status control */}
-              <div className="panel-surface rounded-[var(--radius-card)] p-4">
-                <h3 className="text-[11px] font-medium uppercase tracking-wider text-ink-secondary">
+              <section className="border-t border-hairline pt-4">
+                <h3 className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
                   Atualizar Status
                 </h3>
 
@@ -1310,7 +1500,7 @@ export function JobsPage({
                     }
                     disabled={updatingStatus}
                     aria-label="Selecionar novo status"
-                    className="min-w-[225px] rounded-[var(--radius-control)] border border-hairline-strong bg-canvas px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                    className="min-w-[225px] rounded-[var(--radius-control)] border border-hairline-strong bg-surface-1 px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
                   >
                     {JOB_STATUSES.map((st) => (
                       <option key={st} value={st}>
@@ -1325,7 +1515,7 @@ export function JobsPage({
                     onChange={(e) => setStatusNotes(e.target.value)}
                     placeholder="Nota opcional..."
                     disabled={updatingStatus}
-                    className="min-w-[180px] flex-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+                    className="min-w-[180px] flex-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                   />
 
                   <button
@@ -1352,11 +1542,11 @@ export function JobsPage({
                     {actionFeedback.text}
                   </p>
                 )}
-              </div>
+              </section>
 
               {/* Inline PDF preview when toggled */}
               {showInlinePdf && detail.has_pdf && (
-                <div className="panel-surface overflow-hidden rounded-[var(--radius-card)]">
+                <section className="overflow-hidden border border-hairline bg-surface-1">
                   <div className="flex items-center justify-between border-b border-hairline bg-surface-1 px-4 py-2.5">
                     <span className="text-xs font-medium text-ink-primary">
                       Preview do Currículo (PDF)
@@ -1388,16 +1578,16 @@ export function JobsPage({
                     </div>
                   </div>
                   <PdfViewer url={pdfUrl} className="h-[600px]" />
-                </div>
+                </section>
               )}
 
               {/* Triage reasoning & Missing requirements */}
               {(detail.triage_reasoning ||
                 detail.missing_requirements.length > 0) && (
-                <div className="panel-surface space-y-4 rounded-[var(--radius-card)] p-5">
+                <section className="editorial-rule space-y-4">
                   {detail.triage_reasoning && (
                     <div>
-                      <h3 className="text-[11px] font-medium uppercase tracking-wider text-ink-secondary">
+                      <h3 className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
                         Análise da Triagem
                       </h3>
                       <p className="editorial-prose mt-2 whitespace-pre-wrap text-[13px] text-ink-primary">
@@ -1407,8 +1597,8 @@ export function JobsPage({
                   )}
 
                   {detail.missing_requirements.length > 0 && (
-                    <div>
-                      <h3 className="text-[11px] font-medium uppercase tracking-wider text-ink-secondary">
+                    <div className="border-t border-hairline pt-4">
+                      <h3 className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
                         Requisitos Ausentes ({detail.missing_requirements.length})
                       </h3>
                       <div className="mt-2 flex flex-wrap gap-1.5">
@@ -1423,16 +1613,16 @@ export function JobsPage({
                       </div>
                     </div>
                   )}
-                </div>
+                </section>
               )}
 
               {/* ATS Details */}
               {detail.ats_details &&
                 Object.keys(detail.ats_details).length > 0 && (
-                  <div className="panel-surface rounded-[var(--radius-card)] p-5">
+                  <section className="border-t border-hairline pt-5">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-baseline gap-2.5">
-                        <h3 className="text-[11px] font-medium uppercase tracking-wider text-ink-secondary">
+                        <h3 className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
                           Detalhes ATS
                         </h3>
                         {parsedAts.overallScore !== null && (
@@ -1486,9 +1676,9 @@ export function JobsPage({
                                       {formatScore(item.value)}%
                                     </span>
                                   </div>
-                                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-3">
+                                  <div className="h-1 w-full overflow-hidden bg-surface-3">
                                     <div
-                                      className={`h-full rounded-full transition-all ${barColor}`}
+                                      className={`h-full transition-all ${barColor}`}
                                       style={{ width: `${item.pct}%` }}
                                     />
                                   </div>
@@ -1517,14 +1707,14 @@ export function JobsPage({
                         )}
                       </div>
                     )}
-                  </div>
+                  </section>
                 )}
 
               {/* Full raw_jd */}
-              <div className="panel-surface rounded-[var(--radius-card)] p-5">
+              <section className="editorial-rule">
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <h3 className="text-[11px] font-medium uppercase tracking-wider text-ink-secondary">
+                    <h3 className="text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
                       Descrição da Vaga (JD)
                     </h3>
                     <span className="tabular-nums-mono text-[10.5px] text-ink-meta">
@@ -1535,7 +1725,7 @@ export function JobsPage({
                     <button
                       type="button"
                       onClick={() => void handleCopyJd()}
-                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1 text-[11px] text-ink-secondary transition-colors hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary"
+                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1 text-[11px] text-ink-secondary transition-colors hover:border-hairline-strong hover:bg-surface-2 hover:text-ink-primary"
                     >
                       {copiedJd ? (
                         <>
@@ -1553,17 +1743,17 @@ export function JobsPage({
                 </div>
 
                 {detail.raw_jd ? (
-                  <div className="max-h-[520px] overflow-y-auto rounded-[var(--radius-control)] border border-hairline bg-canvas p-4">
+                  <div className="max-h-[520px] overflow-y-auto border-t border-hairline pt-4">
                     <div className="editorial-prose whitespace-pre-wrap text-[13px] text-ink-primary">
                       {detail.raw_jd}
                     </div>
                   </div>
                 ) : (
-                  <div className="rounded-[var(--radius-control)] border border-dashed border-hairline bg-canvas/60 p-4 text-center text-xs text-ink-muted">
+                  <div className="rounded-[var(--radius-control)] border border-dashed border-hairline bg-surface-1/40 p-4 text-center text-xs text-ink-muted">
                     Descrição da vaga ainda não coletada.
                   </div>
                 )}
-              </div>
+              </section>
             </div>
           ) : null}
         </div>

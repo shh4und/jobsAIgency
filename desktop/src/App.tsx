@@ -31,7 +31,7 @@ import { HitlReviewPage } from "./pages/HitlReviewPage";
 import { JobsPage } from "./pages/JobsPage";
 import { QuestionsPage } from "./pages/QuestionsPage";
 import { SessionsPage } from "./pages/SessionsPage";
-import { SettingsPage } from "./pages/SettingsPage";
+import { SettingsPage, type SettingsTab } from "./pages/SettingsPage";
 
 const LOG_BUFFER_LIMIT = 500;
 const DEFAULT_BROWSER_URL = "https://www.linkedin.com/jobs/";
@@ -130,6 +130,8 @@ export default function App() {
   const [jobsInitialStatus, setJobsInitialStatus] = useState<JobStatus | "ALL">(
     "ALL",
   );
+  const [settingsInitialTab, setSettingsInitialTab] =
+    useState<SettingsTab>("accounts");
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
     null,
   );
@@ -507,6 +509,14 @@ export default function App() {
     setActiveView("sessions");
   }, []);
 
+  const handleNavigateToSettings = useCallback(
+    (tab: SettingsTab = "accounts") => {
+      setSettingsInitialTab(tab);
+      setActiveView("settings");
+    },
+    [],
+  );
+
   // Global keyboard shortcut: Ctrl+` toggles LiveLogDrawer
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -580,6 +590,8 @@ export default function App() {
               refreshSignal={refreshSignal}
               onLaunchBrowser={(url) => handleLaunchBrowser(url)}
               onSummaryChanged={handleSummaryChanged}
+              onRunStep={handleRunStep}
+              onNavigateToSettings={handleNavigateToSettings}
             />
           )}
 
@@ -613,6 +625,7 @@ export default function App() {
 
           {activeView === "settings" && (
             <SettingsPage
+              initialTab={settingsInitialTab}
               onLaunchBrowser={(url: string) => handleLaunchBrowser(url)}
             />
           )}

@@ -583,4 +583,95 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
         expiredBadges[0].closest("[title]")?.className,
     ).toContain("text-status-err");
   });
+
+  it("DashboardPage displays explicit active funnel universe and JobsPage renders actionable error actions", async () => {
+    const onRunStep = vi.fn(async () => undefined);
+    const onNavigateToSettings = vi.fn();
+
+    render(
+      <DashboardPage
+        summary={baseSummary}
+        pipeline={basePipeline}
+        loading={false}
+        onNavigateToJobs={vi.fn()}
+        onNavigateToHitl={vi.fn()}
+        onNavigateToSession={vi.fn()}
+        onRunStep={onRunStep}
+        onCancelPipeline={vi.fn(async () => undefined)}
+        onRefresh={vi.fn(async () => undefined)}
+      />,
+    );
+
+    // Active flow count = NEW(2)+JD_FETCHED(3)+TRIAGED_IN(2)+CV_READY(1)+HITL(0)+APPLIED(4) = 12 of 13
+    expect(screen.getByText("12 ativas de 13")).toBeTruthy();
+
+    cleanup();
+
+    const errorJob: JobRecord = {
+      id: "job-err-429",
+      canonical_url: "https://example.com/jobs/429",
+      source_platform: "other",
+      title: "Backend Engineer",
+      company: "RateLimit Co",
+      status: "ERROR",
+      match_score: 88,
+      ats_score: 90,
+      ats_details: null,
+      missing_requirements: [],
+      triage_reasoning: null,
+      pdf_path: null,
+      has_pdf: false,
+      hitl_reason: null,
+      hitl_url: null,
+      applied_at: null,
+      last_error:
+        "apply failed: Error code: 429 - {'error': {'message': 'google/gemma-4-31b-it is temporarily rate-limited upstream.', 'code': 429}}",
+      created_at: "2026-12-20T10:00:00Z",
+      updated_at: "2026-12-20T10:05:00Z",
+      raw_jd_length: 100,
+    };
+
+    apiMock.listJobs.mockResolvedValue({
+      items: [errorJob],
+      total: 1,
+      limit: 200,
+      offset: 0,
+    });
+    apiMock.getJobDetail.mockResolvedValue({
+      ...errorJob,
+      raw_jd: "Python & distributed systems.",
+    });
+
+    render(
+      <JobsPage
+        initialStatus="ALL"
+        refreshSignal={0}
+        onLaunchBrowser={vi.fn(async () => undefined)}
+        onSummaryChanged={vi.fn()}
+        onRunStep={onRunStep}
+        onNavigateToSettings={onNavigateToSettings}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("429 Rate Limit")).toBeTruthy();
+      expect(screen.getByText("google/gemma-4-31b-it")).toBeTruthy();
+      expect(
+        screen.getByText("google/gemma-4-31b-it is temporarily rate-limited upstream."),
+      ).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Retentar/i }));
+    await waitFor(() => {
+      expect(onRunStep).toHaveBeenCalledWith({
+        step: "apply",
+        job_id: "job-err-429",
+        retry_errors: true,
+        retry_hitl: false,
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Trocar modelo/i }));
+    expect(onNavigateToSettings).toHaveBeenCalledWith("env");
+  });
 });

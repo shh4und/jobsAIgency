@@ -649,13 +649,18 @@ export function DashboardPage({
         </section>
 
         {/* Pipeline Funnel — split into Active Flow + Archive/Exceptions */}
-        <section className="space-y-4 border-b border-hairline pb-7">
+        <section className="editorial-rule space-y-4 border-b border-hairline pb-7">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="font-editorial text-lg font-medium text-ink-primary">
-                Funil do Pipeline
-              </h2>
-              <p className="text-xs text-ink-secondary">
+              <div className="flex flex-wrap items-baseline gap-2.5">
+                <h2 className="editorial-headline text-xl text-ink-primary">
+                  Funil do Pipeline
+                </h2>
+                <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-[11px] text-ink-secondary">
+                  {activeFlowTotal} ativas de {totalJobs}
+                </span>
+              </div>
+              <p className="editorial-byline mt-0.5 text-xs">
                 Fluxo progressivo ativo à esquerda e estados terminais à direita. Clique para filtrar em Vagas.
               </p>
             </div>
@@ -672,9 +677,9 @@ export function DashboardPage({
             </button>
           </div>
 
-          {/* Segmented proportional bar for active flow */}
+          {/* Segmented 4px editorial proportional strip for active flow */}
           <div
-            className="flex h-2 w-full overflow-hidden rounded-full bg-surface-2"
+            className="flex h-1 w-full overflow-hidden rounded-none bg-surface-2"
             aria-label="Distribuição do fluxo ativo"
           >
             {ACTIVE_FUNNEL_STATUSES.map((status) => {
@@ -687,13 +692,68 @@ export function DashboardPage({
                   key={status}
                   type="button"
                   onClick={() => onNavigateToJobs(status)}
-                  title={`${meta.label}: ${count}`}
-                  className={`h-full transition-opacity hover:opacity-80 ${meta.barClass}`}
+                  title={`${meta.label}: ${count} (${Math.round(widthPct)}% do fluxo ativo)`}
+                  className={`h-full opacity-80 transition-opacity hover:opacity-100 ${meta.barClass}`}
                   style={{ width: `${Math.max(widthPct, 1.5)}%` }}
                 />
               );
             })}
           </div>
+
+          {/* Pass-through conversion trail: Aprovada -> CV Pronto -> HITL -> Aplicada */}
+          {(() => {
+            const triagedIn = counts?.TRIAGED_IN ?? 0;
+            const cvReady = counts?.CV_READY ?? 0;
+            const hitl = counts?.HITL_PENDING ?? 0;
+            const applied = counts?.APPLIED ?? 0;
+            const approvedPool = triagedIn + cvReady + hitl + applied;
+            const cvPool = cvReady + hitl + applied;
+            const cvPassPct =
+              approvedPool > 0 ? Math.round((cvPool / approvedPool) * 100) : 0;
+            const hitlSharePct =
+              cvPool > 0 ? Math.round((hitl / cvPool) * 100) : 0;
+            const appliedPassPct =
+              cvPool > 0 ? Math.round((applied / cvPool) * 100) : 0;
+
+            return (
+              <div
+                aria-label="Taxas de passagem do funil"
+                className="flex flex-wrap items-center gap-x-2 gap-y-1 border-y border-hairline/70 bg-surface-1/50 px-3 py-2 text-[11px] text-ink-secondary"
+              >
+                <span className="text-[10px] font-medium uppercase tracking-[0.08em] text-ink-muted">
+                  Passagem
+                </span>
+                <span className="tabular-nums-mono text-ink-primary">
+                  Aprovada{" "}
+                  <span className="text-ink-muted">({approvedPool})</span>
+                </span>
+                <ArrowRight className="h-3 w-3 shrink-0 text-ink-muted" />
+                <span
+                  title="Percentual de vagas aprovadas que chegaram a CV Pronto ou adiante"
+                  className="tabular-nums-mono text-ink-primary"
+                >
+                  CV Pronto{" "}
+                  <span className="text-accent">{cvPassPct}%</span>
+                </span>
+                <ArrowRight className="h-3 w-3 shrink-0 text-ink-muted" />
+                <span
+                  title="Parcela de vagas com CV gerado atualmente em Revisão HITL"
+                  className="tabular-nums-mono text-ink-primary"
+                >
+                  HITL{" "}
+                  <span className="text-status-warn">{hitlSharePct}%</span>
+                </span>
+                <ArrowRight className="h-3 w-3 shrink-0 text-ink-muted" />
+                <span
+                  title="Percentual de vagas com CV gerado já marcadas como Aplicada"
+                  className="tabular-nums-mono text-ink-primary"
+                >
+                  Aplicada{" "}
+                  <span className="text-status-ok">{appliedPassPct}%</span>
+                </span>
+              </div>
+            );
+          })()}
 
           {/* Zone 1: Active Flow + Zone 2: Archive/Exceptions */}
           <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
@@ -766,26 +826,50 @@ export function DashboardPage({
         {/* Bottom 2-column grid: Disparar Etapas + Última Execução */}
         <section className="grid grid-cols-1 gap-8 xl:grid-cols-12">
           {/* Disparar Etapas */}
-          <div className="space-y-4 xl:col-span-7">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="font-editorial text-lg font-medium text-ink-primary">
+          <div className="editorial-rule-accent space-y-4 xl:col-span-7">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="editorial-headline text-xl text-ink-primary">
                   Disparar Etapas
                 </h2>
-                <p className="text-xs text-ink-secondary">
-                  Selecione uma etapa, ajuste seus parâmetros e clique em executar
+                <p className="editorial-byline mt-0.5 text-xs">
+                  Selecione uma etapa, ajuste seus parâmetros e execute acima da dobra
                 </p>
               </div>
-              {isRunning && (
+              <div className="flex shrink-0 items-center gap-2">
+                {isRunning ? (
+                  <button
+                    type="button"
+                    onClick={() => void onCancelPipeline()}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/15 px-2.5 py-1.5 text-xs font-medium text-[#e49691] transition-colors hover:bg-status-err/25"
+                  >
+                    <Square className="h-3 w-3 fill-current" />
+                    <span>Cancelar Execução</span>
+                  </button>
+                ) : null}
                 <button
                   type="button"
-                  onClick={() => void onCancelPipeline()}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/15 px-2.5 py-1.5 text-xs font-medium text-[#e49691] transition-colors hover:bg-status-err/25"
+                  disabled={
+                    isRunning || triggeringStep !== null || hasNumericErrors
+                  }
+                  onClick={() => void handleTrigger(selectedStep)}
+                  title={
+                    isRunning
+                      ? "Aguarde a execução atual terminar ou cancele."
+                      : hasNumericErrors
+                        ? "Corrija os valores numéricos inválidos para habilitar."
+                        : selectedStepConfig.description
+                  }
+                  className="inline-flex items-center gap-2 rounded-[var(--radius-control)] bg-ink-primary px-3.5 py-1.5 text-xs font-semibold text-canvas transition-opacity hover:opacity-92 disabled:cursor-not-allowed disabled:opacity-45"
                 >
-                  <Square className="h-3 w-3 fill-current" />
-                  <span>Cancelar Execução</span>
+                  {triggeringStep === selectedStep ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Play className="h-3 w-3 fill-current" />
+                  )}
+                  <span>Executar {selectedStepConfig.label}</span>
                 </button>
-              )}
+              </div>
             </div>
 
             {triggerError && (
@@ -795,236 +879,212 @@ export function DashboardPage({
               </div>
             )}
 
-            {/* Step selection cards */}
-            <div
-              className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3"
-              role="group"
-              aria-label="Selecionar etapa do pipeline"
-            >
-              {STEP_CONFIGS.map((cfg) => {
-                const Icon = cfg.icon;
-                const selected = selectedStep === cfg.step;
-                const busyThis =
-                  triggeringStep === cfg.step ||
-                  (isRunning && pipeline?.active?.step === cfg.step);
+            {/* Anchored contiguous tabular step grid + attached parameter panel */}
+            <div className="border border-hairline bg-surface-1">
+              <div
+                className="grid grid-cols-1 gap-px bg-hairline sm:grid-cols-2 lg:grid-cols-3"
+                role="group"
+                aria-label="Selecionar etapa do pipeline"
+              >
+                {STEP_CONFIGS.map((cfg) => {
+                  const Icon = cfg.icon;
+                  const selected = selectedStep === cfg.step;
+                  const busyThis =
+                    triggeringStep === cfg.step ||
+                    (isRunning && pipeline?.active?.step === cfg.step);
 
-                return (
-                  <button
-                    key={cfg.step}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => {
-                      setSelectedStep(cfg.step);
-                      setTriggerError(null);
-                    }}
-                    className={`flex flex-col items-start justify-between rounded-[var(--radius-card)] border p-3.5 text-left transition-all ${
-                      selected
-                        ? "border-accent bg-accent-subtle/80 text-ink-primary ring-2 ring-accent/45"
-                        : "border-hairline bg-surface-1 text-ink-primary hover:border-hairline-strong hover:bg-surface-2"
-                    }`}
-                  >
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        {busyThis ? (
-                          <Loader2 className="h-4 w-4 animate-spin text-accent" />
-                        ) : (
-                          <Icon
-                            className={`h-4 w-4 ${
-                              selected ? "text-accent" : "text-ink-secondary"
-                            }`}
-                          />
+                  return (
+                    <button
+                      key={cfg.step}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => {
+                        setSelectedStep(cfg.step);
+                        setTriggerError(null);
+                      }}
+                      className={`relative flex flex-col items-start justify-between border-l-2 p-3 text-left transition-colors ${
+                        selected
+                          ? "border-l-accent bg-surface-2 text-ink-primary"
+                          : "border-l-transparent bg-surface-1 text-ink-primary hover:bg-surface-2/60"
+                      }`}
+                    >
+                      <div className="flex w-full items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          {busyThis ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+                          ) : (
+                            <Icon
+                              className={`h-3.5 w-3.5 ${
+                                selected ? "text-accent" : "text-ink-muted"
+                              }`}
+                            />
+                          )}
+                          <span className="text-xs font-semibold">
+                            {cfg.label}
+                          </span>
+                        </div>
+                        {selected && (
+                          <span
+                            aria-label="Etapa selecionada"
+                            className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] bg-accent text-canvas"
+                          >
+                            <Check className="h-2.5 w-2.5 stroke-[3]" />
+                          </span>
                         )}
-                        <span className="text-xs font-semibold">
-                          {cfg.label}
-                        </span>
                       </div>
-                      {selected ? (
-                        <span
-                          aria-label="Etapa selecionada"
-                          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-accent text-canvas"
-                        >
-                          <Check className="h-2.5 w-2.5 stroke-[3]" />
-                        </span>
-                      ) : (
-                        <span className="h-4 w-4 shrink-0 rounded-full border border-hairline-strong" />
-                      )}
-                    </div>
-                    <span className="mt-1.5 font-mono text-[10px] text-ink-muted">
-                      {cfg.step}
-                    </span>
-                    <span className="mt-1 text-[11px] leading-snug text-ink-secondary">
-                      {cfg.description}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Dedicated per-step parameter & execution panel */}
-            <div
-              className="rounded-[var(--radius-card)] border border-hairline bg-surface-1"
-              aria-label={`Parâmetros de ${selectedStepConfig.label}`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline px-4 py-3">
-                <div className="flex items-center gap-2">
-                  <SlidersHorizontal className="h-3.5 w-3.5 text-accent" />
-                  <span className="text-xs font-semibold text-ink-primary">
-                    Parâmetros — {selectedStepConfig.label}
-                  </span>
-                  <span className="rounded-[var(--radius-control)] border border-hairline bg-canvas px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-                    {selectedStepConfig.step}
-                  </span>
-                </div>
-                <span className="text-[11px] text-ink-muted">
-                  Campos vazios usam o padrão do .env
-                </span>
+                      <span className="mt-1 font-mono text-[10px] text-ink-muted">
+                        {cfg.step}
+                      </span>
+                      <span className="mt-1 text-[11px] leading-snug text-ink-secondary">
+                        {cfg.description}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
 
-              <div className="space-y-4 px-4 py-4">
-                {selectedStep === "ingest" && (
-                  <div className="space-y-3">
+              {/* Dedicated per-step parameter panel anchored directly below */}
+              <div
+                className="border-t border-hairline bg-surface-1"
+                aria-label={`Parâmetros de ${selectedStepConfig.label}`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-surface-2/40 px-4 py-2.5">
+                  <div className="flex items-center gap-2">
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-accent" />
+                    <span className="text-xs font-semibold text-ink-primary">
+                      Parâmetros — {selectedStepConfig.label}
+                    </span>
+                    <span className="rounded-[var(--radius-control)] border border-hairline bg-canvas px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                      {selectedStepConfig.step}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-ink-muted">
+                    {hasNumericErrors
+                      ? "Corrija os valores fora dos limites para executar."
+                      : "Campos vazios usam o padrão do .env"}
+                  </span>
+                </div>
+
+                <div className="space-y-4 px-4 py-4">
+                  {selectedStep === "ingest" && (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        {renderNumericField("max_emails")}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {renderMarkAsReadCheckbox()}
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedStep === "fetch-jd" && (
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      {renderNumericField("max_emails")}
+                      {renderNumericField("max_jobs")}
+                      {renderHeadlessField()}
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {renderMarkAsReadCheckbox()}
+                  )}
+
+                  {selectedStep === "triage" && (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {renderNumericField("max_jobs")}
+                      {renderNumericField("concurrency")}
                     </div>
-                  </div>
-                )}
+                  )}
 
-                {selectedStep === "fetch-jd" && (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {renderNumericField("max_jobs")}
-                    {renderHeadlessField()}
-                  </div>
-                )}
-
-                {selectedStep === "triage" && (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {renderNumericField("max_jobs")}
-                    {renderNumericField("concurrency")}
-                  </div>
-                )}
-
-                {selectedStep === "build-cv" && (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {renderNumericField("max_jobs")}
-                  </div>
-                )}
-
-                {selectedStep === "apply" && (
-                  <div className="space-y-3">
+                  {selectedStep === "build-cv" && (
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       {renderNumericField("max_jobs")}
                     </div>
-                    <div className="flex flex-wrap gap-2">
-                      {(
-                        [
-                          ["dry_run", "dry_run (simulação)", dryRun, setDryRun],
-                          ["auto_submit", "auto_submit (envio automático)", autoSubmit, setAutoSubmit],
-                          ["retry_hitl", "retry_hitl", retryHitl, setRetryHitl],
-                          ["retry_errors", "retry_errors", retryErrors, setRetryErrors],
-                        ] as const
-                      ).map(([key, label, checked, setter]) => (
-                        <label
-                          key={key}
-                          className={`inline-flex cursor-pointer select-none items-center gap-2 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-xs transition-colors ${
-                            checked
-                              ? key === "auto_submit"
-                                ? "border-status-warn/50 bg-status-warn/15 text-status-warn"
-                                : "border-accent/40 bg-accent-subtle text-ink-primary"
-                              : "border-hairline bg-canvas text-ink-secondary hover:border-hairline-strong"
-                          } ${isRunning ? "pointer-events-none opacity-50" : ""}`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) => setter(e.target.checked)}
-                            disabled={isRunning}
-                            className="h-3.5 w-3.5"
-                          />
-                          <span className="font-mono text-[11px]">{label}</span>
-                        </label>
-                      ))}
-                    </div>
-                    {autoSubmit && (
-                      <div
-                        role="alert"
-                        className="flex items-start gap-2 rounded-[var(--radius-control)] border border-status-warn/40 bg-status-warn/12 px-3 py-2 text-[11.5px] text-status-warn"
-                      >
-                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        <span>
-                          Atenção: com <code className="font-mono">auto_submit</code>{" "}
-                          ativado, o agente enviará candidaturas automaticamente sem
-                          pausar para revisão humana final.
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                )}
+                  )}
 
-                {selectedStep === "pipeline" && (
-                  <div className="space-y-4">
-                    <div className="space-y-2.5">
-                      <div className="text-[10.5px] font-medium uppercase tracking-wider text-ink-muted">
-                        Ingestão de E-mails (ingest)
-                      </div>
+                  {selectedStep === "apply" && (
+                    <div className="space-y-3">
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        {renderNumericField("max_emails")}
-                        <div className="flex items-center pt-1 sm:pt-5">
-                          {renderMarkAsReadCheckbox()}
+                        {renderNumericField("max_jobs")}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {(
+                          [
+                            ["dry_run", "dry_run (simulação)", dryRun, setDryRun],
+                            ["auto_submit", "auto_submit (envio automático)", autoSubmit, setAutoSubmit],
+                            ["retry_hitl", "retry_hitl", retryHitl, setRetryHitl],
+                            ["retry_errors", "retry_errors", retryErrors, setRetryErrors],
+                          ] as const
+                        ).map(([key, label, checked, setter]) => (
+                          <label
+                            key={key}
+                            className={`inline-flex cursor-pointer select-none items-center gap-2 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-xs transition-colors ${
+                              checked
+                                ? key === "auto_submit"
+                                  ? "border-status-warn/50 bg-status-warn/15 text-status-warn"
+                                  : "border-accent/40 bg-accent-subtle text-ink-primary"
+                                : "border-hairline bg-canvas text-ink-secondary hover:border-hairline-strong"
+                            } ${isRunning ? "pointer-events-none opacity-50" : ""}`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => setter(e.target.checked)}
+                              disabled={isRunning}
+                              className="h-3.5 w-3.5"
+                            />
+                            <span className="font-mono text-[11px]">{label}</span>
+                          </label>
+                        ))}
+                      </div>
+                      {autoSubmit && (
+                        <div
+                          role="alert"
+                          className="flex items-start gap-2 rounded-[var(--radius-control)] border border-status-warn/40 bg-status-warn/12 px-3 py-2 text-[11.5px] text-status-warn"
+                        >
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            Atenção: com <code className="font-mono">auto_submit</code>{" "}
+                            ativado, o agente enviará candidaturas automaticamente sem
+                            pausar para revisão humana final.
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {selectedStep === "pipeline" && (
+                    <div className="space-y-4">
+                      <div className="space-y-2.5">
+                        <div className="text-[10.5px] font-medium uppercase tracking-wider text-ink-muted">
+                          Ingestão de E-mails (ingest)
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          {renderNumericField("max_emails")}
+                          <div className="flex items-center pt-1 sm:pt-5">
+                            {renderMarkAsReadCheckbox()}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2.5 border-t border-hairline pt-3.5">
+                        <div className="text-[10.5px] font-medium uppercase tracking-wider text-ink-muted">
+                          Coleta de JDs, Triagem e Geração de CVs (fetch-jd → triage → build-cv)
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                          {renderNumericField("max_jobs")}
+                          {renderHeadlessField()}
+                          {renderNumericField("concurrency")}
                         </div>
                       </div>
                     </div>
-
-                    <div className="space-y-2.5 border-t border-hairline pt-3.5">
-                      <div className="text-[10.5px] font-medium uppercase tracking-wider text-ink-muted">
-                        Coleta de JDs, Triagem e Geração de CVs (fetch-jd → triage → build-cv)
-                      </div>
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                        {renderNumericField("max_jobs")}
-                        {renderHeadlessField()}
-                        {renderNumericField("concurrency")}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Primary submit action */}
-                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline pt-3.5">
-                  <span className="text-[11px] text-ink-muted">
-                    {isRunning
-                      ? "Aguarde a execução atual terminar ou cancele acima."
-                      : hasNumericErrors
-                        ? "Corrija os valores numéricos inválidos para habilitar."
-                        : selectedStepConfig.description}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={
-                      isRunning || triggeringStep !== null || hasNumericErrors
-                    }
-                    onClick={() => void handleTrigger(selectedStep)}
-                    className="inline-flex items-center gap-2 rounded-[var(--radius-control)] bg-ink-primary px-4 py-2 text-xs font-semibold text-canvas transition-opacity hover:opacity-92 disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    {triggeringStep === selectedStep ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Play className="h-3.5 w-3.5 fill-current" />
-                    )}
-                    <span>Executar {selectedStepConfig.label}</span>
-                  </button>
+                  )}
                 </div>
               </div>
             </div>
           </div>
 
           {/* Last Run Report / Persisted Session Fallback */}
-          <div className="flex flex-col space-y-4 xl:col-span-5 xl:border-l xl:border-hairline xl:pl-7">
+          <div className="editorial-rule flex flex-col space-y-4 xl:col-span-5 xl:border-l xl:border-hairline xl:pl-7">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Activity className="h-4 w-4 text-accent" />
-                <h2 className="font-editorial text-lg font-medium text-ink-primary">
+                <h2 className="editorial-headline text-xl text-ink-primary">
                   Última Execução &amp; Relatório
                 </h2>
               </div>
