@@ -756,8 +756,8 @@ export function DashboardPage({
           })()}
 
           {/* Zone 1: Active Flow + Zone 2: Archive/Exceptions */}
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-            <div className="grid flex-1 grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 lg:grid-cols-6">
+          <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
+            <div className="grid min-w-0 flex-1 grid-cols-2 gap-x-3 gap-y-3 sm:grid-cols-3 xl:grid-cols-6">
               {ACTIVE_FUNNEL_STATUSES.map((status) => {
                 const meta = JOB_STATUS_META[status];
                 const count = counts?.[status] ?? 0;
@@ -770,9 +770,9 @@ export function DashboardPage({
                     type="button"
                     onClick={() => onNavigateToJobs(status)}
                     title={`${meta.label} (${status}): ${meta.description}`}
-                    className="group flex flex-col items-start rounded-[var(--radius-control)] px-2 py-1.5 text-left transition-colors hover:bg-surface-1"
+                    className="group flex min-w-0 flex-col items-start overflow-hidden rounded-[var(--radius-control)] px-2 py-1.5 text-left transition-colors hover:bg-surface-1"
                   >
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex w-full min-w-0 items-center gap-1.5">
                       <span
                         className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`}
                       />
@@ -794,7 +794,7 @@ export function DashboardPage({
             </div>
 
             {/* Archive / Exceptions compact links */}
-            <div className="flex flex-wrap items-center gap-2 border-t border-hairline pt-3 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-0">
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-hairline pt-3 xl:border-l xl:border-t-0 xl:pl-5 xl:pt-0">
               <span className="text-[10.5px] font-medium uppercase tracking-wider text-ink-muted">
                 Arquivo
               </span>
@@ -827,8 +827,8 @@ export function DashboardPage({
         <section className="grid grid-cols-1 gap-8 xl:grid-cols-12">
           {/* Disparar Etapas */}
           <div className="editorial-rule-accent space-y-4 xl:col-span-7">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0">
+            <div className="flex flex-wrap items-start justify-between gap-3 sm:flex-nowrap">
+              <div className="min-w-0 flex-1">
                 <h2 className="editorial-headline text-xl text-ink-primary">
                   Disparar Etapas
                 </h2>
