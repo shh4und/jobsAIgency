@@ -233,7 +233,8 @@ ATS_PLAYBOOKS: dict[str, ATSPlaybook] = {
             "  2. `resume-selection`: `cdp('DOM.setFileInputFiles', backendNodeId=<file_id>, files=[abs_pdf])` → confirme o rádio do novo `.pdf` → `Continuar`.\n"
             "  3. `questions`: campos numéricos/salário (`#number-input-*`) exigem INTEIRO sem vírgula nem ponto (ex.: `3500`, nunca `3500,00`); "
             "comboboxes customizados renderizam opções em portal como **`[role=\"menuitemcheckbox\"]`** (NÃO `[role=\"option\"]`).\n"
-            "  4. `review-module`: aguarde `wait_for_network_idle()` pois `'Enviar sua candidatura'` inicia `disabled` por 1-2s. Ignore rodapé passivo reCAPTCHA."
+            "  4. `review-module`: aguarde `wait_for_network_idle()` pois `'Enviar sua candidatura'` inicia `disabled` por 1-2s. "
+            "Ignore rodapé passivo reCAPTCHA e, com `auto_submit=True`, ignore o aviso padrão de Termos/Privacidade/transmissão do Indeed/Glassdoor acima do botão de envio."
         ),
         already_applied_markers=(
             "você se candidatou",
@@ -311,9 +312,12 @@ ATS_PLAYBOOKS: dict[str, ATSPlaybook] = {
             "Se cair em `/candidates/not-found` ou `'Ops! Não encontramos a página'` / 404, chame `mark_job_expired`.\n"
             "- Em `'Dados adicionais'`, os 2 rádios (indicação / funcionário atual) já vêm marcados `'Não'`; confira com "
             "`perfil.json`/`fixed_answers` e avance com `'Salvar e continuar'` (sem HITL desnecessário).\n"
+            "- Em `'Perguntas criadas pela empresa'`, se os controles já vierem pré-preenchidos e `disabled` (respostas "
+            "travadas de candidaturas anteriores na mesma empresa) e `'Salvar e continuar'` estiver habilitado, clique em "
+            "`'Salvar e continuar'` para avançar normalmente (sem acionar HITL por causa dos campos travados).\n"
             "- Na etapa `'Apresente-se!'`, priorize clicar em `'Personalizar a minha candidatura'` / `'Personalizar candidatura'` "
-            "para redigir apresentação curta e verídica baseada no `perfil.json` + JD ANTES de chamar `request_human_review` "
-            "(NUNCA clique em `'Finalizar candidatura'` quando `auto_submit=False`)."
+            "para redigir apresentação curta e verídica baseada no `perfil.json` + JD: com `auto_submit=True`, avance e clique em "
+            "`'Finalizar candidatura'`; com `auto_submit=False`, chame `request_human_review` antes de `'Finalizar candidatura'`."
         ),
         already_applied_markers=(
             "acompanhar candidatura",
@@ -408,9 +412,14 @@ ATS_PLAYBOOKS: dict[str, ATSPlaybook] = {
         confirmation_markers=(
             "candidatura enviada com sucesso",
             "sua candidatura foi enviada",
+            "sua candidatura está registrada",
+            "candidatura registrada",
+            "/candidatura-confirmada/",
         ),
         fresh_submission_markers=(
             "candidatura enviada",
+            "sua candidatura está registrada",
+            "/candidatura-confirmada/",
             "você já se candidatou a esta vaga",
         ),
         session_cookies_hint=("JBSID",),

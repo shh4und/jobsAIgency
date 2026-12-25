@@ -927,11 +927,21 @@ class TestPhase4TelemetryExtraction(unittest.IsolatedAsyncioTestCase):
                 "strict_constraints": StrictConstraints(
                     forbidden_actions=[
                         "criar contas novas em plataformas sem aprovação humana",
+                        "aceitar termos que impliquem custo ou exclusividade",
                         "enviar a candidatura final sem status HITL aprovado",
                         "resolver CAPTCHA por terceiros",
                     ],
                     require_human_review_for=[
+                        "pretensão salarial fora do intervalo minimum/target",
                         "perguntas sobre diversidade, deficiência, raça, gênero ou orientação",
+                        "declarações legais, termos de consentimento e antecedentes",
+                        "testes técnicos (live coding / desafios de código)",
+                        "upload de documentos além do CV gerado",
+                    ],
+                    rules=[
+                        "Use EXCLUSIVAMENTE os dados deste arquivo; nunca invente.",
+                        "Em perguntas sim/não sem correspondência em fixed_answers ou no perfil, não responda: sinalize HITL.",
+                        "Se a vaga exigir requisito eliminatório ausente no perfil, interrompa e marque a vaga para revisão.",
                     ],
                 )
             }
@@ -948,14 +958,62 @@ class TestPhase4TelemetryExtraction(unittest.IsolatedAsyncioTestCase):
                 pdf_path=pdf,
             )
             prompt_auto = build_application_prompt(job, profile, auto_submit=True)
+            # Trava genérica de envio e itens permissivos removidos do JSON em auto_submit=True
             self.assertNotIn("enviar a candidatura final sem status HITL aprovado", prompt_auto)
+            self.assertNotIn("declarações legais, termos de consentimento e antecedentes", prompt_auto)
+            self.assertNotIn("perguntas sobre diversidade, deficiência, raça, gênero ou orientação", prompt_auto)
+            self.assertNotIn("pretensão salarial fora do intervalo minimum/target", prompt_auto)
+            self.assertNotIn("Se a vaga exigir requisito eliminatório ausente no perfil", prompt_auto)
+            self.assertNotIn("Em perguntas sim/não sem correspondência em fixed_answers", prompt_auto)
+            self.assertNotIn("mantendo `auto_submit=False`", prompt_auto)
+            # Travas rígidas permanecem intactas
             self.assertIn("criar contas novas em plataformas sem aprovação humana", prompt_auto)
-            self.assertIn("perguntas sobre diversidade", prompt_auto)
-            self.assertIn("com precedência sobre a exigência padrão", prompt_auto)
+            self.assertIn("aceitar termos que impliquem custo ou exclusividade", prompt_auto)
+            self.assertIn("testes técnicos (live coding / desafios de código)", prompt_auto)
+            self.assertIn("upload de documentos além do CV gerado", prompt_auto)
+            self.assertIn("modo permissivo com precedência", prompt_auto)
 
+            # auto_submit=False preserva 100% do modo seguro restritivo
             prompt_safe = build_application_prompt(job, profile, auto_submit=False)
             self.assertIn("enviar a candidatura final sem status HITL aprovado", prompt_safe)
+            self.assertIn("declarações legais, termos de consentimento e antecedentes", prompt_safe)
+            self.assertIn("perguntas sobre diversidade, deficiência, raça, gênero ou orientação", prompt_safe)
+            self.assertIn("Se a vaga exigir requisito eliminatório ausente no perfil", prompt_safe)
             self.assertIn("NÃO envie", prompt_safe)
+
+    def test_jobbol_confirmation_markers_and_gupy_disabled_playbook(self) -> None:
+        from src.agent.applicator import detect_submission_confirmation
+        from src.agent.ats_playbooks import get_ats_playbook
+
+        # Confirmação real do Jobbol (FLAR Consulting / Protocolo 2735325)
+        self.assertIsNotNone(
+            detect_submission_confirmation(
+                {
+                    "url": "https://www.jobbol.com.br/candidatura-confirmada/230618/3243",
+                    "title": "Candidatura enviada · Desenvolvedor AWS e Python | Jobbol",
+                    "visible_text": "CANDIDATURA ENVIADA PROTOCOLO 2735325 Sua candidatura está registrada.",
+                }
+            )
+        )
+        # Detecção mesmo quando apenas a URL de confirmação está disponível
+        self.assertEqual(
+            detect_submission_confirmation(
+                {
+                    "url": "https://www.jobbol.com.br/candidatura-confirmada/230618/3243",
+                    "title": "",
+                    "visible_text": "",
+                }
+            ),
+            "/candidatura-confirmada/",
+        )
+        gupy_pb = get_ats_playbook("https://vemprabip.gupy.io/candidates/applications/1/steps/2/curriculum")
+        assert gupy_pb is not None
+        self.assertIn("disabled", gupy_pb.playbook_text)
+        self.assertIn("Salvar e continuar", gupy_pb.playbook_text)
+
+        smart_pb = get_ats_playbook("https://smartapply.indeed.com/beta/indeedapply/form/review-module")
+        assert smart_pb is not None
+        self.assertIn("Termos/Privacidade", smart_pb.playbook_text)
 
     async def test_guard_snapshot_cdp_screenshot_fallback_when_hidden_tab(self) -> None:
         import base64

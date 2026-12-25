@@ -180,6 +180,7 @@ _BASE_SUBMISSION_CONFIRMATION_MARKERS: tuple[str, ...] = (
     "você se candidatou a esta vaga",
     "você se candidatou em",
     "sua candidatura foi registrada",
+    "sua candidatura está registrada",
     "candidatura recebida",
     "your application was sent",
     "your application has been submitted",
@@ -989,15 +990,17 @@ def _extract_run_telemetry(
 
 
 def detect_submission_confirmation(page_catalog: dict[str, Any] | None) -> str | None:
-    """Detecta banner/confirmação explícita (EN + PT-BR) de que a candidatura atual foi enviada."""
+    """Detecta banner/confirmação explícita (EN + PT-BR, texto, título ou URL) de envio concluído."""
     if not isinstance(page_catalog, dict):
         return None
     visible_text = str(page_catalog.get("visible_text") or "")
-    if not visible_text:
+    title = str(page_catalog.get("title") or "")
+    url = str(page_catalog.get("url") or "")
+    if not visible_text and not title and not url:
         return None
-    head = " ".join(visible_text[:2000].split()).casefold()
+    haystack = " ".join(f"{title} {visible_text[:2000]} {url}".split()).casefold()
     for marker in _SUBMISSION_CONFIRMATION_MARKERS:
-        if marker in head:
+        if marker in haystack:
             return marker
     return None
 
@@ -2124,7 +2127,12 @@ class ApplicationReport:
         return asdict(self)
 
 
-def _format_profile_hints(profile: CandidateProfile, *, usd_brl_fallback_rate: float = 5.5) -> str:
+def _format_profile_hints(
+    profile: CandidateProfile,
+    *,
+    usd_brl_fallback_rate: float = 5.5,
+    auto_submit: bool = False,
+) -> str:
     """Gera resumo explícito de salário BRL/USD, GPA e perguntas dissertativas base."""
     sal = profile.salary
     rate = sal.usd_brl_rate or usd_brl_fallback_rate
@@ -2154,10 +2162,16 @@ def _format_profile_hints(profile: CandidateProfile, *, usd_brl_fallback_rate: f
             )
 
     if profile.open_questions:
-        lines.append(
-            "- Perguntas dissertativas comuns: você PODE adaptar de forma verídica as respostas base em `open_questions` "
-            "(combinadas com `experience` e `projects`), mantendo `auto_submit=False` para revisão humana antes do envio final."
-        )
+        if auto_submit:
+            lines.append(
+                "- Perguntas dissertativas comuns: você PODE adaptar de forma verídica as respostas base em `open_questions` "
+                "(combinadas com `experience` e `projects`) e concluir o envio normalmente em `auto_submit=True`."
+            )
+        else:
+            lines.append(
+                "- Perguntas dissertativas comuns: você PODE adaptar de forma verídica as respostas base em `open_questions` "
+                "(combinadas com `experience` e `projects`), mantendo `auto_submit=False` para revisão humana antes do envio final."
+            )
     return "\n".join(lines)
 
 
@@ -2187,36 +2201,82 @@ _AUTO_SUBMIT_FORBIDDEN_ACTION_RE = re.compile(
     re.IGNORECASE,
 )
 
+_AUTO_SUBMIT_RELAXED_HITL_RE = re.compile(
+    r"(?:"
+    r"declara[cç][oõ]es\s+legais|termos\s+de\s+consentimento|antecedentes"
+    r"|diversidade|defici[eê]ncia|ra[cç]a|g[eê]nero|orienta[cç][aã]o"
+    r"|pretens[aã]o\s+salarial\s+fora\s+do\s+intervalo"
+    r")",
+    re.IGNORECASE,
+)
+
+_AUTO_SUBMIT_RELAXED_RULE_RE = re.compile(
+    r"(?:"
+    r"requisito\s+eliminat[oó]rio\s+ausente\s+no\s+perfil"
+    r"|perguntas\s+sim/n[aã]o\s+sem\s+correspond[eê]ncia\s+em\s+fixed_answers"
+    r")",
+    re.IGNORECASE,
+)
+
 
 def _adapt_profile_payload_for_auto_submit(
     profile_payload: dict[str, Any],
     *,
     auto_submit: bool,
 ) -> dict[str, Any]:
-    """Remove a proibição genérica de envio sem HITL do payload quando ``auto_submit=True``.
+    """Afrouxa travas de revisão em ``strict_constraints`` quando ``auto_submit=True``.
 
-    Mantém intactas todas as demais ``forbidden_actions`` (criar conta, pagar/exclusividade,
-    resolver CAPTCHA) e toda a lista ``require_human_review_for`` (diversidade/EEO, termos
-    legais, perguntas abertas inéditas, campos obrigatórios ausentes).
+    Remove a proibição genérica de envio sem HITL, bloqueios rotineiros que impedem o envio
+    automático (avisos de termos/privacidade/consentimento padrão, perguntas EEO/diversidade,
+    faixas salariais pré-travadas) e regras de re-triagem da JD que conflitam com ``CV_READY``.
+    Mantém intactas as travas rígidas de segurança (não criar contas, não aceitar custo ou
+    exclusividade, não resolver CAPTCHA por terceiros, não fabricar ``never_claim_skills``).
     """
     if not auto_submit:
         return profile_payload
     constraints = profile_payload.get("strict_constraints")
     if not isinstance(constraints, dict):
         return profile_payload
+
+    adapted_constraints = dict(constraints)
+    changed = False
+
     forbidden = constraints.get("forbidden_actions")
-    if not isinstance(forbidden, list):
-        return profile_payload
-    filtered = [
-        item
-        for item in forbidden
-        if not (isinstance(item, str) and _AUTO_SUBMIT_FORBIDDEN_ACTION_RE.search(item))
-    ]
-    if len(filtered) == len(forbidden):
+    if isinstance(forbidden, list):
+        filtered_forbidden = [
+            item
+            for item in forbidden
+            if not (isinstance(item, str) and _AUTO_SUBMIT_FORBIDDEN_ACTION_RE.search(item))
+        ]
+        if len(filtered_forbidden) != len(forbidden):
+            adapted_constraints["forbidden_actions"] = filtered_forbidden
+            changed = True
+
+    require_hitl = constraints.get("require_human_review_for")
+    if isinstance(require_hitl, list):
+        filtered_hitl = [
+            item
+            for item in require_hitl
+            if not (isinstance(item, str) and _AUTO_SUBMIT_RELAXED_HITL_RE.search(item))
+        ]
+        if len(filtered_hitl) != len(require_hitl):
+            adapted_constraints["require_human_review_for"] = filtered_hitl
+            changed = True
+
+    rules = constraints.get("rules")
+    if isinstance(rules, list):
+        filtered_rules = [
+            item
+            for item in rules
+            if not (isinstance(item, str) and _AUTO_SUBMIT_RELAXED_RULE_RE.search(item))
+        ]
+        if len(filtered_rules) != len(rules):
+            adapted_constraints["rules"] = filtered_rules
+            changed = True
+
+    if not changed:
         return profile_payload
     adapted = dict(profile_payload)
-    adapted_constraints = dict(constraints)
-    adapted_constraints["forbidden_actions"] = filtered
     adapted["strict_constraints"] = adapted_constraints
     return adapted
 
@@ -2240,7 +2300,11 @@ def build_application_prompt(
         auto_submit=auto_submit,
     )
     profile_json = json.dumps(profile_payload, ensure_ascii=False, indent=2)
-    derived_hints = _format_profile_hints(profile, usd_brl_fallback_rate=usd_brl_fallback_rate)
+    derived_hints = _format_profile_hints(
+        profile,
+        usd_brl_fallback_rate=usd_brl_fallback_rate,
+        auto_submit=auto_submit,
+    )
     saved_answers_block = _format_saved_answers_block(saved_answers)
     saved_answers_section = f"{saved_answers_block}\n\n" if saved_answers_block else ""
 
@@ -2254,13 +2318,30 @@ def build_application_prompt(
     )
 
     submit_rule = (
-        "Como `auto_submit=True` está ativo (com precedência sobre a exigência padrão de "
-        "revisão final para formulários completos), se você preencheu TODOS os campos "
-        "obrigatórios com dados verificados do perfil e NÃO há nenhum item de "
-        "`require_human_review_for` (perguntas abertas sem resposta aprovada, diversidade/EEO, "
-        "declarações legais/consentimento, pretensão fora do intervalo ou campo obrigatório "
-        "sem resposta), clique no botão final de envio/submissão, aguarde a confirmação na "
-        "página e encerre com `finish`."
+        "Como `auto_submit=True` está ativo (modo permissivo com precedência sobre a exigência "
+        "padrão de revisão final), seu objetivo é CONCLUIR E ENVIAR a candidatura: ao preencher "
+        "os campos obrigatórios, clique no botão final de envio/submissão, aguarde a confirmação "
+        "na página e encerre com `finish`.\n"
+        "     • NÃO acione HITL em `auto_submit=True` por: (i) avisos/rodapés ou checkboxes "
+        "padrão de Termos de Uso, Política de Privacidade, LGPD, transmissão/processamento de "
+        "dados ou política padrão de background check; (ii) perguntas de diversidade/EEO/gênero/"
+        "raça/deficiência/veterano (use `diversity` do perfil ou escolha 'Prefiro não informar'/"
+        "'Prefer not to say'/'Decline to self-identify', ou deixe em branco se opcional); "
+        "(iii) campos opcionais sem valor no perfil (ex.: `Preferred First Name` → use primeiro "
+        "nome se obrigatório, senão deixe em branco; `School` sem opção exata → deixe em branco "
+        "se opcional ou escolha 'Other'/'Outro'); (iv) perguntas sim/não ou numéricas inferíveis "
+        "do perfil (ex.: trabalhou antes na empresa → 'Não'; parentes na empresa → 'Não'; anos "
+        "em tecnologia ausente do perfil → '0'/'Não', sem jamais afirmar posse de "
+        "`never_claim_skills`); (v) faixas fechadas aproximadas (escolha a opção verídica mais "
+        "próxima sem exagerar acima do perfil) ou campos já pré-preenchidos e `disabled` pela "
+        "plataforma; (vi) abreviação/caixa alta do nome na conta da plataforma ou texto extraído "
+        "do PDF já fornecido (NUNCA re-trie a vaga nem rejeite o PDF).\n"
+        "     • Em `auto_submit=True`, pare em `request_human_review` SOMENTE em bloqueios reais: "
+        "CAPTCHA/anti-bot interativo, login ausente/criação de conta, teste técnico, termos que "
+        "exijam pagamento/exclusividade, vaga presencial em cidade fora de `onsite_cities` "
+        "(quando `willing_to_relocate=false`), ou campo obrigatório impossível de responder "
+        "veridicamente (ex.: CPF obrigatório ausente, upload de documento extra além do CV, ou "
+        "pergunta dissertativa obrigatória totalmente inédita sem base em `open_questions`/memória)."
         if auto_submit
         else "Como `auto_submit=False` (modo padrão seguro), ao alcançar a tela final de "
         "revisão ou antes de clicar no botão definitivo de envio/submissão da candidatura, "
