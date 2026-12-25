@@ -1,9 +1,21 @@
-import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Loader2, Minus, Plus } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Loader2, Maximize2, Minus, Plus } from "lucide-react";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+const MIN_FIT_SCALE = 0.5;
+const MAX_FIT_SCALE = 2.5;
+const MIN_MANUAL_SCALE = 0.5;
+const MAX_MANUAL_SCALE = 3.0;
+const HORIZONTAL_PADDING_PX = 24;
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+export type PdfZoomMode = "fit-width" | "custom";
 
 interface PdfViewerProps {
   /** URL of the PDF (served by the local backend). */
@@ -17,17 +29,56 @@ interface PdfViewerProps {
 /**
  * Renders a PDF with pdf.js onto canvases.
  *
- * The system WebView (WebKitGTK on Linux) has no built-in PDF viewer, so an
- * `<iframe src="*.pdf">` stays blank; rendering via pdf.js works everywhere.
+ * Defaults to automatic `fit-width` scaling observed via ResizeObserver so the
+ * resume never clips horizontally inside split-pane workspaces.
  */
-export function PdfViewer({ url, className = "h-[560px]", fill = false }: PdfViewerProps) {
+export function PdfViewer({
+  url,
+  className = "h-[560px]",
+  fill = false,
+}: PdfViewerProps) {
+  const scrollHostRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [doc, setDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
   const [pageCount, setPageCount] = useState(0);
-  const [scale, setScale] = useState(1.2);
+  const [basePageWidth, setBasePageWidth] = useState<number | null>(null);
+  const [containerWidth, setContainerWidth] = useState<number>(0);
+  const [zoomMode, setZoomMode] = useState<PdfZoomMode>("fit-width");
+  const [customScale, setCustomScale] = useState(1.0);
 
+  // Observe available viewport width for automatic fit-width calculation
+  useEffect(() => {
+    const host = scrollHostRef.current;
+    if (!host) return;
+
+    const updateWidth = (width: number) => {
+      const rounded = Math.floor(width);
+      setContainerWidth((prev) => (Math.abs(prev - rounded) >= 2 ? rounded : prev));
+    };
+
+    updateWidth(host.clientWidth);
+
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const measured =
+        entry.contentRect?.width && entry.contentRect.width > 0
+          ? entry.contentRect.width
+          : host.clientWidth;
+      updateWidth(measured);
+    });
+    observer.observe(host);
+
+    return () => observer.disconnect();
+  }, []);
+
+  // Load PDF document & measure natural width of first page at scale=1
   useEffect(() => {
     let cancelled = false;
     const abortController = new AbortController();
@@ -38,6 +89,7 @@ export function PdfViewer({ url, className = "h-[560px]", fill = false }: PdfVie
     }
     setDoc(null);
     setPageCount(0);
+    setBasePageWidth(null);
     setStatus("loading");
     setError(null);
 
@@ -65,6 +117,21 @@ export function PdfViewer({ url, className = "h-[560px]", fill = false }: PdfVie
           void loadingTask.destroy();
           return;
         }
+
+        let naturalWidth: number | null = null;
+        if (loadedDoc.numPages > 0) {
+          const firstPage = await loadedDoc.getPage(1);
+          if (cancelled) {
+            void loadingTask.destroy();
+            return;
+          }
+          const baseVp = firstPage.getViewport({ scale: 1 });
+          if (baseVp && Number.isFinite(baseVp.width) && baseVp.width > 0) {
+            naturalWidth = baseVp.width;
+          }
+        }
+
+        setBasePageWidth(naturalWidth);
         setPageCount(loadedDoc.numPages);
         setDoc(loadedDoc);
       } catch (err) {
@@ -88,6 +155,17 @@ export function PdfViewer({ url, className = "h-[560px]", fill = false }: PdfVie
     };
   }, [url]);
 
+  const effectiveScale = useMemo(() => {
+    if (zoomMode === "custom") {
+      return customScale;
+    }
+    if (!basePageWidth || containerWidth <= HORIZONTAL_PADDING_PX) {
+      return 1.0;
+    }
+    const rawFit = (containerWidth - HORIZONTAL_PADDING_PX) / basePageWidth;
+    return Number(clamp(rawFit, MIN_FIT_SCALE, MAX_FIT_SCALE).toFixed(2));
+  }, [zoomMode, customScale, basePageWidth, containerWidth]);
+
   useEffect(() => {
     const container = containerRef.current;
     if (!doc || !container) return;
@@ -102,13 +180,13 @@ export function PdfViewer({ url, className = "h-[560px]", fill = false }: PdfVie
         for (let n = 1; n <= doc.numPages; n += 1) {
           const page = await doc.getPage(n);
           if (cancelled) return;
-          const viewport = page.getViewport({ scale });
+          const viewport = page.getViewport({ scale: effectiveScale });
           const canvas = document.createElement("canvas");
           canvas.width = Math.floor(viewport.width * ratio);
           canvas.height = Math.floor(viewport.height * ratio);
           canvas.style.width = `${Math.floor(viewport.width)}px`;
           canvas.style.height = `${Math.floor(viewport.height)}px`;
-          canvas.className = "mx-auto mb-3 block rounded shadow-lg bg-white";
+          canvas.className = "mx-auto mb-3 block rounded-[1px] shadow-md bg-white";
           container.appendChild(canvas);
           const ctx = canvas.getContext("2d");
           if (!ctx) continue;
@@ -140,12 +218,27 @@ export function PdfViewer({ url, className = "h-[560px]", fill = false }: PdfVie
       activeRenderTask?.cancel?.();
       container.innerHTML = "";
     };
-  }, [doc, scale]);
+  }, [doc, effectiveScale]);
+
+  function handleStepZoom(delta: number) {
+    const base = zoomMode === "fit-width" ? effectiveScale : customScale;
+    const next = Number(
+      clamp(base + delta, MIN_MANUAL_SCALE, MAX_MANUAL_SCALE).toFixed(2),
+    );
+    setZoomMode("custom");
+    setCustomScale(next);
+  }
+
+  function handleFitWidth() {
+    setZoomMode("fit-width");
+  }
 
   return (
     <div
       data-testid="pdf-viewer"
       data-pdf-url={url}
+      data-zoom-mode={zoomMode}
+      data-scale={effectiveScale.toFixed(2)}
       className={`flex min-h-0 flex-col ${fill ? "flex-1" : ""}`}
     >
       <div className="flex items-center justify-end gap-1.5 border-b border-hairline bg-surface-1 px-3 py-1.5">
@@ -156,25 +249,44 @@ export function PdfViewer({ url, className = "h-[560px]", fill = false }: PdfVie
         )}
         <button
           type="button"
-          onClick={() => setScale((s) => Math.max(0.6, +(s - 0.2).toFixed(1)))}
+          onClick={handleFitWidth}
+          aria-pressed={zoomMode === "fit-width"}
+          title="Ajustar à largura disponível"
+          className={`inline-flex items-center gap-1 rounded-[var(--radius-control)] border px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+            zoomMode === "fit-width"
+              ? "border-accent/50 bg-accent-subtle text-accent"
+              : "border-hairline bg-surface-2 text-ink-secondary hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary"
+          }`}
+        >
+          <Maximize2 className="h-2.5 w-2.5" />
+          <span>Ajustar</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => handleStepZoom(-0.15)}
+          aria-label="Diminuir zoom"
           className="rounded-[var(--radius-control)] border border-hairline bg-surface-2 p-1 text-ink-secondary transition-colors hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary"
           title="Diminuir zoom"
         >
           <Minus className="h-3 w-3" />
         </button>
         <span className="tabular-nums-mono w-10 text-center text-[10.5px] text-ink-secondary">
-          {Math.round(scale * 100)}%
+          {Math.round(effectiveScale * 100)}%
         </span>
         <button
           type="button"
-          onClick={() => setScale((s) => Math.min(3, +(s + 0.2).toFixed(1)))}
+          onClick={() => handleStepZoom(0.15)}
+          aria-label="Aumentar zoom"
           className="rounded-[var(--radius-control)] border border-hairline bg-surface-2 p-1 text-ink-secondary transition-colors hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary"
           title="Aumentar zoom"
         >
           <Plus className="h-3 w-3" />
         </button>
       </div>
-      <div className={`relative overflow-auto bg-surface-2 p-3 ${className}`}>
+      <div
+        ref={scrollHostRef}
+        className={`relative overflow-auto bg-surface-2 p-3 ${className}`}
+      >
         {status === "loading" && (
           <div className="absolute inset-0 flex items-center justify-center gap-2 text-xs text-ink-secondary">
             <Loader2 className="h-4 w-4 animate-spin text-accent" />

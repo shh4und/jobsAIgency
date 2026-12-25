@@ -564,7 +564,7 @@ describe("Desktop UI rendering smoke tests", () => {
       }),
     );
 
-    fireEvent.click(screen.getByText("Marcar APPLIED"));
+    fireEvent.click(screen.getByText("Confirmar envio"));
     await waitFor(() => {
       expect(apiMock.updateJobStatus).toHaveBeenCalledWith("job-hitl-1", {
         status: "APPLIED",
@@ -573,7 +573,7 @@ describe("Desktop UI rendering smoke tests", () => {
       expect(onSummaryChanged).toHaveBeenCalled();
     });
 
-    fireEvent.click(screen.getByText("Reenviar (Apply --retry-hitl)"));
+    fireEvent.click(screen.getByText("Retentar agente"));
     await waitFor(() => {
       expect(onRunApplyRetryHitl).toHaveBeenCalledWith("job-hitl-1");
     });
