@@ -61,19 +61,18 @@ export function TopBar({
   const isRunning = Boolean(pipeline?.running && pipeline.active);
   const activeTask = pipeline?.active ?? null;
 
-  // Contextual header: avoid duplicating "Rodar Pipeline" on Dashboard (has its own stage trigger)
-  // and omit pipeline trigger on non-operational views (Sessions, Settings).
-  const showQuickPipelineAction =
-    activeView === "jobs" || activeView === "hitl";
+  // Editorial hierarchy: quick "Rodar Pipeline" trigger lives exclusively on Dashboard.
+  // Active execution indicator & Cancel remain globally visible on every view.
+  const showQuickPipelineAction = activeView === "dashboard";
 
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-canvas px-5">
+    <header className="flex h-16 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-canvas/95 px-6">
       {/* Left: Editorial View title */}
       <div className="min-w-0">
-        <h1 className="font-editorial truncate text-[21px] font-medium leading-tight tracking-tight text-ink-primary">
+        <h1 className="editorial-headline truncate text-[26px] text-ink-primary lg:text-[30px]">
           {viewInfo.title}
         </h1>
-        <p className="hidden truncate text-[11.5px] text-ink-secondary sm:block">
+        <p className="editorial-byline mt-0.5 hidden truncate text-[12.5px] leading-snug sm:block">
           {viewInfo.subtitle}
         </p>
       </div>

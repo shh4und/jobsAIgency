@@ -45,9 +45,10 @@
   --font-sans: "Inter Variable", "Inter", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono Variable", "JetBrains Mono", "IBM Plex Mono", ui-monospace, monospace;
 
-  /* Raios contidos */
-  --radius-card: 6px;
-  --radius-control: 4px;
+  /* Raios contidos (Identidade Editorial) */
+  --radius-card: 2px;
+  --radius-control: 2px;
+  --radius-structural: 0px;
 }
 
 :root {
@@ -223,6 +224,67 @@
 .editorial-prose {
   max-width: 65ch;
   line-height: 1.65;
+}
+
+@layer components {
+  .editorial-rule {
+    position: relative;
+    border-top: 2px solid var(--color-ink-primary);
+    padding-top: 0.75rem;
+  }
+
+  .editorial-rule::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 2px;
+    height: 1px;
+    background-color: var(--color-hairline-strong);
+    pointer-events: none;
+  }
+
+  .editorial-rule-accent {
+    position: relative;
+    border-top: 2px solid var(--color-accent);
+    padding-top: 0.75rem;
+  }
+
+  .editorial-rule-accent::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 2px;
+    height: 1px;
+    background-color: var(--color-hairline-strong);
+    pointer-events: none;
+  }
+
+  .editorial-grid {
+    border-top: 1px solid var(--color-hairline);
+    border-bottom: 1px solid var(--color-hairline);
+    background-color: var(--color-surface-1);
+  }
+
+  .editorial-headline {
+    font-family: var(--font-editorial);
+    font-weight: 400;
+    letter-spacing: -0.025em;
+    line-height: 1.1;
+  }
+
+  .editorial-byline {
+    font-family: var(--font-editorial);
+    font-style: italic;
+    color: var(--color-ink-secondary);
+  }
+
+  .surface-grain {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128' viewBox='0 0 128 128'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='128' height='128' filter='url(%23g)' opacity='0.025'/%3E%3C/svg%3E");
+    background-repeat: repeat;
+    background-size: 128px 128px;
+  }
 }
 
 .panel-surface {

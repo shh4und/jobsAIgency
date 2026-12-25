@@ -10,7 +10,6 @@ import {
   ScrollText,
   Settings,
   ShieldAlert,
-  Terminal,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import type { BackendSidecarStatus } from "../lib/types";
@@ -27,18 +26,19 @@ export type NavView =
 
 interface NavItem {
   id: NavView;
+  folio: string;
   label: string;
   icon: ComponentType<{ className?: string }>;
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { id: "jobs", label: "Vagas", icon: Briefcase },
-  { id: "hitl", label: "Revisão HITL", icon: ShieldAlert },
-  { id: "questions", label: "Perguntas / Q&A", icon: MessageSquareText },
-  { id: "sessions", label: "Sessões & Logs", icon: ScrollText },
-  { id: "costs", label: "Custos & Créditos", icon: Coins },
-  { id: "settings", label: "Configurações", icon: Settings },
+  { id: "dashboard", folio: "01", label: "Dashboard", icon: LayoutDashboard },
+  { id: "jobs", folio: "02", label: "Vagas", icon: Briefcase },
+  { id: "hitl", folio: "03", label: "Revisão HITL", icon: ShieldAlert },
+  { id: "questions", folio: "04", label: "Perguntas / Q&A", icon: MessageSquareText },
+  { id: "sessions", folio: "05", label: "Sessões & Logs", icon: ScrollText },
+  { id: "costs", folio: "06", label: "Custos & Créditos", icon: Coins },
+  { id: "settings", folio: "07", label: "Configurações", icon: Settings },
 ];
 
 export interface SidebarProps {
@@ -125,11 +125,13 @@ export function Sidebar({
   }, [popoverOpen]);
 
   return (
-    <aside className="flex h-full w-[224px] shrink-0 select-none flex-col border-r border-hairline bg-surface-1">
+    <aside className="surface-grain flex h-full w-[228px] shrink-0 select-none flex-col border-r border-hairline bg-surface-1">
       {/* Brand header */}
-      <div className="flex h-14 items-center gap-2.5 border-b border-hairline px-4">
-        <div className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 text-accent">
-          <Terminal className="h-3.5 w-3.5" />
+      <div className="flex h-16 items-center gap-3 border-b border-hairline px-4">
+        <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-[2px] border border-accent/60 bg-surface-2">
+          <span className="font-editorial italic text-[15px] leading-none tracking-tight text-ink-primary">
+            JA<span className="text-accent">.</span>
+          </span>
           {pipelineRunning && (
             <span
               className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-accent ring-2 ring-surface-1 animate-pulse"
@@ -138,17 +140,14 @@ export function Sidebar({
           )}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className="font-editorial truncate text-[16px] font-medium leading-none tracking-tight text-ink-primary">
-              Jobs AI-gency
-            </span>
-            <span className="rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1 py-0.5 font-mono text-[9px] text-ink-muted">
-              {inTauri ? "APP" : "WEB"}
-            </span>
+          <div className="font-editorial truncate text-[17px] font-normal leading-none tracking-[-0.02em] text-ink-primary">
+            Jobs AI-gency
           </div>
-          <p className="mt-0.5 truncate text-[10.5px] text-ink-muted">
-            Automação &amp; Revisão
-          </p>
+          <div className="mt-1.5 border-t border-hairline/80 pt-1">
+            <p className="editorial-byline truncate text-[11px] leading-none">
+              Mesa de Operações
+            </p>
+          </div>
         </div>
       </div>
 
@@ -157,8 +156,8 @@ export function Sidebar({
         className="flex-1 space-y-0.5 overflow-y-auto px-2.5 py-3.5"
         aria-label="Principal"
       >
-        <div className="px-2 pb-1.5 text-[10px] font-medium uppercase tracking-[0.08em] text-ink-muted">
-          Navegação
+        <div className="px-2 pb-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-ink-muted">
+          Índice
         </div>
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
@@ -168,7 +167,7 @@ export function Sidebar({
               key={item.id}
               type="button"
               onClick={() => onSelectView(item.id)}
-              className={`group relative flex w-full items-center gap-2.5 rounded-[var(--radius-control)] px-2.5 py-2 text-left text-[13px] font-medium transition-colors ${
+              className={`group relative flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-2 text-left text-[13px] font-medium transition-colors ${
                 isActive
                   ? "bg-surface-2 text-ink-primary"
                   : "text-ink-secondary hover:bg-surface-2/60 hover:text-ink-primary"
@@ -176,12 +175,20 @@ export function Sidebar({
             >
               {isActive && (
                 <span
-                  className="absolute bottom-1.5 left-0 top-1.5 w-[2px] rounded-r bg-accent"
+                  className="absolute bottom-1.5 left-0 top-1.5 w-[2px] bg-accent"
                   aria-hidden="true"
                 />
               )}
+              <span
+                aria-hidden="true"
+                className={`tabular-nums-mono w-4 shrink-0 text-[10px] ${
+                  isActive ? "text-accent" : "text-ink-muted/80"
+                }`}
+              >
+                {item.folio}
+              </span>
               <Icon
-                className={`h-4 w-4 shrink-0 transition-colors ${
+                className={`h-3.5 w-3.5 shrink-0 transition-colors ${
                   isActive
                     ? "text-accent"
                     : "text-ink-muted group-hover:text-ink-secondary"
@@ -196,7 +203,7 @@ export function Sidebar({
               )}
 
               {item.id === "questions" && pendingQuestionsCount > 0 && (
-                <span className="tabular-nums-mono inline-flex min-w-5 items-center justify-center rounded-[var(--radius-control)] border border-status-info/35 bg-status-info/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#9bb8d4]">
+                <span className="tabular-nums-mono inline-flex min-w-5 items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium leading-none text-ink-secondary">
                   {pendingQuestionsCount}
                 </span>
               )}

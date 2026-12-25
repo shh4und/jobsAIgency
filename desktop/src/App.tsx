@@ -526,7 +526,7 @@ export default function App() {
     selectedSessionId ?? pipeline?.active?.session_id ?? null;
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-canvas text-ink-primary">
+    <div className="surface-grain flex h-full w-full overflow-hidden bg-canvas text-ink-primary">
       <Sidebar
         activeView={activeView}
         onSelectView={setActiveView}
