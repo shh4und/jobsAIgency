@@ -15,6 +15,7 @@ import {
   Globe,
   KeyRound,
   Mail,
+  Palette,
   Play,
   Plus,
   RefreshCw,
@@ -30,6 +31,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
+import { AppearanceSettingsTab } from "../components/AppearanceSettingsTab";
 import { CopyableText } from "../components/CopyableText";
 import { Select } from "../components/Select";
 import {
@@ -55,7 +57,7 @@ import type {
   WorkModel,
 } from "@/lib/types";
 
-export type SettingsTab = "accounts" | "env" | "profile";
+export type SettingsTab = "accounts" | "appearance" | "env" | "profile";
 
 export interface SettingsPageProps {
   onLaunchBrowser?: (url: string) => Promise<void>;
@@ -1474,6 +1476,19 @@ export function SettingsPage({
 
           <button
             type="button"
+            onClick={() => setActiveTab("appearance")}
+            className={`inline-flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs font-medium transition ${
+              activeTab === "appearance"
+                ? "border-accent text-ink-primary"
+                : "border-transparent text-ink-secondary hover:text-ink-primary"
+            }`}
+          >
+            <Palette className="h-3.5 w-3.5" />
+            <span>Aparência</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab("env")}
             className={`inline-flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs font-medium transition ${
               activeTab === "env"
@@ -1516,6 +1531,11 @@ export function SettingsPage({
 
       {/* Tab Body */}
       <div className="min-h-0 flex-1 overflow-y-auto p-5">
+        {/* ================================================================= */}
+        {/* ABA: APARÊNCIA                                                    */}
+        {/* ================================================================= */}
+        {activeTab === "appearance" && <AppearanceSettingsTab />}
+
         {/* ================================================================= */}
         {/* ABA 1: CONTAS & SERVIÇOS                                          */}
         {/* ================================================================= */}

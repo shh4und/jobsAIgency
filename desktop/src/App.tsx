@@ -4,6 +4,7 @@ import { LiveLogDrawer, type LiveLogEntry } from "./components/LiveLogDrawer";
 import { Sidebar, type NavView } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { ApiError, api } from "./lib/api";
+import { useAppearance } from "./lib/appearance";
 import {
   getBackendStatus,
   isTauri,
@@ -517,17 +518,24 @@ export default function App() {
     [],
   );
 
-  // Global keyboard shortcut: Ctrl+` toggles LiveLogDrawer
+  const { prefs: appearance, toggleSidebar } = useAppearance();
+
+  // Global keyboard shortcuts: Ctrl+` toggles LiveLogDrawer, Ctrl+B toggles Sidebar
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === "`" || e.code === "Backquote")) {
         e.preventDefault();
         setLogDrawerOpen((open) => !open);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleSidebar();
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [toggleSidebar]);
 
   const hitlCount = summary?.counts.HITL_PENDING ?? 0;
   const pendingQuestionsCount = summary?.pending_questions ?? 0;
@@ -549,6 +557,8 @@ export default function App() {
         restartingBackend={restartingBackend}
         pipelineRunning={Boolean(pipeline?.running)}
         launchingBrowser={launchingBrowser}
+        collapsed={appearance.sidebarCollapsed}
+        onToggleCollapsed={toggleSidebar}
         onRestartBackend={() => void handleRestartBackend()}
         onLaunchChromium={() => void handleLaunchBrowser().catch(() => {})}
       />

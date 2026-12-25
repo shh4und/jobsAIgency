@@ -30,7 +30,7 @@ const VIEW_META: Record<NavView, { title: string; subtitle: string }> = {
   },
   settings: {
     title: "Configurações",
-    subtitle: "Contas, saúde dos serviços, variáveis .env e perfil.json",
+    subtitle: "Contas, aparência, saúde dos serviços, variáveis .env e perfil.json",
   },
 };
 

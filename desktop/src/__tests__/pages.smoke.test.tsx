@@ -662,6 +662,14 @@ describe("Desktop UI rendering smoke tests", () => {
       expect(apiMock.getAccountsStatus).toHaveBeenCalled();
       expect(screen.getByText("OpenRouter & Modelos")).toBeTruthy();
     });
+
+    // Ctrl+B toggles collapsible Sidebar rail
+    const aside = document.querySelector("aside");
+    expect(aside?.getAttribute("data-collapsed")).toBe("false");
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    expect(aside?.getAttribute("data-collapsed")).toBe("true");
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    expect(aside?.getAttribute("data-collapsed")).toBe("false");
   });
 
   it("renders JobsPage with copyable URL/ID, Chromium PDF routing, PdfViewer, and custom Select", async () => {
