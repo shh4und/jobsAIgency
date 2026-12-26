@@ -285,21 +285,19 @@ Subida via `uv run main.py serve` (padrão `127.0.0.1:8788`), expõe **32 rotas 
 
 ## 4. Revisão Crítica — Gaps Arquiteturais e Dívidas Técnicas Remanescentes
 
-Grande parte das dívidas listadas na `v0.1.1` já foi resolvida até a `v0.2.5` (playbooks modulares para 13 ATSs, telemetria consolidada de custos no SQLite + `CostsPage`, controles start/stop/restart para serviços locais `:8787/:8000/:3000`, roteamento bilíngue PT/EN de currículos master, re-exportação de PDF sem re-tailoring e preflight CDP de sessão). Os pontos abaixo permanecem abertos:
+Grande parte das dívidas listadas na `v0.1.1` já foi resolvida até a `v0.2.5` (playbooks modulares para 13 ATSs, telemetria consolidada de custos no SQLite + `CostsPage`, controles start/stop/restart para serviços locais `:8787/:8000/:3000`, roteamento bilíngue PT/EN de currículos master, re-exportação de PDF sem re-tailoring e preflight CDP de sessão). O app Python é executado diretamente do checkout com `uv run main.py`; o projeto não é empacotado como módulo instalável. Os pontos abaixo permanecem abertos:
 
-1. **Entrypoint `[project.scripts]` em [pyproject.toml](../pyproject.toml):**
-   - `pyproject.toml` ainda declara `job-agent = "job_agent:main"`, embora o ponto de entrada efetivo seja `main.py` (`uv run main.py`).
-2. **Dependência direta implícita (`pillow`) em [pyproject.toml](../pyproject.toml):**
+1. **Dependência direta implícita (`pillow`) em [pyproject.toml](../pyproject.toml):**
    - `starlette`, `uvicorn` e `websockets` já estão declarados explicitamente, mas `src/llm/jev_client.py` ainda depende de `PIL` (`Pillow`) apenas de forma transitiva via `uv.lock`.
-3. **Templates de onboarding versionados ausentes:**
+2. **Templates de onboarding versionados ausentes:**
    - `.env`, `data/perfil.json` e `credentials.json` são ignorados pelo Git, mas ainda não há `.env.example` nem `data/perfil.example.json` versionados para acelerar setup de novos ambientes.
-4. **Qualidade contínua e automação (CI/Lint/Types):**
+3. **Qualidade contínua e automação (CI/Lint/Types):**
    - Ainda não há workflow de CI (GitHub Actions) nem configuração padronizada de `ruff` e `mypy`/`pyright` no repositório.
-5. **Empacotamento distribuível do app Tauri (`tauri build`):**
+4. **Empacotamento distribuível do app Tauri (`tauri build`):**
    - Hoje o `sidecar.rs` resolve o código-fonte do projeto Python no workspace (`main.py` + `.venv`/`uv`); distribuição standalone (`.AppImage`/`.deb`/`.msi`/`.dmg`) exigirá empacotar ou provisionar o runtime Python + Chromium de forma autônoma.
-6. **Intervenção humana concorrente durante o `apply`:**
+5. **Intervenção humana concorrente durante o `apply`:**
    - Embora `detect_submission_confirmation` reconcilie submissões concluídas ao final da execução, intervenções manuais *durante* passos intermediários do agente ainda dependem de pausa HITL ou cancelamento explícito.
-7. **Telemetria anônima do `browser-use`:**
+6. **Telemetria anônima do `browser-use`:**
    - Avaliar definir `ANONYMIZED_TELEMETRY=false` por padrão antes de importar `browser_use` para silenciar telemetria externa em ambientes locais.
 
 ---
