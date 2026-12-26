@@ -28,9 +28,13 @@ const VIEW_META: Record<NavView, { title: string; subtitle: string }> = {
     title: "Custos & Créditos",
     subtitle: "Consumo de LLM por etapa, modelo e período + saldo OpenRouter",
   },
+  profile: {
+    title: "Perfil",
+    subtitle: "Dados do candidato, stack, experiências, diversidade e regras (data/perfil.json)",
+  },
   settings: {
     title: "Configurações",
-    subtitle: "Contas, aparência, saúde dos serviços, variáveis .env e perfil.json",
+    subtitle: "Contas, aparência, saúde dos serviços e variáveis .env",
   },
 };
 

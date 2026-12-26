@@ -601,28 +601,35 @@ describe("Desktop UI rendering smoke tests", () => {
     });
   });
 
-  it("renders SettingsPage tabs (Contas & Serviços, .env, Perfil)", async () => {
-    render(<SettingsPage onLaunchBrowser={vi.fn(async () => undefined)} />);
+  it("renders SettingsPage tabs (Contas & Serviços, Aparência, .env) and delegates Perfil link", async () => {
+    const onNavigateToProfile = vi.fn();
+    render(
+      <SettingsPage
+        onLaunchBrowser={vi.fn(async () => undefined)}
+        onNavigateToProfile={onNavigateToProfile}
+      />,
+    );
 
     await waitFor(() => {
       expect(screen.getByText("OpenRouter & Modelos")).toBeTruthy();
       expect(screen.getByText("http://127.0.0.1:8787/health")).toBeTruthy();
     });
 
+    // Profile is no longer a tab inside SettingsPage (moved to Sidebar)
+    expect(screen.queryByRole("button", { name: /^Perfil$/ })).toBeNull();
+
+    // Link in Accounts card delegates to Sidebar Profile view
+    fireEvent.click(screen.getByRole("button", { name: /Abrir editor de perfil/i }));
+    expect(onNavigateToProfile).toHaveBeenCalledTimes(1);
+
     // Switch to .env settings tab
     fireEvent.click(screen.getByText("Configurações (.env)"));
     await waitFor(() => {
       expect(screen.getByDisplayValue("deepseek/deepseek-chat")).toBeTruthy();
     });
-
-    // Switch to Profile tab
-    fireEvent.click(screen.getByRole("button", { name: /^Perfil$/ }));
-    await waitFor(() => {
-      expect(screen.getByDisplayValue("Ana Silva")).toBeTruthy();
-    });
   });
 
-  it("renders App shell, handles WS hitl_pending toast, and navigates views", async () => {
+  it("renders App shell, handles WS hitl_pending toast, and navigates views including Sidebar Perfil", async () => {
     render(<App />);
 
     await waitFor(() => {
@@ -654,6 +661,13 @@ describe("Desktop UI rendering smoke tests", () => {
       expect(apiMock.launchBrowser).toHaveBeenCalledWith({
         url: "https://www.linkedin.com/jobs/",
       });
+    });
+
+    // Navigate to Perfil directly via Sidebar
+    fireEvent.click(screen.getByRole("button", { name: /Perfil/i }));
+    await waitFor(() => {
+      expect(apiMock.getProfile).toHaveBeenCalled();
+      expect(screen.getByDisplayValue("Ana Silva")).toBeTruthy();
     });
 
     // Navigate to Settings via Sidebar

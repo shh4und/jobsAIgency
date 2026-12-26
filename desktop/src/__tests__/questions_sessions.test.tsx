@@ -235,6 +235,18 @@ describe("Wave 4: SessionsPage UTC -> Local conversion & signal-focused log filt
     // Switching level filter to ALL reveals DEBUG line
     fireEvent.click(screen.getByRole("button", { name: /^ALL\b/i }));
     expect(screen.getByText("Detalhe debug interno")).toBeTruthy();
+
+    // Log timestamp & level pills use scale-safe ch/rem widths (never fixed px widths that overlap on larger font scale)
+    const infoBadges = screen.getAllByText("INFO");
+    const rowBadge = infoBadges.find((el) => el.className.includes("min-w-[5rem]"));
+    expect(rowBadge).toBeTruthy();
+    expect(rowBadge?.className).toContain("whitespace-nowrap");
+  });
+
+  it("formats multi-step sequence session headers cleanly", () => {
+    const parsed = formatSessionHeader("20261225_200000_ui_seq_ingest_fetch-jd_1234");
+    expect(parsed.isParsed).toBe(true);
+    expect(parsed.title).toContain("Sequência (ingest → fetch-jd)");
   });
 });
 
