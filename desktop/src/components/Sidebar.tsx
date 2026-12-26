@@ -12,6 +12,7 @@ import {
   ScrollText,
   Settings,
   ShieldAlert,
+  UserCheck,
 } from "lucide-react";
 import {
   useCallback,
@@ -32,6 +33,7 @@ export type NavView =
   | "questions"
   | "sessions"
   | "costs"
+  | "profile"
   | "settings";
 
 interface NavItem {
@@ -48,7 +50,8 @@ const NAV_ITEMS: NavItem[] = [
   { id: "questions", folio: "04", label: "Perguntas / Q&A", icon: MessageSquareText },
   { id: "sessions", folio: "05", label: "Sessões & Logs", icon: ScrollText },
   { id: "costs", folio: "06", label: "Custos & Créditos", icon: Coins },
-  { id: "settings", folio: "07", label: "Configurações", icon: Settings },
+  { id: "profile", folio: "07", label: "Perfil", icon: UserCheck },
+  { id: "settings", folio: "08", label: "Configurações", icon: Settings },
 ];
 
 export interface SidebarProps {

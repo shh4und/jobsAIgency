@@ -768,7 +768,7 @@ export function ProfileFormSections({
                   }))
                 }
                 placeholder="Tecnologia"
-                className={`sm:col-span-4 ${fieldClass()}`}
+                className={`sm:col-span-3 ${fieldClass()}`}
               />
               <input
                 type="number"
@@ -839,7 +839,7 @@ export function ProfileFormSections({
                 title="Último ano de uso"
                 className={`sm:col-span-2 font-mono ${fieldClass()}`}
               />
-              <label className="sm:col-span-1 inline-flex items-center gap-1 text-xs text-ink-secondary">
+              <label className="sm:col-span-2 inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-ink-secondary">
                 <input
                   type="checkbox"
                   checked={skill.professional}
@@ -855,7 +855,7 @@ export function ProfileFormSections({
                     }))
                   }
                 />
-                <span>Prof.</span>
+                <span>Profissional</span>
               </label>
               <button
                 type="button"

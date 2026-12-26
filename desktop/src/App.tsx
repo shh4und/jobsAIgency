@@ -30,6 +30,7 @@ import { CostsPage } from "./pages/CostsPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { HitlReviewPage } from "./pages/HitlReviewPage";
 import { JobsPage } from "./pages/JobsPage";
+import { ProfilePage } from "./pages/ProfilePage";
 import { QuestionsPage } from "./pages/QuestionsPage";
 import { SessionsPage } from "./pages/SessionsPage";
 import { SettingsPage, type SettingsTab } from "./pages/SettingsPage";
@@ -412,9 +413,15 @@ export default function App() {
       if (task.session_id) {
         setSelectedSessionId(task.session_id);
       }
+      const isSeq = Array.isArray(request.steps) && request.steps.length > 1;
+      const stepLabel = isSeq
+        ? request.steps!.join(" → ")
+        : (request.step ?? task.step);
       showToast({
         kind: "info",
-        title: `Etapa "${request.step}" iniciada`,
+        title: isSeq
+          ? `Sequência "${stepLabel}" iniciada`
+          : `Etapa "${stepLabel}" iniciada`,
       });
     },
     [showToast],
@@ -633,10 +640,13 @@ export default function App() {
             />
           )}
 
+          {activeView === "profile" && <ProfilePage />}
+
           {activeView === "settings" && (
             <SettingsPage
               initialTab={settingsInitialTab}
               onLaunchBrowser={(url: string) => handleLaunchBrowser(url)}
+              onNavigateToProfile={() => setActiveView("profile")}
             />
           )}
 

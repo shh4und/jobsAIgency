@@ -2718,10 +2718,21 @@ class ResumeMatcherBridge:
         repository: JobRepository,
         *,
         max_jobs: int | None = None,
+        job_id: str | None = None,
     ) -> ResumeBuildReport:
         started = time.perf_counter()
         report = ResumeBuildReport()
-        jobs = repository.list_by_status(JobStatus.TRIAGED_IN, limit=max_jobs)
+        if job_id is not None:
+            job = repository.get_job(job_id)
+            if job is None:
+                raise ValueError(f"Vaga não encontrada para build-cv: {job_id!r}")
+            if not (job.raw_jd or "").strip():
+                raise ValueError(
+                    f"Vaga {job_id!r} não possui descrição (raw_jd) para gerar currículo."
+                )
+            jobs = [job]
+        else:
+            jobs = repository.list_by_status(JobStatus.TRIAGED_IN, limit=max_jobs)
         report.jobs_pending = len(jobs)
         if not jobs:
             logger.info("nenhuma vaga TRIAGED_IN pendente de geração de CV")
@@ -2740,6 +2751,8 @@ class ResumeMatcherBridge:
         )
         seen_title_company: set[tuple[str, str]] = set()
         for existing_job in existing_processed:
+            if job_id is not None and existing_job.id == job_id:
+                continue
             t_key = _norm_company_key(
                 sanitize_headline_title(
                     existing_job.title,
@@ -2903,10 +2916,11 @@ async def build_resumes_for_triaged_jobs(
     repository: JobRepository,
     profile: CandidateProfile | None = None,
     max_jobs: int | None = None,
+    job_id: str | None = None,
 ) -> ResumeBuildReport:
     """Entry-point funcional da Fase 2.3."""
     bridge = ResumeMatcherBridge(settings, profile=profile)
     try:
-        return await bridge.run(repository, max_jobs=max_jobs)
+        return await bridge.run(repository, max_jobs=max_jobs, job_id=job_id)
     finally:
         await bridge.aclose()

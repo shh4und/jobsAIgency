@@ -10,20 +10,24 @@ import {
   Mail,
   Play,
   RefreshCw,
+  Search,
   Send,
   SlidersHorizontal,
   Sparkles,
   Square,
   TerminalSquare,
   Workflow,
+  X,
 } from "lucide-react";
 import type { ComponentType } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { EditorialJsonView } from "../components/EditorialJsonView";
 import { Select } from "../components/Select";
 import { JOB_STATUS_META } from "../components/StatusBadge";
 import { ApiError, api } from "../lib/api";
 import type {
+  AtomicPipelineStep,
+  JobRecord,
   JobStatus,
   PipelineRunRequest,
   PipelineStatusResponse,
@@ -84,6 +88,29 @@ const STEP_CONFIGS: StepConfig[] = [
 
 type HeadlessOption = "default" | "true" | "false";
 
+const ATOMIC_STEP_ORDER: readonly AtomicPipelineStep[] = [
+  "ingest",
+  "fetch-jd",
+  "triage",
+  "build-cv",
+  "apply",
+];
+
+const PIPELINE_ATOMIC_STEPS: readonly AtomicPipelineStep[] = [
+  "ingest",
+  "fetch-jd",
+  "triage",
+  "build-cv",
+];
+
+const STEP_PREFERRED_JOB_STATUSES: Record<AtomicPipelineStep, readonly JobStatus[]> = {
+  ingest: [],
+  "fetch-jd": ["NEW", "ERROR"],
+  triage: ["JD_FETCHED", "ERROR"],
+  "build-cv": ["TRIAGED_IN", "ERROR"],
+  apply: ["CV_READY", "HITL_PENDING", "ERROR"],
+};
+
 const STEP_NUMERIC_KEYS: Record<PipelineStep, Array<NumericLimit["key"]>> = {
   pipeline: ["max_emails", "max_jobs", "concurrency"],
   ingest: ["max_emails"],
@@ -92,6 +119,16 @@ const STEP_NUMERIC_KEYS: Record<PipelineStep, Array<NumericLimit["key"]>> = {
   "build-cv": ["max_jobs"],
   apply: ["max_jobs"],
 };
+
+function sortAtomicSteps(steps: AtomicPipelineStep[]): AtomicPipelineStep[] {
+  return [...steps].sort(
+    (a, b) => ATOMIC_STEP_ORDER.indexOf(a) - ATOMIC_STEP_ORDER.indexOf(b),
+  );
+}
+
+function getStepLabel(step: PipelineStep): string {
+  return STEP_CONFIGS.find((cfg) => cfg.step === step)?.label ?? step;
+}
 
 function parseHeadlessOption(value: HeadlessOption): boolean | null {
   if (value === "true") return true;
@@ -234,7 +271,7 @@ export function DashboardPage({
   onCancelPipeline,
   onRefresh,
 }: DashboardPageProps) {
-  const [selectedStep, setSelectedStep] = useState<PipelineStep>("pipeline");
+  const [selectedSteps, setSelectedSteps] = useState<PipelineStep[]>(["pipeline"]);
   const [maxEmails, setMaxEmails] = useState("");
   const [markAsRead, setMarkAsRead] = useState(true);
   const [maxJobs, setMaxJobs] = useState("");
@@ -245,7 +282,15 @@ export function DashboardPage({
   const [retryHitl, setRetryHitl] = useState(false);
   const [retryErrors, setRetryErrors] = useState(false);
 
-  const [triggeringStep, setTriggeringStep] = useState<PipelineStep | null>(null);
+  // Existing job selector state (for job_id-capable stages)
+  const [selectedJob, setSelectedJob] = useState<JobRecord | null>(null);
+  const [jobSearch, setJobSearch] = useState("");
+  const [jobPickerOpen, setJobPickerOpen] = useState(false);
+  const [availableJobs, setAvailableJobs] = useState<JobRecord[]>([]);
+  const [loadingJobs, setLoadingJobs] = useState(false);
+  const jobPickerRef = useRef<HTMLDivElement | null>(null);
+
+  const [triggering, setTriggering] = useState(false);
   const [triggerError, setTriggerError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [lastPersistedSession, setLastPersistedSession] =
@@ -253,8 +298,35 @@ export function DashboardPage({
   const [envSettings, setEnvSettings] = useState<PublicSettings | null>(null);
 
   const isRunning = Boolean(pipeline?.running);
-  const selectedStepConfig =
-    STEP_CONFIGS.find((cfg) => cfg.step === selectedStep) ?? STEP_CONFIGS[0];
+  const isPipelinePreset =
+    selectedSteps.length === 1 && selectedSteps[0] === "pipeline";
+  const effectiveAtomicSteps: AtomicPipelineStep[] = useMemo(() => {
+    if (isPipelinePreset) return [...PIPELINE_ATOMIC_STEPS];
+    return sortAtomicSteps(
+      selectedSteps.filter((s): s is AtomicPipelineStep => s !== "pipeline"),
+    );
+  }, [isPipelinePreset, selectedSteps]);
+
+  const isMultiSequence = !isPipelinePreset && effectiveAtomicSteps.length > 1;
+  const singleStep: PipelineStep | null =
+    isPipelinePreset
+      ? "pipeline"
+      : effectiveAtomicSteps.length === 1
+        ? effectiveAtomicSteps[0]
+        : null;
+  const singleStepConfig =
+    singleStep !== null
+      ? (STEP_CONFIGS.find((cfg) => cfg.step === singleStep) ?? STEP_CONFIGS[0])
+      : null;
+
+  const hasIngest = effectiveAtomicSteps.includes("ingest");
+  const hasFetchJd = effectiveAtomicSteps.includes("fetch-jd");
+  const hasTriage = effectiveAtomicSteps.includes("triage");
+  const hasBuildCv = effectiveAtomicSteps.includes("build-cv");
+  const hasApply = effectiveAtomicSteps.includes("apply");
+  const hasJobSteps = hasFetchJd || hasTriage || hasBuildCv || hasApply;
+  const supportsJobId = !isPipelinePreset && hasJobSteps && !hasIngest;
+  const effectiveJobId = supportsJobId ? selectedJob?.id ?? null : null;
 
   const numericFieldMap: Record<
     NumericLimit["key"],
@@ -285,10 +357,88 @@ export function DashboardPage({
     },
   };
 
-  const selectedNumericKeys = STEP_NUMERIC_KEYS[selectedStep];
+  const selectedNumericKeys = useMemo(() => {
+    const keys = new Set<NumericLimit["key"]>();
+    const sourceSteps: PipelineStep[] = isPipelinePreset
+      ? ["pipeline"]
+      : effectiveAtomicSteps;
+    for (const step of sourceSteps) {
+      for (const k of STEP_NUMERIC_KEYS[step]) {
+        if (k === "max_jobs" && effectiveJobId) continue;
+        keys.add(k);
+      }
+    }
+    return Array.from(keys);
+  }, [isPipelinePreset, effectiveAtomicSteps, effectiveJobId]);
+
   const hasNumericErrors = selectedNumericKeys.some(
     (key) => numericFieldMap[key].error !== null,
   );
+
+  // Close job picker dropdown when clicking outside
+  useEffect(() => {
+    if (!jobPickerOpen) return;
+    function handleOutsideClick(e: MouseEvent) {
+      if (
+        jobPickerRef.current &&
+        !jobPickerRef.current.contains(e.target as Node)
+      ) {
+        setJobPickerOpen(false);
+      }
+    }
+    window.addEventListener("mousedown", handleOutsideClick);
+    return () => window.removeEventListener("mousedown", handleOutsideClick);
+  }, [jobPickerOpen]);
+
+  // Fetch existing jobs when a job-targeted step is active and picker is opened or search changes
+  useEffect(() => {
+    if (!supportsJobId) {
+      setJobPickerOpen(false);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      if (!api.listJobs) return;
+      setLoadingJobs(true);
+      Promise.resolve(
+        api.listJobs(
+          {
+            q: jobSearch.trim() || undefined,
+            limit: 40,
+          },
+          controller.signal,
+        ),
+      )
+        .then((res) => {
+          if (!controller.signal.aborted && res?.items) {
+            setAvailableJobs(res.items);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setLoadingJobs(false);
+          }
+        });
+    }, jobSearch.trim() ? 180 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [supportsJobId, jobSearch, summary?.total_jobs]);
+
+  const sortedAvailableJobs = useMemo(() => {
+    const firstStep = effectiveAtomicSteps[0];
+    const preferred = firstStep ? STEP_PREFERRED_JOB_STATUSES[firstStep] : [];
+    if (preferred.length === 0) return availableJobs;
+    return [...availableJobs].sort((a, b) => {
+      const aIdx = preferred.indexOf(a.status);
+      const bIdx = preferred.indexOf(b.status);
+      const aRank = aIdx === -1 ? 99 : aIdx;
+      const bRank = bIdx === -1 ? 99 : bIdx;
+      return aRank - bRank;
+    });
+  }, [availableJobs, effectiveAtomicSteps]);
 
   const counts = summary?.counts;
   const totalJobs = summary?.total_jobs ?? 0;
@@ -341,66 +491,98 @@ export function DashboardPage({
     }
   }
 
-  function buildStepRequest(step: PipelineStep): PipelineRunRequest {
-    switch (step) {
-      case "ingest":
-        return {
-          step,
-          max_emails: parseOptionalInt(maxEmails),
-          mark_as_read: markAsRead,
-        };
-      case "fetch-jd":
-        return {
-          step,
-          max_jobs: parseOptionalInt(maxJobs),
-          headless: parseHeadlessOption(headlessOption),
-        };
-      case "triage":
-        return {
-          step,
-          max_jobs: parseOptionalInt(maxJobs),
-          concurrency: parseOptionalInt(concurrency),
-        };
-      case "build-cv":
-        return {
-          step,
-          max_jobs: parseOptionalInt(maxJobs),
-        };
-      case "apply":
-        return {
-          step,
-          max_jobs: parseOptionalInt(maxJobs),
-          dry_run: dryRun,
-          auto_submit: autoSubmit,
-          retry_hitl: retryHitl,
-          retry_errors: retryErrors,
-        };
-      case "pipeline":
-        return {
-          step,
-          max_emails: parseOptionalInt(maxEmails),
-          mark_as_read: markAsRead,
-          max_jobs: parseOptionalInt(maxJobs),
-          headless: parseHeadlessOption(headlessOption),
-          concurrency: parseOptionalInt(concurrency),
-        };
+  function handleToggleStep(step: PipelineStep) {
+    setTriggerError(null);
+    if (step === "pipeline") {
+      setSelectedSteps(["pipeline"]);
+      return;
+    }
+    setSelectedSteps((prev) => {
+      const prevIsPipeline = prev.length === 1 && prev[0] === "pipeline";
+      if (prevIsPipeline) {
+        return [step];
+      }
+      const currentAtomics = prev.filter(
+        (s): s is AtomicPipelineStep => s !== "pipeline",
+      );
+      if (currentAtomics.includes(step)) {
+        if (currentAtomics.length <= 1) {
+          return currentAtomics;
+        }
+        return currentAtomics.filter((s) => s !== step);
+      }
+      return sortAtomicSteps([...currentAtomics, step]);
+    });
+  }
+
+  function handleSelectExistingJob(job: JobRecord) {
+    setSelectedJob(job);
+    setJobSearch("");
+    setJobPickerOpen(false);
+    setTriggerError(null);
+    if (hasApply) {
+      if (job.status === "HITL_PENDING") {
+        setRetryHitl(true);
+      } else if (job.status === "ERROR") {
+        setRetryErrors(true);
+      }
     }
   }
 
-  async function handleTrigger(step: PipelineStep) {
+  function buildRunRequest(): PipelineRunRequest {
+    if (isPipelinePreset) {
+      return {
+        step: "pipeline",
+        max_emails: parseOptionalInt(maxEmails),
+        mark_as_read: markAsRead,
+        max_jobs: parseOptionalInt(maxJobs),
+        headless: parseHeadlessOption(headlessOption),
+        concurrency: parseOptionalInt(concurrency),
+      };
+    }
+
+    const req: PipelineRunRequest =
+      effectiveAtomicSteps.length === 1
+        ? { step: effectiveAtomicSteps[0] }
+        : { steps: [...effectiveAtomicSteps] };
+
+    if (hasIngest) {
+      req.max_emails = parseOptionalInt(maxEmails);
+      req.mark_as_read = markAsRead;
+    }
+    if (hasJobSteps) {
+      req.max_jobs = effectiveJobId ? null : parseOptionalInt(maxJobs);
+    }
+    if (hasFetchJd) {
+      req.headless = parseHeadlessOption(headlessOption);
+    }
+    if (hasTriage) {
+      req.concurrency = parseOptionalInt(concurrency);
+    }
+    if (hasApply) {
+      req.dry_run = dryRun;
+      req.auto_submit = autoSubmit;
+      req.retry_hitl = retryHitl;
+      req.retry_errors = retryErrors;
+    }
+    if (effectiveJobId) {
+      req.job_id = effectiveJobId;
+    }
+
+    return req;
+  }
+
+  async function handleTrigger() {
     setTriggerError(null);
-    const stepHasErrors = STEP_NUMERIC_KEYS[step].some(
-      (key) => numericFieldMap[key].error !== null,
-    );
-    if (stepHasErrors) {
+    if (hasNumericErrors) {
       setTriggerError(
         "Corrija os parâmetros numéricos fora dos limites antes de executar.",
       );
       return;
     }
-    setTriggeringStep(step);
+    setTriggering(true);
     try {
-      const request = buildStepRequest(step);
+      const request = buildRunRequest();
       await onRunStep(request);
     } catch (err) {
       const msg =
@@ -411,7 +593,7 @@ export function DashboardPage({
             : "Falha ao iniciar etapa.";
       setTriggerError(msg);
     } finally {
-      setTriggeringStep(null);
+      setTriggering(false);
     }
   }
 
@@ -420,7 +602,7 @@ export function DashboardPage({
       case "max_emails":
         return "Padrão: todos (sem limite)";
       case "max_jobs": {
-        if (selectedStep === "apply") {
+        if (singleStep === "apply") {
           const dailyLimit =
             envSettings?.MAX_DAILY_APPLICATIONS ??
             (maxDaily > 0 ? maxDaily : null);
@@ -439,6 +621,7 @@ export function DashboardPage({
 
   function renderNumericField(key: NumericLimit["key"]) {
     const { limit, value, setValue, error } = numericFieldMap[key];
+    const ignoredByJobId = key === "max_jobs" && Boolean(effectiveJobId);
     return (
       <label key={limit.key} className="block">
         <span className="mb-1 flex items-baseline justify-between gap-2">
@@ -457,21 +640,25 @@ export function DashboardPage({
           step={1}
           value={value}
           onChange={(e) => setValue(e.target.value)}
-          placeholder={getNumericPlaceholder(key)}
-          disabled={isRunning}
-          aria-invalid={error !== null}
+          placeholder={
+            ignoredByJobId ? "1 (vaga selecionada)" : getNumericPlaceholder(key)
+          }
+          disabled={isRunning || ignoredByJobId}
+          aria-invalid={!ignoredByJobId && error !== null}
           className={`tabular-nums-mono w-full rounded-[var(--radius-control)] border bg-canvas px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:outline-none disabled:opacity-50 ${
-            error
+            !ignoredByJobId && error
               ? "border-status-err/60 focus:border-status-err"
               : "border-hairline focus:border-accent"
           }`}
         />
         <span
           className={`mt-1 block text-[0.6875rem] ${
-            error ? "text-status-err-fg" : "text-ink-muted"
+            !ignoredByJobId && error ? "text-status-err-fg" : "text-ink-muted"
           }`}
         >
-          {error ?? `${limit.hint}.`}
+          {ignoredByJobId
+            ? "Ignorado quando um job_id específico está selecionado."
+            : (error ?? `${limit.hint}.`)}
         </span>
       </label>
     );
@@ -507,24 +694,178 @@ export function DashboardPage({
     );
   }
 
-  function renderMarkAsReadCheckbox() {
+  function renderMarkAsReadField() {
     return (
-      <label
-        className={`inline-flex cursor-pointer select-none items-center gap-2 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-xs transition-colors ${
-          markAsRead
-            ? "border-accent/40 bg-accent-subtle text-ink-primary"
-            : "border-hairline bg-canvas text-ink-secondary hover:border-hairline-strong"
-        } ${isRunning ? "pointer-events-none opacity-50" : ""}`}
-      >
-        <input
-          type="checkbox"
-          checked={markAsRead}
-          onChange={(e) => setMarkAsRead(e.target.checked)}
-          disabled={isRunning}
-          className="h-3.5 w-3.5"
-        />
-        <span>Marcar e-mails como lidos</span>
-      </label>
+      <div className="block">
+        <span className="mb-1 flex items-baseline justify-between gap-2">
+          <span className="font-mono text-xs text-ink-secondary">
+            mark_as_read
+          </span>
+          <span className="text-[0.6875rem] text-ink-muted">Gmail</span>
+        </span>
+        <label
+          className={`flex w-full cursor-pointer select-none items-center gap-2 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-xs transition-colors ${
+            markAsRead
+              ? "border-accent/40 bg-accent-subtle text-ink-primary"
+              : "border-hairline bg-canvas text-ink-secondary hover:border-hairline-strong"
+          } ${isRunning ? "pointer-events-none opacity-50" : ""}`}
+        >
+          <input
+            type="checkbox"
+            checked={markAsRead}
+            onChange={(e) => setMarkAsRead(e.target.checked)}
+            disabled={isRunning}
+            className="h-3.5 w-3.5 shrink-0"
+          />
+          <span>Marcar e-mails como lidos</span>
+        </label>
+        <span className="mt-1 block text-[0.6875rem] text-ink-muted">
+          Marca os alertas processados como lidos no Gmail.
+        </span>
+      </div>
+    );
+  }
+
+  function renderJobIdField() {
+    const firstStep = effectiveAtomicSteps[0];
+    const preferredStatuses = firstStep
+      ? STEP_PREFERRED_JOB_STATUSES[firstStep]
+      : [];
+
+    return (
+      <div ref={jobPickerRef} className="relative block">
+        <span className="mb-1 flex items-baseline justify-between gap-2">
+          <span className="font-mono text-xs text-ink-secondary">job_id</span>
+          <span className="text-[0.6875rem] text-ink-muted">
+            Opcional · apenas vagas existentes
+          </span>
+        </span>
+
+        {selectedJob ? (
+          <div className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent/45 bg-accent-subtle px-2.5 py-1.5 text-xs">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${JOB_STATUS_META[selectedJob.status].dotClass}`}
+              />
+              <span className="truncate font-medium text-ink-primary">
+                {selectedJob.title || "(sem título)"}
+              </span>
+              {selectedJob.company && (
+                <span className="hidden truncate text-ink-secondary sm:inline">
+                  · {selectedJob.company}
+                </span>
+              )}
+              <span className="shrink-0 rounded-[var(--radius-control)] border border-hairline bg-canvas px-1.5 py-0.5 font-mono text-[0.6875rem] text-ink-muted">
+                {selectedJob.id.slice(0, 12)}
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={() => setSelectedJob(null)}
+              aria-label="Limpar vaga selecionada"
+              className="shrink-0 rounded p-0.5 text-ink-muted transition-colors hover:bg-surface-2 hover:text-ink-primary disabled:opacity-50"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : (
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
+            <input
+              type="text"
+              value={jobSearch}
+              disabled={isRunning}
+              onFocus={() => setJobPickerOpen(true)}
+              onChange={(e) => {
+                setJobSearch(e.target.value);
+                setJobPickerOpen(true);
+              }}
+              aria-label="Selecionar vaga existente (job_id)"
+              placeholder="Buscar vaga existente por título, empresa ou job_id..."
+              className="w-full rounded-[var(--radius-control)] border border-hairline bg-canvas py-1.5 pl-8 pr-7 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none disabled:opacity-50"
+            />
+            {jobSearch && (
+              <button
+                type="button"
+                onClick={() => setJobSearch("")}
+                aria-label="Limpar busca de vaga"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            {jobPickerOpen && !isRunning && (
+              <div
+                role="listbox"
+                aria-label="Vagas existentes"
+                className="panel-elevated absolute left-0 right-0 z-20 mt-1 max-h-56 overflow-y-auto rounded-[var(--radius-control)] border border-hairline-strong bg-surface-1 py-1 shadow-xl"
+              >
+                {loadingJobs && sortedAvailableJobs.length === 0 ? (
+                  <div className="flex items-center gap-2 px-3 py-2 text-xs text-ink-muted">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Carregando vagas existentes...</span>
+                  </div>
+                ) : sortedAvailableJobs.length === 0 ? (
+                  <div className="px-3 py-2 text-xs text-ink-muted">
+                    Nenhuma vaga existente encontrada.
+                  </div>
+                ) : (
+                  sortedAvailableJobs.map((job) => {
+                    const meta = JOB_STATUS_META[job.status];
+                    const isPreferred = preferredStatuses.includes(job.status);
+                    return (
+                      <button
+                        key={job.id}
+                        type="button"
+                        role="option"
+                        aria-selected={false}
+                        onClick={() => handleSelectExistingJob(job)}
+                        className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors hover:bg-surface-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`}
+                            />
+                            <span className="truncate font-medium text-ink-primary">
+                              {job.title || "(sem título)"}
+                            </span>
+                            {job.company && (
+                              <span className="truncate text-ink-secondary">
+                                · {job.company}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-2 font-mono text-[0.6875rem] text-ink-muted">
+                            <span className="truncate">{job.id}</span>
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[0.6875rem] font-medium ${
+                            isPreferred
+                              ? "border-accent/40 bg-accent-subtle text-accent"
+                              : "border-hairline bg-canvas text-ink-muted"
+                          }`}
+                        >
+                          {meta.shortLabel}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        <span className="mt-1 block text-[0.6875rem] text-ink-muted">
+          {selectedJob
+            ? `Executa ${isMultiSequence ? "a sequência" : "a etapa"} apenas na vaga selecionada (${JOB_STATUS_META[selectedJob.status].label}).`
+            : "Deixe vazio para processar a fila padrão ou escolha uma vaga existente."}
+        </span>
+      </div>
     );
   }
 
@@ -873,7 +1214,7 @@ export function DashboardPage({
                   Disparar Etapas
                 </h2>
                 <p className="editorial-byline mt-0.5 text-xs">
-                  Selecione uma etapa, ajuste seus parâmetros e execute acima da dobra
+                  Selecione uma ou mais etapas para executar em sequência e ajuste seus parâmetros
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
@@ -889,25 +1230,29 @@ export function DashboardPage({
                 ) : null}
                 <button
                   type="button"
-                  disabled={
-                    isRunning || triggeringStep !== null || hasNumericErrors
-                  }
-                  onClick={() => void handleTrigger(selectedStep)}
+                  disabled={isRunning || triggering || hasNumericErrors}
+                  onClick={() => void handleTrigger()}
                   title={
                     isRunning
                       ? "Aguarde a execução atual terminar ou cancele."
                       : hasNumericErrors
                         ? "Corrija os valores numéricos inválidos para habilitar."
-                        : selectedStepConfig.description
+                        : isMultiSequence
+                          ? `Executar em sequência: ${effectiveAtomicSteps.map((s) => getStepLabel(s)).join(" → ")}`
+                          : (singleStepConfig?.description ?? "")
                   }
                   className="inline-flex items-center gap-2 rounded-[var(--radius-control)] bg-ink-primary px-3.5 py-1.5 text-xs font-semibold text-canvas transition-opacity hover:opacity-92 disabled:cursor-not-allowed disabled:opacity-45"
                 >
-                  {triggeringStep === selectedStep ? (
+                  {triggering ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <Play className="h-3 w-3 fill-current" />
                   )}
-                  <span>Executar {selectedStepConfig.label}</span>
+                  <span>
+                    {isMultiSequence
+                      ? `Executar Sequência (${effectiveAtomicSteps.length})`
+                      : `Executar ${singleStepConfig?.label ?? "Etapa"}`}
+                  </span>
                 </button>
               </div>
             </div>
@@ -928,20 +1273,25 @@ export function DashboardPage({
               >
                 {STEP_CONFIGS.map((cfg) => {
                   const Icon = cfg.icon;
-                  const selected = selectedStep === cfg.step;
+                  const selected = selectedSteps.includes(cfg.step);
+                  const orderIdx =
+                    isMultiSequence && cfg.step !== "pipeline"
+                      ? effectiveAtomicSteps.indexOf(cfg.step)
+                      : -1;
+                  const activeSteps = pipeline?.active?.steps;
                   const busyThis =
-                    triggeringStep === cfg.step ||
-                    (isRunning && pipeline?.active?.step === cfg.step);
+                    (triggering && selected) ||
+                    (isRunning &&
+                      (pipeline?.active?.step === cfg.step ||
+                        (Array.isArray(activeSteps) &&
+                          activeSteps.includes(cfg.step))));
 
                   return (
                     <button
                       key={cfg.step}
                       type="button"
                       aria-pressed={selected}
-                      onClick={() => {
-                        setSelectedStep(cfg.step);
-                        setTriggerError(null);
-                      }}
+                      onClick={() => handleToggleStep(cfg.step)}
                       className={`relative flex flex-col items-start justify-between border-l-2 p-3 text-left transition-colors ${
                         selected
                           ? "border-l-accent bg-surface-2 text-ink-primary"
@@ -963,14 +1313,27 @@ export function DashboardPage({
                             {cfg.label}
                           </span>
                         </div>
-                        {selected && (
+                        {selected ? (
                           <span
-                            aria-label="Etapa selecionada"
-                            className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] bg-accent text-canvas"
+                            aria-label={
+                              orderIdx >= 0
+                                ? `Etapa ${orderIdx + 1} da sequência`
+                                : "Etapa selecionada"
+                            }
+                            className="tabular-nums-mono inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-[2px] bg-accent px-1 text-[0.6875rem] font-bold leading-none text-canvas"
                           >
-                            <Check className="h-2.5 w-2.5 stroke-[3]" />
+                            {orderIdx >= 0 ? (
+                              orderIdx + 1
+                            ) : (
+                              <Check className="h-2.5 w-2.5 stroke-[3]" />
+                            )}
                           </span>
-                        )}
+                        ) : cfg.step !== "pipeline" ? (
+                          <span
+                            aria-hidden="true"
+                            className="inline-flex h-4 w-4 shrink-0 rounded-[2px] border border-hairline-strong/70 bg-canvas/50"
+                          />
+                        ) : null}
                       </div>
                       <span className="mt-1 font-mono text-[0.6875rem] text-ink-muted">
                         {cfg.step}
@@ -983,20 +1346,41 @@ export function DashboardPage({
                 })}
               </div>
 
-              {/* Dedicated per-step parameter panel anchored directly below */}
+              {/* Dedicated merged parameter panel anchored directly below */}
               <div
                 className="border-t border-hairline bg-surface-1"
-                aria-label={`Parâmetros de ${selectedStepConfig.label}`}
+                aria-label={
+                  isMultiSequence
+                    ? `Parâmetros da sequência ${effectiveAtomicSteps.join(" → ")}`
+                    : `Parâmetros de ${singleStepConfig?.label ?? "Etapa"}`
+                }
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-surface-2/40 px-4 py-2.5">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <SlidersHorizontal className="h-3.5 w-3.5 text-accent" />
                     <span className="text-xs font-semibold text-ink-primary">
-                      Parâmetros — {selectedStepConfig.label}
+                      {isMultiSequence
+                        ? "Parâmetros — Sequência"
+                        : `Parâmetros — ${singleStepConfig?.label ?? "Etapa"}`}
                     </span>
                     <span className="rounded-[var(--radius-control)] border border-hairline bg-canvas px-1.5 py-0.5 font-mono text-[0.6875rem] text-ink-muted">
-                      {selectedStepConfig.step}
+                      {isMultiSequence
+                        ? effectiveAtomicSteps.join(" → ")
+                        : (singleStepConfig?.step ?? "pipeline")}
                     </span>
+                    {isMultiSequence && (
+                      <button
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() => {
+                          setSelectedSteps(["pipeline"]);
+                          setTriggerError(null);
+                        }}
+                        className="text-[0.6875rem] font-medium text-accent hover:underline disabled:opacity-50"
+                      >
+                        Resetar
+                      </button>
+                    )}
                   </div>
                   <span className="text-xs text-ink-muted">
                     {hasNumericErrors
@@ -1006,42 +1390,72 @@ export function DashboardPage({
                 </div>
 
                 <div className="space-y-4 px-4 py-4">
-                  {selectedStep === "ingest" && (
-                    <div className="space-y-3">
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {/* Section 1: Ingestão */}
+                  {hasIngest && (
+                    <div className="space-y-2.5">
+                      {hasJobSteps && (
+                        <div className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
+                          Ingestão de E-mails (ingest)
+                        </div>
+                      )}
+                      <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2">
                         {renderNumericField("max_emails")}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {renderMarkAsReadCheckbox()}
+                        {renderMarkAsReadField()}
                       </div>
                     </div>
                   )}
 
-                  {selectedStep === "fetch-jd" && (
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      {renderNumericField("max_jobs")}
-                      {renderHeadlessField()}
+                  {/* Section 2: Etapas sobre vagas (fetch-jd / triage / build-cv / apply) */}
+                  {hasJobSteps && (
+                    <div
+                      className={`space-y-3 ${
+                        hasIngest ? "border-t border-hairline pt-3.5" : ""
+                      }`}
+                    >
+                      {(hasIngest || isMultiSequence) && (
+                        <div className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
+                          {isPipelinePreset
+                            ? "Coleta de JDs, Triagem e Geração de CVs (fetch-jd → triage → build-cv)"
+                            : `Parâmetros das Etapas de Vagas (${effectiveAtomicSteps
+                                .filter((s) => s !== "ingest")
+                                .join(" → ")})`}
+                        </div>
+                      )}
+
+                      {(() => {
+                        const fieldCount =
+                          1 + (hasFetchJd ? 1 : 0) + (hasTriage ? 1 : 0);
+                        return (
+                          <div
+                            className={`grid grid-cols-1 items-start gap-3 ${
+                              fieldCount >= 3 ? "sm:grid-cols-3" : "sm:grid-cols-2"
+                            }`}
+                          >
+                            {renderNumericField("max_jobs")}
+                            {hasFetchJd && renderHeadlessField()}
+                            {hasTriage && renderNumericField("concurrency")}
+                          </div>
+                        );
+                      })()}
+
+                      {supportsJobId && renderJobIdField()}
                     </div>
                   )}
 
-                  {selectedStep === "triage" && (
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      {renderNumericField("max_jobs")}
-                      {renderNumericField("concurrency")}
-                    </div>
-                  )}
-
-                  {selectedStep === "build-cv" && (
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      {renderNumericField("max_jobs")}
-                    </div>
-                  )}
-
-                  {selectedStep === "apply" && (
-                    <div className="space-y-3">
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        {renderNumericField("max_jobs")}
-                      </div>
+                  {/* Section 3: Candidatura (apply flags) */}
+                  {hasApply && (
+                    <div
+                      className={`space-y-3 ${
+                        effectiveAtomicSteps.length > 1
+                          ? "border-t border-hairline pt-3.5"
+                          : ""
+                      }`}
+                    >
+                      {effectiveAtomicSteps.length > 1 && (
+                        <div className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
+                          Opções de Candidatura (apply)
+                        </div>
+                      )}
                       <div className="flex flex-wrap gap-2">
                         {(
                           [
@@ -1085,33 +1499,6 @@ export function DashboardPage({
                           </span>
                         </div>
                       )}
-                    </div>
-                  )}
-
-                  {selectedStep === "pipeline" && (
-                    <div className="space-y-4">
-                      <div className="space-y-2.5">
-                        <div className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
-                          Ingestão de E-mails (ingest)
-                        </div>
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          {renderNumericField("max_emails")}
-                          <div className="flex items-center pt-1 sm:pt-5">
-                            {renderMarkAsReadCheckbox()}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="space-y-2.5 border-t border-hairline pt-3.5">
-                        <div className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
-                          Coleta de JDs, Triagem e Geração de CVs (fetch-jd → triage → build-cv)
-                        </div>
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                          {renderNumericField("max_jobs")}
-                          {renderHeadlessField()}
-                          {renderNumericField("concurrency")}
-                        </div>
-                      </div>
                     </div>
                   )}
                 </div>

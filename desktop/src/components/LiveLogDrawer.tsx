@@ -427,15 +427,15 @@ export function LiveLogDrawer({
                     onClick={hasExtras ? () => toggleExpand(entry.id) : undefined}
                   >
                     <div className="flex items-start gap-2.5">
-                      <span className="tabular-nums-mono shrink-0 text-xs text-ink-meta">
+                      <span className="tabular-nums-mono min-w-[12.5ch] shrink-0 whitespace-nowrap text-xs text-ink-meta">
                         {formatLogTime(entry.ts)}
                       </span>
                       <span
-                        className={`mt-0.5 inline-flex w-16 shrink-0 justify-center rounded-[var(--radius-control)] border px-1 py-0.5 text-[0.6875rem] font-medium leading-none ${getLevelPillClass(norm)}`}
+                        className={`mt-0.5 inline-flex min-w-[5rem] shrink-0 justify-center whitespace-nowrap rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none ${getLevelPillClass(norm)}`}
                       >
                         {norm}
                       </span>
-                      <span className="max-w-36 shrink-0 truncate text-xs text-ink-meta">
+                      <span className="max-w-[11rem] shrink-0 truncate text-xs text-ink-meta">
                         {entry.logger}
                       </span>
                       <span className="min-w-0 flex-1 break-words whitespace-pre-wrap text-ink-primary">

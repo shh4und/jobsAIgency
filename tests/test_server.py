@@ -419,6 +419,155 @@ class TestLocalServerAPI(unittest.TestCase):
                 self.assertEqual(allowed.status_code, 200)
                 self.assertEqual(allowed.json()["job"]["status"], "CV_READY")
 
+    def test_pipeline_run_multi_step_sequence_and_merged_params(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            settings = _make_settings(tmp_path)
+            calls: list[tuple[str, dict[str, object]]] = []
+
+            async def fake_ingest(**kwargs):
+                calls.append(("ingest", {k: v for k, v in kwargs.items() if k not in ("settings", "repository")}))
+
+                class _Rep:
+                    def as_dict(self):
+                        return {"emails_processed": 3, "jobs_inserted": 2}
+
+                return _Rep()
+
+            async def fake_fetch(**kwargs):
+                calls.append(("fetch-jd", {k: v for k, v in kwargs.items() if k not in ("settings", "repository")}))
+
+                class _Rep:
+                    aborted_by_auth_block = False
+                    auth_block_reason = None
+
+                    def as_dict(self):
+                        return {"jobs_fetched": 2}
+
+                return _Rep()
+
+            app = create_app(settings_provider=lambda: settings)
+            with (
+                patch("src.server.runner.ingest_job_alerts", new=AsyncMock(side_effect=fake_ingest)),
+                patch("src.server.runner.fetch_pending_jds", new=AsyncMock(side_effect=fake_fetch)),
+                TestClient(app) as client,
+                client.websocket_connect("/ws/events") as ws,
+            ):
+                ws.receive_json()  # hello
+                resp = client.post(
+                    "/api/pipeline/run",
+                    json={
+                        "steps": ["ingest", "fetch-jd"],
+                        "max_emails": 12,
+                        "mark_as_read": False,
+                        "max_jobs": 5,
+                        "headless": False,
+                    },
+                )
+                self.assertEqual(resp.status_code, 202)
+                body = resp.json()
+                self.assertEqual(body["step"], "ingest → fetch-jd")
+                self.assertEqual(body["steps"], ["ingest", "fetch-jd"])
+
+                for _ in range(25):
+                    msg = ws.receive_json()
+                    if msg["type"] == "task_finished":
+                        self.assertEqual(
+                            msg["payload"]["report"],
+                            {
+                                "ingest": {"emails_processed": 3, "jobs_inserted": 2},
+                                "fetch_jd": {"jobs_fetched": 2},
+                            },
+                        )
+                        break
+                else:
+                    self.fail("task_finished não recebido para sequência")
+
+            self.assertEqual(
+                calls,
+                [
+                    ("ingest", {"max_emails": 12, "mark_as_read": False}),
+                    ("fetch-jd", {"max_jobs": 5, "headless": False, "job_id": None}),
+                ],
+            )
+
+    def test_pipeline_run_job_id_validation_and_forwarding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            settings = _make_settings(tmp_path)
+            with JobRepository(settings.DB_PATH) as repo:
+                job = JobPosting(
+                    canonical_url="https://www.linkedin.com/jobs/view/777888",
+                    source_platform=SourcePlatform.LINKEDIN,
+                    title="Python Engineer",
+                    company="Acme",
+                    status=JobStatus.NEW,
+                )
+                repo.insert_job(job)
+
+            seen_calls: list[tuple[str, str | None]] = []
+
+            async def fake_fetch(**kwargs):
+                seen_calls.append(("fetch-jd", kwargs.get("job_id")))
+
+                class _Rep:
+                    aborted_by_auth_block = False
+                    auth_block_reason = None
+
+                    def as_dict(self):
+                        return {"jobs_fetched": 1}
+
+                return _Rep()
+
+            async def fake_triage(**kwargs):
+                seen_calls.append(("triage", kwargs.get("job_id")))
+
+                class _Rep:
+                    def as_dict(self):
+                        return {"jobs_approved": 1}
+
+                return _Rep()
+
+            app = create_app(settings_provider=lambda: settings)
+            with (
+                patch("src.server.runner.fetch_pending_jds", new=AsyncMock(side_effect=fake_fetch)),
+                patch("src.server.runner.triage_fetched_jobs", new=AsyncMock(side_effect=fake_triage)),
+                TestClient(app) as client,
+                client.websocket_connect("/ws/events") as ws,
+            ):
+                ws.receive_json()  # hello
+
+                # Rejects non-existent job_id with HTTP 400
+                missing = client.post(
+                    "/api/pipeline/run",
+                    json={"step": "apply", "job_id": "nonexistent-id"},
+                )
+                self.assertEqual(missing.status_code, 400)
+                self.assertIn("Vaga não encontrada", missing.json()["error"])
+
+                # Rejects job_id on ingest (or sequence containing ingest) with HTTP 400
+                bad_step = client.post(
+                    "/api/pipeline/run",
+                    json={"steps": ["ingest", "fetch-jd"], "job_id": job.id},
+                )
+                self.assertEqual(bad_step.status_code, 400)
+                self.assertIn("ingest", bad_step.json()["error"])
+
+                # Accepts existing job_id on fetch-jd -> triage sequence and forwards it to both stages
+                ok = client.post(
+                    "/api/pipeline/run",
+                    json={"steps": ["fetch-jd", "triage"], "job_id": job.id},
+                )
+                self.assertEqual(ok.status_code, 202)
+                for _ in range(25):
+                    msg = ws.receive_json()
+                    if msg["type"] == "task_finished":
+                        break
+                else:
+                    self.fail("task_finished não recebido para sequência com job_id")
+
+            self.assertEqual(seen_calls, [("fetch-jd", job.id), ("triage", job.id)])
+
 
 if __name__ == "__main__":
     unittest.main()

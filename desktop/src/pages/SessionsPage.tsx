@@ -81,6 +81,13 @@ const SESSION_STEP_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
 
 function extractStepLabel(remainder?: string): string | null {
   if (!remainder) return null;
+  const seqMatch = remainder.match(/^(?:ui|cli)[_-]seq[_-](.+?)(?:[_-]\d+)?$/i);
+  if (seqMatch && seqMatch[1]) {
+    const tokens = seqMatch[1].split("_").filter(Boolean);
+    if (tokens.length > 1) {
+      return `Sequência (${tokens.join(" → ")})`;
+    }
+  }
   for (const { pattern, label } of SESSION_STEP_PATTERNS) {
     if (pattern.test(remainder)) return label;
   }
@@ -1169,20 +1176,20 @@ export function SessionsPage({ activeSessionId }: SessionsPageProps) {
                                 }`}
                               >
                                 <span
-                                  className="tabular-nums-mono w-[82px] shrink-0 text-xs text-ink-meta"
+                                  className="tabular-nums-mono min-w-[12.5ch] shrink-0 whitespace-nowrap text-xs text-ink-meta"
                                   title={ts.full}
                                 >
                                   {ts.short}
                                 </span>
 
                                 <span
-                                  className={`tabular-nums-mono inline-flex w-[58px] shrink-0 justify-center rounded-[var(--radius-control)] border px-1 py-0.5 text-[0.6875rem] font-medium leading-none ${getLevelBadgeClass(lvl)}`}
+                                  className={`tabular-nums-mono inline-flex min-w-[5rem] shrink-0 justify-center whitespace-nowrap rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none ${getLevelBadgeClass(lvl)}`}
                                 >
                                   {lvl}
                                 </span>
 
                                 <span
-                                  className="tabular-nums-mono w-[140px] shrink-0 truncate text-xs text-ink-meta lg:w-[185px]"
+                                  className="tabular-nums-mono w-[11rem] shrink-0 truncate text-xs text-ink-meta lg:w-[14rem]"
                                   title={entry.logger ?? "root"}
                                 >
                                   {entry.logger || "root"}

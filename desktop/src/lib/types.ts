@@ -44,6 +44,8 @@ export const PIPELINE_STEPS = [
 
 export type PipelineStep = (typeof PIPELINE_STEPS)[number];
 
+export type AtomicPipelineStep = Exclude<PipelineStep, "pipeline">;
+
 export type TaskRunStatus = "running" | "completed" | "failed" | "cancelled";
 
 // ---------------------------------------------------------------------------
@@ -165,6 +167,7 @@ export interface UpdateJobDetailsResponse {
 export interface TaskRunState {
   task_id: string;
   step: PipelineStep | string;
+  steps?: string[];
   status: TaskRunStatus;
   started_at: string;
   finished_at: string | null;
@@ -194,7 +197,8 @@ export interface PipelineRunParams {
 }
 
 export interface PipelineRunRequest extends PipelineRunParams {
-  step: PipelineStep;
+  step?: PipelineStep;
+  steps?: AtomicPipelineStep[];
 }
 
 export interface PipelineCancelResponse {

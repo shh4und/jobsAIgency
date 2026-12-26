@@ -57,7 +57,7 @@ vi.mock("../lib/tauri", () => ({
 
 import { DashboardPage } from "../pages/DashboardPage";
 import { JobsPage } from "../pages/JobsPage";
-import { SettingsPage } from "../pages/SettingsPage";
+import { ProfilePage } from "../pages/ProfilePage";
 
 const baseSummary: SummaryResponse = {
   counts: {
@@ -247,8 +247,68 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
     cleanup();
   });
 
-  it("DashboardPage selects steps without immediate firing and renders step-specific params", async () => {
+  it("DashboardPage supports single-step, multi-step sequences with merged params, and existing job_id selection", async () => {
     const onRunStep = vi.fn(async () => undefined);
+    const existingJobs: JobRecord[] = [
+      {
+        id: "job-hitl-42",
+        canonical_url: "https://example.com/jobs/42",
+        source_platform: "linkedin",
+        title: "Senior Python Engineer",
+        company: "Acme Labs",
+        status: "HITL_PENDING",
+        match_score: 91,
+        ats_score: 88,
+        ats_details: null,
+        missing_requirements: [],
+        triage_reasoning: "Bom match",
+        pdf_path: "data/resumes/job-hitl-42.pdf",
+        has_pdf: true,
+        hitl_reason: "Revisar formulário",
+        hitl_url: "https://example.com/jobs/42",
+        applied_at: null,
+        posted_at: null,
+        posted_at_source: null,
+        expires_at: null,
+        possible_duplicate_of: null,
+        last_error: null,
+        created_at: "2026-12-12T10:00:00Z",
+        updated_at: "2026-12-12T10:05:00Z",
+        raw_jd_length: 120,
+      },
+      {
+        id: "job-new-7",
+        canonical_url: "https://example.com/jobs/7",
+        source_platform: "gupy",
+        title: "Backend Developer",
+        company: "Beta Corp",
+        status: "NEW",
+        match_score: null,
+        ats_score: null,
+        ats_details: null,
+        missing_requirements: [],
+        triage_reasoning: null,
+        pdf_path: null,
+        has_pdf: false,
+        hitl_reason: null,
+        hitl_url: null,
+        applied_at: null,
+        posted_at: null,
+        posted_at_source: null,
+        expires_at: null,
+        possible_duplicate_of: null,
+        last_error: null,
+        created_at: "2026-12-12T11:00:00Z",
+        updated_at: "2026-12-12T11:05:00Z",
+        raw_jd_length: 0,
+      },
+    ];
+    apiMock.listJobs.mockResolvedValue({
+      items: existingJobs,
+      total: existingJobs.length,
+      limit: 40,
+      offset: 0,
+    });
 
     render(
       <DashboardPage
@@ -289,6 +349,7 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
     expect(screen.getByLabelText(/Marcar e-mails como lidos/i)).toBeTruthy();
     expect(screen.queryByLabelText(/concurrency/i)).toBeNull();
     expect(screen.queryByLabelText(/max_jobs/i)).toBeNull();
+    expect(screen.queryByLabelText(/Selecionar vaga existente/i)).toBeNull();
 
     // Uncheck mark_as_read, set max_emails, and execute ingest
     fireEvent.change(screen.getByLabelText(/max_emails/i), {
@@ -305,23 +366,49 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
       });
     });
 
-    // Clicking "Extrair JDs" shows max_jobs + headless select
+    // Clicking "Extrair JDs" while "Ingestão" is selected builds a 2-step sequence with merged params
     onRunStep.mockClear();
-    fireEvent.click(
-      within(stepGroup).getByRole("button", { name: /Extrair JDs/i }),
-    );
+    const fetchJdCard = within(stepGroup).getByRole("button", {
+      name: /Extrair JDs/i,
+    });
+    fireEvent.click(fetchJdCard);
     expect(onRunStep).not.toHaveBeenCalled();
+    expect(ingestCard.getAttribute("aria-pressed")).toBe("true");
+    expect(fetchJdCard.getAttribute("aria-pressed")).toBe("true");
+    // Merged parameters from BOTH ingest and fetch-jd are shown together
+    expect(screen.getByLabelText(/max_emails/i)).toBeTruthy();
+    expect(screen.getByLabelText(/Marcar e-mails como lidos/i)).toBeTruthy();
     expect(screen.getByLabelText(/max_jobs/i)).toBeTruthy();
     expect(screen.getByLabelText("Modo headless do navegador")).toBeTruthy();
-    expect(screen.queryByLabelText(/max_emails/i)).toBeNull();
+    // job_id is hidden when ingest is in the sequence
+    expect(screen.queryByLabelText(/Selecionar vaga existente/i)).toBeNull();
 
     fireEvent.click(screen.getByLabelText("Modo headless do navegador"));
     fireEvent.click(screen.getByRole("option", { name: /Visível \(com janela\)/i }));
     fireEvent.change(screen.getByLabelText(/max_jobs/i), {
       target: { value: "10" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /Executar Extrair JDs/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Executar Sequência \(2\)/i }));
 
+    await waitFor(() => {
+      expect(onRunStep).toHaveBeenCalledWith({
+        steps: ["ingest", "fetch-jd"],
+        max_emails: 25,
+        mark_as_read: false,
+        max_jobs: 10,
+        headless: false,
+      });
+    });
+
+    // Unchecking "Ingestão" leaves only "Extrair JDs" and reveals job_id selector
+    onRunStep.mockClear();
+    fireEvent.click(ingestCard);
+    expect(ingestCard.getAttribute("aria-pressed")).toBe("false");
+    expect(fetchJdCard.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByLabelText(/max_emails/i)).toBeNull();
+    expect(screen.getByLabelText(/Selecionar vaga existente/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Executar Extrair JDs/i }));
     await waitFor(() => {
       expect(onRunStep).toHaveBeenCalledWith({
         step: "fetch-jd",
@@ -330,27 +417,15 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
       });
     });
 
-    // Clicking "Triagem" shows max_jobs + concurrency
+    // Switch to Candidatar (deselecting Extrair JDs) and select existing HITL job_id
     onRunStep.mockClear();
-    fireEvent.click(within(stepGroup).getByRole("button", { name: /Triagem/i }));
-    expect(onRunStep).not.toHaveBeenCalled();
-    expect(screen.getByLabelText(/max_jobs/i)).toBeTruthy();
-    expect(screen.getByLabelText(/concurrency/i)).toBeTruthy();
-    expect(screen.queryByLabelText(/Marcar e-mails como lidos/i)).toBeNull();
-
-    // Clicking "Gerar CVs" shows only max_jobs
-    fireEvent.click(
-      within(stepGroup).getByRole("button", { name: /Gerar CVs/i }),
-    );
-    expect(onRunStep).not.toHaveBeenCalled();
-    expect(screen.getByLabelText(/max_jobs/i)).toBeTruthy();
-    expect(screen.queryByLabelText(/concurrency/i)).toBeNull();
-
-    // Clicking "Candidatar" shows apply flags + auto_submit amber warning when checked
-    fireEvent.click(
-      within(stepGroup).getByRole("button", { name: /Candidatar/i }),
-    );
-    expect(onRunStep).not.toHaveBeenCalled();
+    const applyCard = within(stepGroup).getByRole("button", {
+      name: /Candidatar/i,
+    });
+    fireEvent.click(applyCard);
+    fireEvent.click(fetchJdCard);
+    expect(applyCard.getAttribute("aria-pressed")).toBe("true");
+    expect(fetchJdCard.getAttribute("aria-pressed")).toBe("false");
     expect(screen.getByLabelText(/dry_run/i)).toBeTruthy();
     expect(screen.getByLabelText(/auto_submit/i)).toBeTruthy();
     expect(
@@ -360,6 +435,14 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
     expect(screen.getByLabelText(/retry_errors/i)).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
 
+    // Pick an existing job from the dropdown (HITL_PENDING auto-enables retry_hitl)
+    const jobInput = screen.getByLabelText(/Selecionar vaga existente/i);
+    fireEvent.focus(jobInput);
+    await waitFor(() => {
+      expect(screen.getByText("Senior Python Engineer")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("option", { name: /Senior Python Engineer/i }));
+
     fireEvent.click(screen.getByLabelText(/auto_submit/i));
     expect(screen.getByRole("alert").textContent).toContain("auto_submit");
 
@@ -367,24 +450,30 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
     await waitFor(() => {
       expect(onRunStep).toHaveBeenCalledWith({
         step: "apply",
-        max_jobs: 10,
+        max_jobs: null,
+        job_id: "job-hitl-42",
         dry_run: false,
         auto_submit: true,
-        retry_hitl: false,
+        retry_hitl: true,
         retry_errors: false,
       });
     });
   });
 
-  it("SettingsPage Profile diversity section renders mandatory PcD toggle, conditional pcd_types, and optional selects, and preserves diversity on save", async () => {
-    render(<SettingsPage onLaunchBrowser={vi.fn(async () => undefined)} />);
-
-    // Open Profile tab
-    fireEvent.click(screen.getByRole("button", { name: /^Perfil$/ }));
+  it("ProfilePage renders diversity section, expanded 'Profissional' skill label, and preserves diversity on save", async () => {
+    render(<ProfilePage />);
 
     await waitFor(() => {
       expect(screen.getByDisplayValue("Carla Mendes")).toBeTruthy();
     });
+
+    // Skills section expands "Prof." to "Profissional"
+    fireEvent.click(
+      screen.getByRole("button", { name: /Habilidades Técnicas & Certificações/i }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Skill$/i }));
+    expect(screen.getByText("Profissional")).toBeTruthy();
+    expect(screen.queryByText("Prof.")).toBeNull();
 
     // Diversity section is visible with mandatory PcD indicator
     expect(

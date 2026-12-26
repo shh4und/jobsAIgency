@@ -228,11 +228,19 @@ def create_app(
     async def pipeline_run(request: Request) -> JSONResponse:
         try:
             body = await _read_json_body(request)
-            step = str(body.get("step", "")).strip()
-            if not step:
-                return _json_error("Campo 'step' é obrigatório.", status_code=400)
-            params = {k: v for k, v in body.items() if k != "step"}
-            state = await task_runner.start_step(step, params)
+            raw_steps = body.get("steps")
+            params = {k: v for k, v in body.items() if k not in ("step", "steps")}
+            if raw_steps is not None:
+                if not isinstance(raw_steps, list) or not raw_steps:
+                    return _json_error(
+                        "Campo 'steps' deve ser uma lista não vazia.", status_code=400
+                    )
+                state = await task_runner.start_steps([str(s) for s in raw_steps], params)
+            else:
+                step = str(body.get("step", "")).strip()
+                if not step:
+                    return _json_error("Campo 'step' é obrigatório.", status_code=400)
+                state = await task_runner.start_step(step, params)
             return JSONResponse(state.to_dict(), status_code=202)
         except PipelineConflictError as exc:
             return _json_error(str(exc), status_code=409)
