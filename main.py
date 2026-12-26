@@ -87,6 +87,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Limita a quantidade de vagas extraídas",
     )
     fetch_jd.add_argument(
+        "--job-id",
+        type=str,
+        default=None,
+        help="Processa apenas a vaga existente com este ID",
+    )
+    fetch_jd.add_argument(
         "--headless",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -99,6 +105,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_int,
         default=None,
         help="Limita a quantidade de vagas avaliadas",
+    )
+    triage.add_argument(
+        "--job-id",
+        type=str,
+        default=None,
+        help="Processa apenas a vaga existente com este ID",
     )
     triage.add_argument(
         "--concurrency",
@@ -116,6 +128,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_int,
         default=None,
         help="Limita a quantidade de currículos gerados",
+    )
+    build_cv.add_argument(
+        "--job-id",
+        type=str,
+        default=None,
+        help="Processa apenas a vaga existente com este ID",
     )
 
     pipeline = sub.add_parser(
@@ -391,6 +409,7 @@ async def _cmd_fetch_jd(settings: Settings, args: argparse.Namespace) -> int:
             repository=repo,
             max_jobs=args.max_jobs,
             headless=args.headless,
+            job_id=getattr(args, "job_id", None),
         )
         totals = _format_db_totals(repo)
 
@@ -408,6 +427,7 @@ async def _cmd_triage(settings: Settings, args: argparse.Namespace) -> int:
             repository=repo,
             max_jobs=args.max_jobs,
             concurrency=getattr(args, "concurrency", None),
+            job_id=getattr(args, "job_id", None),
         )
         totals = _format_db_totals(repo)
 
@@ -422,6 +442,7 @@ async def _cmd_build_cv(settings: Settings, args: argparse.Namespace) -> int:
             settings=settings,
             repository=repo,
             max_jobs=args.max_jobs,
+            job_id=getattr(args, "job_id", None),
         )
         totals = _format_db_totals(repo)
 

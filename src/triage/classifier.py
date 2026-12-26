@@ -2742,6 +2742,7 @@ class JobTriageClassifier:
         *,
         max_jobs: int | None = None,
         concurrency: int | None = None,
+        job_id: str | None = None,
     ) -> TriageReport:
         started = time.perf_counter()
         effective_concurrency = (
@@ -2757,7 +2758,17 @@ class JobTriageClassifier:
             raise ValueError("JEV_CONCURRENCY deve ser >= 1")
 
         report = TriageReport()
-        jobs = repository.list_by_status(JobStatus.JD_FETCHED, limit=max_jobs)
+        if job_id is not None:
+            job = repository.get_job(job_id)
+            if job is None:
+                raise ValueError(f"Vaga não encontrada para triage: {job_id!r}")
+            if not (job.raw_jd or "").strip():
+                raise ValueError(
+                    f"Vaga {job_id!r} não possui descrição (raw_jd) extraída para triagem."
+                )
+            jobs = [job]
+        else:
+            jobs = repository.list_by_status(JobStatus.JD_FETCHED, limit=max_jobs)
         if not jobs:
             logger.info("nenhuma vaga JD_FETCHED pendente de triagem")
             return report
@@ -2790,6 +2801,7 @@ async def triage_fetched_jobs(
     profile: CandidateProfile | None = None,
     max_jobs: int | None = None,
     concurrency: int | None = None,
+    job_id: str | None = None,
     jev_client: Any | None = None,
 ) -> TriageReport:
     """Entry-point funcional da Fase 2.2."""
@@ -2799,7 +2811,10 @@ async def triage_fetched_jobs(
     )
     try:
         return await classifier.run(
-            repository, max_jobs=max_jobs, concurrency=concurrency
+            repository,
+            max_jobs=max_jobs,
+            concurrency=concurrency,
+            job_id=job_id,
         )
     finally:
         await classifier.aclose()

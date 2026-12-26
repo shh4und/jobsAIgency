@@ -1816,10 +1816,17 @@ class JDExtractor:
         *,
         max_jobs: int | None = None,
         headless: bool | None = None,
+        job_id: str | None = None,
     ) -> ExtractionReport:
         started = time.perf_counter()
         report = ExtractionReport()
-        pending = repository.list_pending_jd_extraction(limit=max_jobs)
+        if job_id is not None:
+            job = repository.get_job(job_id)
+            if job is None:
+                raise ValueError(f"Vaga não encontrada para fetch-jd: {job_id!r}")
+            pending = [job]
+        else:
+            pending = repository.list_pending_jd_extraction(limit=max_jobs)
         report.jobs_pending = len(pending)
         if not pending:
             logger.info("nenhuma vaga NEW pendente de extração de JD")
@@ -2363,7 +2370,13 @@ async def fetch_pending_jds(
     repository: JobRepository,
     max_jobs: int | None = None,
     headless: bool | None = None,
+    job_id: str | None = None,
 ) -> ExtractionReport:
     """Entry-point funcional da Fase 2.1."""
     extractor = JDExtractor(settings)
-    return await extractor.run(repository, max_jobs=max_jobs, headless=headless)
+    return await extractor.run(
+        repository,
+        max_jobs=max_jobs,
+        headless=headless,
+        job_id=job_id,
+    )

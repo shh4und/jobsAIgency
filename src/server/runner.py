@@ -21,11 +21,52 @@ from src.triage.classifier import triage_fetched_jobs
 
 logger = logging.getLogger("job_agent.server.runner")
 
-VALID_STEPS = frozenset({"ingest", "fetch-jd", "triage", "build-cv", "pipeline", "apply"})
+ATOMIC_STEPS: tuple[str, ...] = ("ingest", "fetch-jd", "triage", "build-cv", "apply")
+PIPELINE_STEPS: tuple[str, ...] = ("ingest", "fetch-jd", "triage", "build-cv")
+JOB_ID_SUPPORTED_STEPS = frozenset({"fetch-jd", "triage", "build-cv", "apply"})
+VALID_STEPS = frozenset((*ATOMIC_STEPS, "pipeline"))
+_REPORT_KEY_MAP: dict[str, str] = {
+    "ingest": "ingest",
+    "fetch-jd": "fetch_jd",
+    "triage": "triage",
+    "build-cv": "build_cv",
+    "apply": "apply",
+}
 
 
 class PipelineConflictError(RuntimeError):
     """Levantada ao tentar iniciar uma etapa enquanto outra está em execução."""
+
+
+def _resolve_steps_sequence(raw_steps: list[str]) -> tuple[str, list[str]]:
+    """Valida e normaliza uma lista de etapas em ``(display_step, atomic_steps)``."""
+    if not raw_steps:
+        raise ValueError("Informe ao menos uma etapa para execução.")
+
+    normalized_inputs = [str(s).strip().lower() for s in raw_steps]
+    for item in normalized_inputs:
+        if item not in VALID_STEPS:
+            valid = ", ".join(sorted(VALID_STEPS))
+            raise ValueError(f"Etapa inválida: {item!r}. Valores aceitos: {valid}")
+
+    if normalized_inputs == ["pipeline"]:
+        return "pipeline", list(PIPELINE_STEPS)
+
+    resolved: list[str] = []
+    seen: set[str] = set()
+    for item in normalized_inputs:
+        expanded = PIPELINE_STEPS if item == "pipeline" else (item,)
+        for atomic in expanded:
+            if atomic in seen:
+                raise ValueError(
+                    f"Etapa duplicada na sequência: {atomic!r}."
+                )
+            seen.add(atomic)
+            resolved.append(atomic)
+
+    if len(resolved) == 1:
+        return resolved[0], resolved
+    return " → ".join(resolved), resolved
 
 
 @dataclass
@@ -34,6 +75,7 @@ class TaskRunState:
 
     task_id: str
     step: str
+    steps: list[str] = field(default_factory=list)
     status: str = "running"  # running | completed | failed | cancelled
     started_at: str = field(
         default_factory=lambda: datetime.now(UTC).isoformat(timespec="milliseconds")
@@ -82,12 +124,30 @@ class PipelineRunner:
         params: dict[str, Any] | None = None,
     ) -> TaskRunState:
         """Inicia uma etapa em background se nenhuma outra estiver ativa."""
-        normalized = step.strip().lower()
-        if normalized not in VALID_STEPS:
-            valid = ", ".join(sorted(VALID_STEPS))
-            raise ValueError(f"Etapa inválida: {step!r}. Valores aceitos: {valid}")
+        return await self.start_steps([step], params)
 
+    async def start_steps(
+        self,
+        steps: list[str],
+        params: dict[str, Any] | None = None,
+    ) -> TaskRunState:
+        """Inicia uma ou mais etapas em sequência em background."""
+        display_step, atomic_steps = _resolve_steps_sequence(steps)
         clean_params = _normalize_step_params(params or {})
+
+        job_id = clean_params.get("job_id")
+        if job_id is not None:
+            unsupported = [s for s in atomic_steps if s not in JOB_ID_SUPPORTED_STEPS]
+            if unsupported:
+                raise ValueError(
+                    f"O parâmetro job_id não é suportado na(s) etapa(s): {', '.join(unsupported)}."
+                )
+            settings = self._settings_provider()
+            with JobRepository(settings.DB_PATH) as repo:
+                existing = repo.get_job(job_id)
+            if existing is None:
+                raise ValueError(f"Vaga não encontrada para job_id: {job_id!r}")
+
         async with self._lock:
             if self.is_running:
                 active_step = self._active_state.step if self._active_state else "desconhecida"
@@ -97,13 +157,19 @@ class PipelineRunner:
 
             state = TaskRunState(
                 task_id=uuid.uuid4().hex[:12],
-                step=normalized,
+                step=display_step,
+                steps=atomic_steps,
                 params=clean_params,
             )
             self._active_state = state
+            task_label = (
+                display_step
+                if display_step == "pipeline" or len(atomic_steps) == 1
+                else "seq-" + "-".join(atomic_steps)
+            )
             self._active_task = asyncio.create_task(
                 self._run_task(state),
-                name=f"job-agent-{normalized}-{state.task_id}",
+                name=f"job-agent-{task_label}-{state.task_id}",
             )
             return state
 
@@ -142,8 +208,13 @@ class PipelineRunner:
             hitl_before = {j.id for j in repo.list_by_status(JobStatus.HITL_PENDING)}
 
         if settings.SESSION_LOGS_ENABLED:
+            session_cmd = (
+                f"ui_{state.step}"
+                if state.step == "pipeline" or len(state.steps) <= 1
+                else f"ui_seq_{'_'.join(state.steps)}"
+            )
             session_ctx = start_session_logging(
-                f"ui_{state.step}",
+                session_cmd,
                 settings.SESSION_LOGS_DIR,
                 stderr_level="INFO",
                 file_level="DEBUG",
@@ -156,15 +227,25 @@ class PipelineRunner:
             with capture_logs_to_hub(self._hub, level=logging.INFO):
                 logger.info(
                     "etapa iniciada pela interface",
-                    extra={"task_id": state.task_id, "step": state.step, "params": state.params},
+                    extra={
+                        "task_id": state.task_id,
+                        "step": state.step,
+                        "steps": state.steps,
+                        "params": state.params,
+                    },
                 )
-                report_dict = await self._execute_step(settings, state.step, state.params)
+                report_dict = await self._execute_steps(
+                    settings,
+                    state.step,
+                    state.steps or ([state.step] if state.step != "pipeline" else list(PIPELINE_STEPS)),
+                    state.params,
+                )
                 state.report = report_dict
                 state.status = "completed"
                 state.finished_at = datetime.now(UTC).isoformat(timespec="milliseconds")
                 logger.info(
                     "etapa concluída pela interface",
-                    extra={"task_id": state.task_id, "step": state.step},
+                    extra={"task_id": state.task_id, "step": state.step, "steps": state.steps},
                 )
         except asyncio.CancelledError:
             state.status = "cancelled"
@@ -176,7 +257,7 @@ class PipelineRunner:
             state.status = "failed"
             state.finished_at = datetime.now(UTC).isoformat(timespec="milliseconds")
             state.error = str(exc)
-            logger.exception("falha ao executar etapa", extra={"step": state.step})
+            logger.exception("falha ao executar etapa", extra={"step": state.step, "steps": state.steps})
             self._hub.publish("task_failed", state.to_dict())
         finally:
             with JobRepository(settings.DB_PATH) as repo:
@@ -208,12 +289,13 @@ class PipelineRunner:
             if session_ctx is not None:
                 close_session_logging()
 
-    async def _execute_step(
+    async def _execute_atomic_step(
         self,
         settings: Settings,
+        repo: JobRepository,
         step: str,
         params: dict[str, Any],
-    ) -> dict[str, Any]:
+    ) -> Any:
         max_emails = _opt_positive_int(params.get("max_emails"))
         max_jobs = _opt_positive_int(params.get("max_jobs"))
         concurrency = _opt_positive_int(params.get("concurrency"))
@@ -225,89 +307,83 @@ class PipelineRunner:
         retry_errors = _opt_bool(params.get("retry_errors"), default=False)
         job_id = _opt_str(params.get("job_id"))
 
-        with JobRepository(settings.DB_PATH) as repo:
-            if step == "ingest":
-                rep = await ingest_job_alerts(
-                    settings=settings,
-                    repository=repo,
-                    max_emails=max_emails,
-                    mark_as_read=mark_as_read,
-                )
-                return rep.as_dict()
-            if step == "fetch-jd":
-                rep = await fetch_pending_jds(
-                    settings=settings,
-                    repository=repo,
-                    max_jobs=max_jobs,
-                    headless=headless,
-                )
-                return rep.as_dict()
-            if step == "triage":
-                rep = await triage_fetched_jobs(
-                    settings=settings,
-                    repository=repo,
-                    max_jobs=max_jobs,
-                    concurrency=concurrency,
-                )
-                return rep.as_dict()
-            if step == "build-cv":
-                rep = await build_resumes_for_triaged_jobs(
-                    settings=settings,
-                    repository=repo,
-                    max_jobs=max_jobs,
-                )
-                return rep.as_dict()
-            if step == "apply":
-                rep = await apply_for_ready_jobs(
-                    settings=settings,
-                    repository=repo,
-                    max_jobs=max_jobs,
-                    job_id=job_id,
-                    dry_run=dry_run,
-                    auto_submit=auto_submit,
-                    interactive=False,
-                    retry_hitl=retry_hitl,
-                    retry_errors=retry_errors,
-                )
-                return rep.as_dict()
-
-            # pipeline: ingest -> fetch-jd -> triage -> build-cv
-            ingest_rep = await ingest_job_alerts(
+        if step == "ingest":
+            return await ingest_job_alerts(
                 settings=settings,
                 repository=repo,
                 max_emails=max_emails,
                 mark_as_read=mark_as_read,
             )
-            fetch_rep = await fetch_pending_jds(
+        if step == "fetch-jd":
+            return await fetch_pending_jds(
                 settings=settings,
                 repository=repo,
                 max_jobs=max_jobs,
                 headless=headless,
+                job_id=job_id,
             )
-            if fetch_rep.aborted_by_auth_block:
-                return {
-                    "aborted_by_auth_block": True,
-                    "auth_block_reason": fetch_rep.auth_block_reason,
-                    "ingest": ingest_rep.as_dict(),
-                    "fetch_jd": fetch_rep.as_dict(),
-                }
-            triage_rep = await triage_fetched_jobs(
+        if step == "triage":
+            return await triage_fetched_jobs(
                 settings=settings,
                 repository=repo,
                 max_jobs=max_jobs,
                 concurrency=concurrency,
+                job_id=job_id,
             )
-            cv_rep = await build_resumes_for_triaged_jobs(
+        if step == "build-cv":
+            return await build_resumes_for_triaged_jobs(
                 settings=settings,
                 repository=repo,
                 max_jobs=max_jobs,
+                job_id=job_id,
             )
-            return {
-                "ingest": ingest_rep.as_dict(),
-                "fetch_jd": fetch_rep.as_dict(),
-                "triage": triage_rep.as_dict(),
-                "build_cv": cv_rep.as_dict(),
-            }
+        if step == "apply":
+            return await apply_for_ready_jobs(
+                settings=settings,
+                repository=repo,
+                max_jobs=max_jobs,
+                job_id=job_id,
+                dry_run=dry_run,
+                auto_submit=auto_submit,
+                interactive=False,
+                retry_hitl=retry_hitl,
+                retry_errors=retry_errors,
+            )
+        raise ValueError(f"Etapa atômica não suportada: {step!r}")
+
+    async def _execute_steps(
+        self,
+        settings: Settings,
+        display_step: str,
+        steps: list[str],
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        with JobRepository(settings.DB_PATH) as repo:
+            if display_step != "pipeline" and len(steps) == 1:
+                rep = await self._execute_atomic_step(settings, repo, steps[0], params)
+                return rep.as_dict()
+
+            combined: dict[str, Any] = {}
+            total = len(steps)
+            for idx, atomic_step in enumerate(steps, start=1):
+                logger.info(
+                    "executando etapa da sequência",
+                    extra={
+                        "step": atomic_step,
+                        "step_index": idx,
+                        "step_total": total,
+                        "job_id": params.get("job_id"),
+                    },
+                )
+                rep = await self._execute_atomic_step(settings, repo, atomic_step, params)
+                combined[_REPORT_KEY_MAP[atomic_step]] = rep.as_dict()
+
+                if atomic_step == "fetch-jd" and getattr(rep, "aborted_by_auth_block", False):
+                    combined["aborted_by_auth_block"] = True
+                    combined["auth_block_reason"] = getattr(rep, "auth_block_reason", None)
+                    break
+
+            return combined
 
 
 def _opt_positive_int(value: Any) -> int | None:
