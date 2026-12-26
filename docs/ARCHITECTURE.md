@@ -1,23 +1,23 @@
 # Arquitetura e Revisão Técnica — `job-agent`
 
-> Documento de referência arquitetural, inventário de implementação e revisão técnica do projeto **`job-agent`** (versão atual `0.1.1` na branch `feat/tauri-ui`, incorporando o backend local de `feat/tauri-backend`).
+> Documento de referência arquitetural, inventário de implementação e revisão técnica do projeto **`job-agent`** (versão atual **`0.2.5`** na branch **`main`**).
 >
-> Para guia rápido de instalação, execução e fluxo de contribuição, veja [README.md](../README.md). Para o roteiro prático de validações pendentes e pendências técnicas, veja [CHECKLIST.md](CHECKLIST.md). Para planos futuros exploratórios (extensão Chrome, i18n PT-BR/EN e distribuição), veja [docs/plans/2026-12-14-product-evolution-extension-and-i18n.md](plans/2026-12-14-product-evolution-extension-and-i18n.md).
+> Para guia rápido de instalação, execução e fluxo de contribuição, veja [README.md](../README.md). Para o roteiro prático de validações pendentes, dívidas técnicas e backlog, veja [CHECKLIST.md](CHECKLIST.md). Para planos futuros exploratórios (extensão Chrome, i18n completo da UI e distribuição), veja [docs/plans/2026-12-14-product-evolution-extension-and-i18n.md](plans/2026-12-14-product-evolution-extension-and-i18n.md).
 
 ---
 
 ## 1. Visão Geral e Princípios de Design
 
-O `job-agent` é um pipeline assíncrono local em Python (`>= 3.12`) que automatiza a descoberta, extração, triagem, adaptação de currículo e preenchimento assistido de candidaturas a vagas de engenharia de software, operando sobre **SQLite local**, **Playwright / Chromium persistente**, **OpenRouter** (LLMs de raciocínio + modelo **System 1 TypeSafe Jev**), **Resume-Matcher**, **`browser-use` 1.x**, um **servidor local Starlette REST/WebSocket** e um **app desktop nativo em Tauri v2 + React/TypeScript**.
+O `job-agent` é um pipeline assíncrono local em Python (`>= 3.12`) que automatiza a descoberta, extração, triagem, adaptação de currículo bilíngue (PT-BR/EN) e preenchimento assistido de candidaturas a vagas de engenharia de software, operando sobre **SQLite local (WAL + FTS5)**, **Playwright / Chromium persistente com reuso CDP**, **OpenRouter** (LLMs calibrados por benchmark + modelo **System 1 TypeSafe Jev**), **Resume-Matcher**, **`browser-use` 1.x** com **catálogo modular de 13 playbooks ATS**, um **servidor local Starlette REST/WebSocket** e um **app desktop nativo em Tauri v2 + React 19 (Editorial UI v2)**.
 
 ### Princípios centrais
 
-1. **Deduplicação canônica determinística:** toda vaga recebe `id = sha256(canonical_url)` com inserção `INSERT OR IGNORE` em `data/jobs.db`, eliminando duplicatas vindas de múltiplos e-mails/plataformas.
-2. **Arquitetura de funil com custo decrescente (System 0 → System 1 → System 2):** regras determinísticas (regex de título, anos e senioridade) barram descartes óbvios a custo zero; o modelo rápido **TypeSafe Jev** (`~typesafe/jev-latest`, `/api/alpha/decisions`) atua como filtro preliminar e guardrail visual de página; LLMs mais caros (`meta-llama/llama-3.3-70b-instruct` e modelos multimodais de navegador) só atuam nas vagas que passam nos filtros anteriores.
-3. **Human-in-the-Loop (HITL) obrigatório por segurança e veracidade:** `CandidateProfile` v2 valida estritamente (`extra="forbid"`) os dados reais do candidato e aplica `strict_constraints` (`never_claim_skills`, `forbidden_actions`, `fixed_answers`, `unknown_answer_policy`). Por padrão (`auto_submit=False`), o agente para antes do envio final e ante qualquer bloqueio (CAPTCHA, login, teste técnico ou pergunta eliminatória ausente no perfil), preservando as abas abertas para revisão humana.
-4. **Resiliência a falhas transitórias e anti-bot com Chromium dedicado:** execução visível (`HEADLESS=False` por padrão) com perfil persistente do Chromium em `pt-BR`, delays configuráveis (`SCRAPER_MIN_DELAY_SECONDS`–`SCRAPER_MAX_DELAY_SECONDS`), polling de desafios transitórios Cloudflare e aborto seguro sem corromper status quando há bloqueio persistente de sessão/authwall. Na interface desktop, o navegador é sempre aberto em janela normal visível (opção `headless` removida da UI; sem redimensionamento forçado de janelas).
-5. **Observabilidade estruturada por sessão CLI e UI:** cada execução grava logs `DEBUG` em JSONL sanitizado (`data/logs/sessions/<session_id>/session.jsonl`) e artefatos estruturados de página e transcripts (`pages/*.json`), com redação automática de segredos e omissão de payloads binários/imagens — além de streaming em tempo real para o app desktop via WebSocket.
-6. **App desktop nativo acoplado via sidecar local (`Tauri v2 + Starlette ASGI`):** o shell Rust (`desktop/src-tauri`) gerencia o ciclo de vida do servidor Python em `127.0.0.1:8788`, enquanto a UI React consome REST + WebSocket para disparar etapas, revisar fila HITL com preview inline de PDF (`pdfjs-dist`), inspecionar sessões, configurar `.env`/`perfil.json` e abrir o Chromium persistente ou o diretório do PDF no gerenciador de arquivos do sistema.
+1. **Deduplicação canônica determinística + detecção de duplicatas:** toda vaga recebe `id = sha256(canonical_url)` com inserção `INSERT OR IGNORE` em `data/jobs.db`, complementada por deduplicação de JD exata/cross-city na triagem e alerta visual de possíveis duplicatas (`company` + `title`) na UI.
+2. **Arquitetura de funil com custo decrescente (System 0 → System 1 → System 2) calibrada por benchmarks:** regras determinísticas (allowlist/exclusão de títulos, anos, senioridade, modalidade/localização e diversidade) barram descartes óbvios a custo zero; o modelo rápido **TypeSafe Jev** (`~typesafe/jev-latest`, `/api/alpha/decisions`) atua como filtro preliminar e guardrail visual de página; modelos calibrados empiricamente via suítes de benchmark (`deepseek/deepseek-v4.1-flash-1214` na triagem, `anthropic/claude-haiku-5.5` no tailoring e `mistralai/mistral-5-flash` com visão cirúrgica no `apply`) operam apenas nas vagas elegíveis.
+3. **Human-in-the-Loop (HITL) obrigatório por segurança e veracidade:** `CandidateProfile` v2 valida estritamente (`extra="forbid"`) os dados reais do candidato (incluindo `diversity`, `familiar_concepts` e pretensão BRL/USD) e aplica `strict_constraints` (`never_claim_skills`, `forbidden_actions`, `fixed_answers`, `unknown_answer_policy`). Por padrão (`auto_submit=False`), o agente para antes do envio final, bloqueia cliques em portais 1-click (InfoJobs/Catho) e pausa ante qualquer bloqueio (CAPTCHA, login, teste técnico ou pergunta ausente no perfil), registrando perguntas novas na base `form_questions`.
+4. **Resiliência anti-bot e reuso de sessão Chromium via CDP:** execução visível (`HEADLESS=False` por padrão) com perfil persistente em `pt-BR`, delays configuráveis (`SCRAPER_MIN_DELAY_SECONDS`–`SCRAPER_MAX_DELAY_SECONDS`), reuso automático de instância Chromium via `BROWSER_CDP_PORT` (`9222`) / `DevToolsActivePort`, preflight de saúde de cookies ATS via CDP `Storage.getCookies` e aborto seguro sem corromper status diante de bloqueio persistente de sessão/authwall.
+5. **Observabilidade estruturada e telemetria financeira unificada:** cada execução grava logs `DEBUG` em JSONL sanitizado (`data/logs/sessions/<session_id>/session.jsonl`) e artefatos estruturados em `pages/*.json`, enquanto custos USD e tokens de todas as etapas (`triage`, `build-cv`, `apply` e Jev) são consolidados em `llm_usage_events` no SQLite (com suporte a backfill de sessões antigas e consulta de créditos OpenRouter).
+6. **App desktop nativo acoplado via sidecar local (`Tauri v2 + Starlette ASGI`):** o shell Rust (`desktop/src-tauri`) gerencia o ciclo de vida do servidor Python em `127.0.0.1:8788`, enquanto a UI React (Editorial UI v2 com 6 temas, 4 escalas tipográficas `rem` e fontes offline `@fontsource`) consome 32 endpoints REST + WebSocket para disparar etapas individuais ou sequências multi-etapa (com seletor de `job_id`), revisar fila HITL, gerenciar base de perguntas, acompanhar custos, editar perfil/configurações e controlar serviços locais.
 
 ---
 
@@ -25,47 +25,47 @@ O `job-agent` é um pipeline assíncrono local em Python (`>= 3.12`) que automat
 
 ```mermaid
 flowchart LR
-    subgraph Desktop["App Desktop Tauri v2 (desktop/)"]
-        UI["React 19 + TypeScript + Tailwind v4<br/>(Dashboard, Vagas, HITL, Sessoes, Config)"]
+    subgraph Desktop["App Desktop Tauri v2 (desktop/ — Editorial UI v2)"]
+        UI["React 19 + TS + Tailwind v4<br/>Dashboard, Vagas, HITL, Perguntas,<br/>Sessoes, Custos, Perfil, Config"]
         RUST["Shell Rust (src-tauri)<br/>SidecarState + Notifications + Opener"]
     end
 
     subgraph Server["API Local (src/server/, 127.0.0.1:8788)"]
-        API["Starlette ASGI + Uvicorn<br/>REST /api/* + WS /ws/events"]
-        RUNNER["PipelineRunner<br/>(lock 1 tarefa ativa + EventHub)"]
+        API["Starlette ASGI + Uvicorn<br/>32 rotas REST /api/* + WS /ws/events"]
+        RUNNER["PipelineRunner<br/>(lock 1 tarefa ativa, sequencias multi-etapa,<br/>job_id por etapa + EventHub)"]
     end
 
     RUST -->|"autostart / healthcheck<br/>main.py serve"| API
     UI <-->|"HTTP + WebSocket<br/>logs, progresso e HITL"| API
     API --> RUNNER
-    API -->|"POST /api/browser/launch"| CHROME["Chromium Persistente<br/>(janela normal, perfil pt-BR)"]
+    API -->|"POST /api/browser/launch"| CHROME["Chromium Persistente<br/>(CDP :9222, perfil pt-BR)"]
 
     G["Gmail API OAuth2<br/>(label:vagas is:unread)"] -->|"Fase 1: ingest"| LR["LinkResolver<br/>Unwrap + HTTP Redirects<br/>+ Descarte Preventivo"]
-    LR -->|"INSERT OR IGNORE<br/>sha256(canonical_url)"| DB[("SQLite WAL<br/>data/jobs.db")]
+    LR -->|"INSERT OR IGNORE<br/>sha256(canonical_url)"| DB[("SQLite WAL + FTS5<br/>data/jobs.db<br/>(jobs, form_questions,<br/>llm_usage_events)")]
 
-    DB -->|"Status: NEW<br/>Fase 2.1: fetch-jd"| JDE["JDExtractor<br/>Playwright Chromium<br/>Persistente (pt-BR)"]
+    DB -->|"Status: NEW<br/>Fase 2.1: fetch-jd"| JDE["JDExtractor + browser_cdp<br/>Playwright Chromium + SDUI<br/>+ Datas (posted_at/expires_at)"]
     JDE -->|"Titulo excluido"| TO["TRIAGED_OUT"]
     JDE -->|"Vaga encerrada"| EXP["EXPIRED"]
     JDE -->|"Auth/CAPTCHA persistente"| ABORT["Aborta lote<br/>(mantem NEW)"]
     JDE -->|"JD extraida e limpa"| JDF["JD_FETCHED"]
 
-    JDF -->|"Fase 2.2: triage"| S0["Stage 0: Regras<br/>(Titulo, Anos, Senioridade)"]
+    JDF -->|"Fase 2.2: triage"| S0["Stage 0: Regras<br/>(Titulo, Anos, Localizacao,<br/>Diversidade, Dedup)"]
     S0 -->|"Aprovada"| S1["Stage 1: TypeSafe Jev<br/>score / pre_filter"]
-    S1 -->|"Fail-open ou score >= min"| S2["Stage 2: LLM OpenRouter<br/>JSON Estrito + Travas Pos-LLM"]
+    S1 -->|"Fail-open ou score >= min"| S2["Stage 2: deepseek-v4.1-flash<br/>Evidence-First + Travas Pos-LLM"]
     S2 -->|"match_score >= 65"| TIN["TRIAGED_IN"]
     S2 -->|"REJECT / < 65"| TO
 
-    TIN -->|"Fase 2.3: build-cv"| PROXY["Proxy No-Think Local<br/>127.0.0.1:8787"]
-    PROXY <-->|"reasoning: enabled=false"| OR["OpenRouter API"]
-    TIN -->|"autostart proxy -> backend -> frontend"| RM["Resume-Matcher<br/>FastAPI :8000 + Next :3000"]
+    TIN -->|"Fase 2.3: build-cv"| PROXY["Proxy No-Think Local<br/>127.0.0.1:8787<br/>+ usage JSONL"]
+    PROXY <-->|"reasoning effort=none"| OR["OpenRouter API"]
+    TIN -->|"precheck expired + idioma PT/EN<br/>autostart proxy -> backend -> frontend"| RM["Resume-Matcher<br/>FastAPI :8000 + Next :3000<br/>(claude-haiku-5.5, swiss-single)"]
     RM <-->|"llm calls"| PROXY
     RM -->|"PDF adaptado + ATS score<br/>(fallback local Playwright)"| CVR["CV_READY"]
 
-    CVR -->|"Fase 3: apply"| GUARD["Guardrail Multimodal Jev<br/>(Screenshot + DOM)"]
-    GUARD -->|"already_applied"| APP["APPLIED"]
-    GUARD -->|"expired"| EXP
-    GUARD -->|"captcha/login/final_review"| HITL["HITL_PENDING"]
-    GUARD -->|"job_open / form_in_progress"| BU["browser-use Agent<br/>(mode=ultrafast, REPL + OOPIF)"]
+    CVR -->|"Fase 3: apply"| CDP["CDP Preflight Health<br/>(Storage.getCookies)<br/>+ Guardrail Multimodal Jev"]
+    CDP -->|"already_applied"| APP["APPLIED"]
+    CDP -->|"expired"| EXP
+    CDP -->|"captcha/login/final_review"| HITL["HITL_PENDING"]
+    CDP -->|"job_open / form_in_progress"| BU["browser-use Agent<br/>(mistral-5-flash + vision,<br/>13 ATS Playbooks + Q&A DB)"]
     BU -->|"request_human_review<br/>(sem confirmacao na pagina)"| HITL
     BU -->|"auto_submit=True ou<br/>confirmacao detectada pos-HITL"| APP
 
@@ -73,8 +73,8 @@ flowchart LR
     RUNNER -->|"orquestra etapas"| JDE
     RUNNER -->|"orquestra etapas"| S0
     RUNNER -->|"orquestra etapas"| RM
-    RUNNER -->|"orquestra etapas"| GUARD
-    API <-->|"leitura/escrita SQL + PDF"| DB
+    RUNNER -->|"orquestra etapas"| CDP
+    API <-->|"SQL + PDF + Servicos"| DB
     MCP["MCPServer stdio<br/>(src/mcp_server.py)"] <-->|"Auditoria, HITL e Triggers"| DB
 ```
 
@@ -93,229 +93,234 @@ stateDiagram-v2
     JD_FETCHED --> ERROR: falha de classificacao apos retries
 
     TRIAGED_IN --> CV_READY: build-cv PDF + ats_score
+    TRIAGED_IN --> EXPIRED: precheck expired antes do build-cv
     TRIAGED_IN --> ERROR: falha Resume-Matcher / PDF
 
-    CV_READY --> HITL_PENDING: request_human_review / auto_submit=False
+    CV_READY --> HITL_PENDING: request_human_review / auto_submit=False / 1-click guard
     CV_READY --> APPLIED: auto_submit=True / already_applied / confirmacao pos-HITL
     CV_READY --> EXPIRED: vaga encerrada no apply / guardrail
     CV_READY --> ERROR: falha no agente / timeout
 
     HITL_PENDING --> APPLIED: --retry-hitl / confirmacao detectada / UI HITL / MCP mark_job_status
-    ERROR --> CV_READY: --retry-errors (se possuir pdf_path)
+    ERROR --> CV_READY: --retry-errors (somente se pdf_path existir em disco)
 ```
 
 ---
 
-## 3. Inventário Técnico — O Que Temos Até Agora
+## 3. Inventário Técnico — Estado Atual (`v0.2.5`)
 
 ### 3.1. Núcleo, Configuração, Banco e CLI
 
 | Módulo | Responsabilidades Principais | Detalhes-Chave |
 | :--- | :--- | :--- |
-| [main.py](../main.py) | CLI `argparse` unificada | 9 subcomandos: `ingest`, `fetch-jd`, `triage`, `build-cv`, `pipeline`, `apply`, `mcp`, `serve`, `status`. Flags globais `--log-level`, `--log-format` (`text`/`json`), `--no-session-log`. Códigos de saída `0` (`EXIT_OK`), `1` (`EXIT_PARTIAL`), `2` (`EXIT_CONFIG`), `130` (`Ctrl+C`). |
-| [src/config.py](../src/config.py) | `Settings` (`pydantic-settings`), modelos de domínio e `CandidateProfile` v2 | Carrega `.env` em modo *lazy* (PEP 562), incluindo `BROWSER_CDP_URL` opcional para acoplamento a sessão Chromium existente. `JobPosting` valida SHA-256 da URL. `CandidateProfile` usa `_StrictModel(extra="forbid")` com `personal` (inclui `zip_code`, `phone` E.164), `links`, `tech_stack`, `experience`, `education`, `projects`, `languages`, `salary`, `location`, `target_seniority` e `strict_constraints`. |
-| [src/db.py](../src/db.py) | Persistência SQLite (`data/jobs.db`) sem ORM | Modo `WAL`, `timeout=10s`, índice `idx_jobs_status_created`. Migração automática idempotente (`_needs_table_migration` / `_migrate_jobs_table`) mantendo dados ao atualizar colunas ou `CHECK (status IN (...))`. Métodos dedicados para cada transição (`save_extracted_jd`, `save_triage_result`, `mark_hitl_pending`, `mark_applied`, `mark_already_applied`, `count_applied_today`, `get_pipeline_summary`). |
-| [src/logging_utils.py](../src/logging_utils.py) | Logging estruturado e rastreamento de sessão | Cria `data/logs/sessions/<ts>_<cmd>_<pid>/session.jsonl` (`DEBUG`) + pasta `pages/`. `sanitize_log_payload` mascara tokens (`Bearer ...`, `api_key`, `secret`, `token`, preservando contadores como `input_tokens`) e resume bytes/imagens (`data:image/...`). Deduplica logs de `browser_use` via `_SessionRecordDedupFilter` + `_handler_reachable_above` e silencia `httpx`, `httpx2`, `httpcore`, `httpcore2`, `openai._base_client`, `cdp_use` abaixo de `WARNING`. |
+| [main.py](../main.py) | CLI `argparse` unificada | 9 subcomandos: `ingest`, `fetch-jd`, `triage`, `build-cv`, `pipeline`, `apply`, `mcp`, `serve`, `status`. Suporte a `--job-id <id>` em todas as etapas por vaga (`fetch-jd`, `triage`, `build-cv`, `apply`). Flags globais `--log-level`, `--log-format` (`text`/`json`), `--no-session-log`. Códigos de saída `0` (`EXIT_OK`), `1` (`EXIT_PARTIAL`), `2` (`EXIT_CONFIG`), `130` (`Ctrl+C`). |
+| [src/config.py](../src/config.py) | `Settings` (`pydantic-settings`), modelos de domínio e `CandidateProfile` v2 | Carrega `.env` em modo *lazy* (PEP 562). Inclui `TITLE_INCLUDE_PATTERNS` / `TITLE_EXCLUDE_PATTERNS`, `TRIAGE_MAX_TOKENS`, `TRIAGE_REASONING_MODE`, `TRIAGE_MIN_JD_CHARS_HITL`, `TRIAGE_CROSS_CITY_DEDUP_SIMILARITY`, `BROWSER_AGENT_USE_VISION=True`, `BROWSER_AGENT_MAX_STEPS=50`, `BROWSER_AGENT_REASONING_MODE`, `BROWSER_CDP_PORT=9222`, `RESUMEMATCHER_MODEL="anthropic/claude-haiku-5.5"`, `RESUMEMATCHER_MASTER_RESUME_ID_PT/EN`, `BUILD_CV_PRECHECK_EXPIRED=True` e `USD_BRL_FALLBACK_RATE=5.5`. `CandidateProfile` v2 (`extra="forbid"`) engloba `personal`, `links`, `tech_stack` (com `familiar_concepts` e `professional`), `experience`, `education` (com `gpa_local`/`gpa_us`), `projects`, `languages`, `salary` (BRL + USD + `max_salary_multiplier_hitl`), `location` (`hybrid_cities`, `onsite_cities`, `require_explicit_work_model_for_remote`), `diversity` (`DiversityInfo`: PcD, sexo biológico, identidade de gênero, orientação sexual, raça/etnia), `open_questions` e `strict_constraints`. |
+| [src/db.py](../src/db.py) | Persistência SQLite (`data/jobs.db`) sem ORM | Modo `WAL`, `timeout=10s`, migração automática idempotente de schema e constraints. Mantém **3 tabelas**: (1) `jobs` (incluindo `posted_at`, `posted_at_source` com hierarquia de prioridade e `expires_at`); (2) `form_questions` + tabela virtual `form_questions_fts` (FTS5 `unicode61 remove_diacritics 2` mantida por triggers `ai`/`ad`/`au`); (3) `llm_usage_events` (telemetria de tokens/custo USD por etapa/modelo/sessão com `source_key` único idempotente e `backfill_llm_usage_from_sessions`). |
+| [src/logging_utils.py](../src/logging_utils.py) | Logging estruturado e rastreamento de sessão | Cria `data/logs/sessions/<ts>_<cmd>_<pid>/session.jsonl` (`DEBUG`) + pasta `pages/`. `sanitize_log_payload` mascara tokens (`Bearer ...`, `api_key`, `secret`, `token`, preservando contadores como `input_tokens`) e resume bytes/imagens (`data:image/...`). Deduplica logs de `browser_use` via `_SessionRecordDedupFilter` + `_handler_reachable_above` e silencia clientes HTTP/CDP abaixo de `WARNING`. |
+| [src/browser_cdp.py](../src/browser_cdp.py) | Reuso de Chromium via CDP e preflight de sessão ATS | Resolve automaticamente instâncias ativas via `BROWSER_CDP_URL`, `BROWSER_CDP_PORT` (`9222`) ou `DevToolsActivePort`; garante inicialização segura respeitando `SingletonLock`; abre abas via `/json/new`; diagnostica saúde de cookies de sessão via WebSocket CDP `Storage.getCookies` (`check_ats_session_health`) para **Gupy**, **Sólides** (com margem mínima de 10 min no JWT `exp`), **Jobbol** e **InfoJobs**, sem nunca registrar valores brutos de cookies/tokens. |
 
 ### 3.2. Fase 1 — Ingestão e Resolução de Links
 
 - **[src/ingestion/gmail_client.py](../src/ingestion/gmail_client.py):**
   - Autenticação OAuth2 (`gmail.modify`) via `credentials.json` + `token.json` com escrita atômica (`chmod 0600`) e refresh automático.
-  - Busca mensagens por `GMAIL_QUERY` (padrão `label:vagas is:unread`), percorre partes MIME (`text/html` preferencial, fallback `text/plain`) em thread separada via `asyncio.to_thread` (pois `httplib2` não é thread-safe) e só marca como lido após persistência bem-sucedida (respeitando `--no-mark-read`).
+  - Busca mensagens por `GMAIL_QUERY` (padrão `label:vagas is:unread`), percorre partes MIME (`text/html` preferencial, fallback `text/plain`) em thread separada via `asyncio.to_thread` (pois `httplib2` não é thread-safe), preserva `email_date` como fallback de `posted_at` e só marca como lido após persistência bem-sucedida (`--no-mark-read`).
 - **[src/ingestion/link_resolver.py](../src/ingestion/link_resolver.py):**
-  - Extrai links com BeautifulSoup (`lxml`), normaliza wrappers conhecidos (`linkedin.com/comm/...`, `l.facebook.com`, redirects do Indeed/Glassdoor/Click trackers) inclusive com suporte a `urljoin` para redirects relativos.
-  - Aplica descarte preventivo **zero-HTTP** (`should_discard_url`) para domínios agregadores/ruído (`trabajo.org`, `bebee.com`, `jooble.org`, `neuvoo.com`, redes sociais) e caminhos de listagem/busca sem vaga específica (`/jobs/search/`, `/jobs/search-results`, `/empregos-...`, `/Vaga/...-SRCH`, `/job-listing/` sem ID).
-  - Resolvido o HTTP assíncrono (`httpx` com semáforo `HTTP_MAX_CONCURRENCY=8`, retries e `HTTP_MAX_REDIRECTS=10`), valida `is_job_url` (exige esquema `http`/`https` e `netloc` não vazio) e aplica `canonicalize_url` para deduplicação consistente.
+  - Extrai links com BeautifulSoup (`lxml`), normaliza wrappers conhecidos (`linkedin.com/comm/...`, `l.facebook.com`, redirects do Indeed/Glassdoor/Click trackers) inclusive com `urljoin` para redirects relativos.
+  - Aplica descarte preventivo **zero-HTTP** (`should_discard_url`) para domínios agregadores/ruído, páginas institucionais/não-vaga e listagens sem ID específico.
+  - Resolve HTTP assíncrono (`httpx` com semáforo `HTTP_MAX_CONCURRENCY=8`, retries e `HTTP_MAX_REDIRECTS=10`), valida `is_job_url` e aplica `canonicalize_url` para deduplicação consistente.
 
-### 3.3. Fase 2.1 — Extração e Limpeza de JDs (`JDExtractor`)
+### 3.3. Fase 2.1 — Extração de JDs, SDUI e Datas (`JDExtractor`)
 
 - **[src/scraper/jd_extractor.py](../src/scraper/jd_extractor.py):**
-  - Executa Playwright com `launch_persistent_context` (ou `connect_over_cdp` quando `BROWSER_CDP_URL` está definido), `locale="pt-BR"`, `HEADLESS=False` por padrão, `viewport=1366x900` e flags de disfarce de automação (`--disable-blink-features=AutomationControlled`).
-  - Expande botões `"Ver mais"` / `"Show more"` (`_EXPAND_SELECTORS`), sonda o DOM (`_probe_dom`) para banners, formulários de login e iframes de CAPTCHA.
-  - **Ordem de extração (`extract_job_content_from_html`):**
-    1. Gupy (`[data-testid='text-section']`);
-    2. Seletores específicos de JD (`#job-details`, `.jobs-description__content`, `[data-test='jobDescriptionContent']`, `[data-testid='expandable-text-box']`, etc.);
-    3. JSON-LD `JobPosting` (`_extract_json_ld_job`) antes de fallbacks genéricos;
-    4. Fallbacks amplos (`article`, `main`, `[role='main']`, `body`).
-  - **Limpeza estrutural do LinkedIn (`clean_linkedin_jd_text`, bilíngue EN + PT-BR):** quando o LinkedIn logado cai no fallback `<main>`, preserva apenas cabeçalho conciso (empresa, título, local, modalidade/regime) + `Sobre a vaga` / `About the job`, removendo botões de IA/ações, `Pessoas que você pode contatar` / `People you can contact`, `Ative um alerta...` / `Set alert...`, `Estatísticas sobre as candidaturas/empresa` (Bing/Concorrentes), card `Sobre a empresa` / `About the company` e `Mais vagas` / `More jobs`.
-  - **Cloudflare & Anti-bot (`detect_auth_block`):** espera ativa para desafios transitórios (EN + PT-BR, incluindo `"Verificação adicional necessária"` / `"Just a moment"` / `"Um momento"`), e bloqueio seguro (`AuthBlockError`) se login/CAPTCHA persistir (preservando status `NEW` e salvando snapshot diagnóstico `*_jd_blocked_*.json`).
-  - **Descarte preventivo por título:** títulos casando `TITLE_EXCLUDE_PATTERNS` vão direto para `TRIAGED_OUT` em `fetch-jd` antes de qualquer chamada de LLM.
-  - **Correção de estabilidade no Chromium:** `_reset_page` abre a nova aba antes de fechar a antiga para evitar erro `Target.createTarget: Failed to open a new tab` quando a janela fecharia com zero abas.
+  - Executa Playwright reutilizando Chromium ativo via CDP (`src/browser_cdp.py`) ou `launch_persistent_context`, `locale="pt-BR"`, `HEADLESS=False` por padrão e flags anti-detecção (`--disable-blink-features=AutomationControlled`).
+  - Expande botões `"Ver mais"` / `"Show more"` e sonda o DOM para banners, formulários de login e iframes de CAPTCHA.
+  - **Extração estruturada e enriquecida:**
+    - Suporte a Gupy, seletores específicos de JD, JSON-LD `JobPosting`, **LinkedIn SDUI** (`_extract_linkedin_sdui_pre_heading_lines`, `_extract_linkedin_top_card_metadata`) com cabeçalho enriquecido e limpeza bilíngue EN/PT-BR (`clean_linkedin_jd_text`), além de parser dedicado de cabeçalho/título/empresa/expiração no **Glassdoor** (`_resolve_glassdoor_title_company`, `_is_inside_glassdoor_sidebar`).
+    - **Extração de datas (`extract_job_dates_from_html`):** extrai `posted_at` (com prioridade de fonte `json_ld > dom_exact > meta/api > dom > dom_relative > jd_text > email_date`) e `expires_at` para Gupy, Glassdoor, LinkedIn e JSON-LD.
+  - **Cloudflare & Anti-bot (`detect_auth_block` / `is_hard_auth_redirect`):** espera ativa para desafios transitórios EN/PT-BR e aborto seguro (`AuthBlockError`) preservando `NEW` + snapshot diagnóstico em `pages/`.
+  - **Descarte preventivo por título:** combina `TITLE_INCLUDE_PATTERNS` e `TITLE_EXCLUDE_PATTERNS` para rejeitar títulos incompatíveis antes de gastar tokens de LLM.
 
 ### 3.4. Fase 2.2 — Triagem Inteligente em 3 Estágios + TypeSafe Jev
 
 - **[src/llm/jev_client.py](../src/llm/jev_client.py):**
-  - Cliente `httpx.AsyncClient` para a OpenRouter Decisions API (`https://openrouter.ai/api/alpha/decisions`, modelo padrão `~typesafe/jev-latest`).
-  - Suporta perguntas `noul` (binária calibrada `[0, 1]`), `choice` (distribuição discreta + confiança) e `score` (escala ordinal normalizada para `[0.0, 1.0]`).
-  - Normaliza imagens base64 via Pillow (`_MIN_IMAGE_DIM=280`, `_MAX_IMAGE_DIM=1568`, `_MAX_IMAGE_PIXELS`), controla concorrência (`JEV_CONCURRENCY=8`) e faz retries com backoff em `429`, `5xx` e timeouts.
+  - Cliente `httpx.AsyncClient` para a OpenRouter Decisions API (`https://openrouter.ai/api/alpha/decisions`, modelo padrão `~typesafe/jev-latest`), suportando `noul`, `choice` e `score`, normalização multimodal via Pillow, concorrência (`JEV_CONCURRENCY=8`), retries com backoff e registro de custos em `llm_usage_events`.
 - **[src/triage/classifier.py](../src/triage/classifier.py):**
-  - **Estágio 0 (Determinístico):** `check_hard_disqualifiers` rejeita títulos em `TITLE_EXCLUDE_PATTERNS`, suporte/helpdesk, `jovem aprendiz`, cargos não-TI e JDs que exijam senioridade incompatível ou `> TRIAGE_MAX_REQUIRED_YEARS` (padrão `4` anos).
-  - **Estágio 1 (TypeSafe Jev):** quando `JEV_ENABLED=True`, avalia um resumo da vaga (`_MAX_JEV_JD_CHARS=3000`) com escala de 5 níveis (`0..4`). No modo `pre_filter` (padrão), vagas com score normalizado `< JEV_PREFILTER_MIN_SCORE` (`0.35`) são rejeitadas como `TRIAGED_OUT`; falhas no Jev operam em **fail-open** encaminhando ao Estágio 2. No modo `only`, o Jev decide diretamente sem Estágio 2.
-  - **Estágio 2 (`TRIAGE_MODEL` via `AsyncOpenAI`):** executa em paralelo sob semáforo (`--concurrency` ou `TRIAGE_CONCURRENCY=4`), exigindo JSON estrito validado por `TriageResult`, enquanto persistências SQLite ocorrem apenas no event loop principal após coleta/conclusão segura. Aplica travas pós-LLM (corte em `TRIAGE_MIN_SCORE=65.0` e checagem de `seniority`/anos).
+  - **Estágio 0 (Determinístico endurecido):**
+    - Rejeita títulos fora de `TITLE_INCLUDE_PATTERNS` ou casando `TITLE_EXCLUDE_PATTERNS`, suporte/helpdesk, `jovem aprendiz`, cargos não-TI, senioridade incompatível e requisitos acima de `TRIAGE_MAX_REQUIRED_YEARS` (`4` anos).
+    - Filtra **localização e modelo de trabalho** (remoto/híbrido/presencial comparados contra `location.work_models`, `hybrid_cities`, `onsite_cities` e `require_explicit_work_model_for_remote`).
+    - Filtra **vagas afirmativas / PcD** comparando critérios explícitos da JD contra `profile.diversity` (`DiversityInfo`).
+    - Deduplica vagas com **JD exata ou cross-city** (`TRIAGE_CROSS_CITY_DEDUP_SIMILARITY=0.85`) e sinaliza JDs curtas (`< TRIAGE_MIN_JD_CHARS_HITL`) ou salários outliers (`max_salary_multiplier_hitl`).
+  - **Estágio 1 (TypeSafe Jev):** escala de 5 níveis (`0..4`) em modo `pre_filter` (corte padrão `JEV_PREFILTER_MIN_SCORE=0.35`, fail-open) ou `only`.
+  - **Estágio 2 (`TRIAGE_MODEL`, padrão calibrado `deepseek/deepseek-v4.1-flash-1214`):** prompt *evidence-first*, `temperature=0.0`, reasoning desativado (`TRIAGE_REASONING_MODE="effort_none"`), `TRIAGE_MAX_TOKENS=1600`, concorrência sob semáforo (`TRIAGE_CONCURRENCY=4`), validação Pydantic estrita, travas pós-LLM (`TRIAGE_MIN_SCORE=65.0`) e persistência de custo USD/tokens em `llm_usage_events`.
 
-### 3.5. Fase 2.3 — Resume-Matcher, Prompt Nudge e Proxy OpenRouter No-Think
+### 3.5. Fase 2.3 — Resume-Matcher Bilíngue, `swiss-single` e Proxy OpenRouter No-Think
 
 - **[scripts/openrouter_nothink_proxy.py](../scripts/openrouter_nothink_proxy.py):**
-  - Micro-proxy ASGI (`Starlette` + `uvicorn` + `httpx`, escuta padrão `127.0.0.1:8787`) que expõe `/health` e repassa chamadas para `https://openrouter.ai/api/v1`.
-  - Em `POST .../chat/completions`, remove `"reasoning_effort"` (evitando conflito ou ativação indesejada em modelos que não aceitam `"minimal"` ou cujo backend do Resume-Matcher rejeita `"none"`) e injeta `"reasoning": {"enabled": false}` (ou `{"effort": "none"}`), com suporte completo a respostas streaming SSE e não-streaming.
+  - Micro-proxy ASGI (`Starlette` + `uvicorn` + `httpx`, escuta `127.0.0.1:8787`) que expõe `/health`, remove `reasoning_effort`, injeta `reasoning` conforme `OPENROUTER_PROXY_REASONING_MODE` (`effort_none` ou `enabled_false`), suporta SSE e grava telemetria de uso/custo em `data/openrouter_proxy_usage.jsonl` (posteriormente consolidada em `llm_usage_events`).
 - **[src/resume/matcher_bridge.py](../src/resume/matcher_bridge.py):**
-  - **Ciclo de autostart em `run()`:** verifica e sobe em ordem estrita:
-    1. `ensure_proxy_running()` (`GET /health` em `OPENROUTER_PROXY_URL` → sobe `scripts/openrouter_nothink_proxy.py` com log em `data/openrouter_proxy.log`);
-    2. `ensure_backend_running()` (`GET /api/v1/health` → sobe `uv run app` em `RESUMEMATCHER_BACKEND_DIR` com log em `data/resumematcher_backend.log`);
-    3. `ensure_frontend_running()` (sobe `npm run start` ou `npm run dev` em `RESUMEMATCHER_FRONTEND_DIR` para renderização fiel do `/pdf`);
-    4. `ensure_llm_configured()` (configura provedor/modelo caso não configurado, sincroniza `enable_interview_prep` via `/api/v1/config/features` e sincroniza `default_prompt_id` para `RESUMEMATCHER_PROMPT_ID`, padrão `"nudge"`, via `/api/v1/config/prompts`).
-  - **Geração e exportação:** limpa a JD (`clean_jd_for_tailoring` removendo ruídos de benefícios/LGPD antes do tailoring), envia `prompt_id` para `POST /api/v1/resumes/improve`, sanitiza e ajusta headline quando compatível (`sanitize_headline_title`), captura `ats_score` e detalhes (`sub_scores`, `missing_keywords`, `recommendations`), exporta PDF via `/api/v1/resumes/{id}/pdf` e usa renderização local HTML→PDF via Playwright (`render_resume_data_to_html`) como fallback se o backend PDF não estiver disponível.
+  - **Pré-checagem e idioma:** opcionalmente valida se a vaga expirou antes de gerar CV (`BUILD_CV_PRECHECK_EXPIRED=True`), detecta automaticamente o idioma da vaga (`detect_job_language` → `pt`/`en`), seleciona o Master Resume correspondente (`RESUMEMATCHER_MASTER_RESUME_ID_PT` ou `RESUMEMATCHER_MASTER_RESUME_ID_EN`) e sincroniza `content_language` no Resume-Matcher.
+  - **Ciclo de autostart ordenado:** `proxy (:8787)` → `backend (:8000)` → `frontend (:3000)` → `ensure_llm_configured` (modelo padrão calibrado `anthropic/claude-haiku-5.5`, `default_prompt_id="nudge"`, `enable_interview_prep=False`).
+  - **Tailoring seguro e exportação PDF:** limpa a JD, repassa restrições de `never_claim_skills`, sanitiza a headline (`sanitize_headline_title`), captura `ats_score`/`sub_scores`/`missing_keywords` e exporta PDF com parâmetros `swiss-single` (`build_pdf_query_params`), mantendo fallback local HTML→PDF via Playwright.
+  - **Re-exportação sem re-tailoring (`reexport_job_pdf`):** permite regenerar apenas o PDF no Resume-Matcher (via API `/api/jobs/{job_id}/pdf/reexport` e botão `PdfSplitButton` na UI) sem refazer a chamada LLM.
 
-### 3.6. Fase 3 — Candidatura Autônoma (`browser-use`), HITL, OOPIF e MCP
+### 3.6. Fase 3 — Candidatura Autônoma (`browser-use`), 13 Playbooks ATS, Visão e MCP
 
+- **[src/agent/ats_playbooks.py](../src/agent/ats_playbooks.py):**
+  - Arquitetura em 2 camadas amigável a *prefix-cache*: camada 1 enxuta no system prompt + camada 2 modular com **13 famílias ATS** (`greenhouse`, `workable`, `linkedin`, `glassdoor`, `smartapply`, `inhire`, `gupy`, `solides`, `jobbol`, `geekhunter`, `infojobs`, `workatastartup`, `catho`).
+  - Injeção zero-step quando o host inicial é conhecido + `_ATSPlaybookGuard` append-only em redirects/OOPIFs + tool `get_ats_playbook(host)`.
+  - Normalizadores de URL (ex.: remove `view=true` na GeekHunter), marcadores dedicados (`already_applied_markers`, `expired_markers`, `confirmation_markers`, `fresh_submission_markers`) e proteção contra **envio 1-click** em InfoJobs e Catho (`one_click_submit_risk=True`).
 - **[src/agent/applicator.py](../src/agent/applicator.py):**
-  - **Guardrail pré-agente (`_run_browser_guardrail`):** antes de gastar tokens do agente visual pesado, navega/sonda a aba (`_GUARD_PROBE_JS`) e captura screenshot opcional, pedindo ao TypeSafe Jev (`choice`) a classificação em 7 estados (`job_open`, `already_applied`, `expired`, `captcha_cloudflare`, `login_required`, `form_in_progress`, `final_review`). Vagas já candidatadas (`APPLIED` sem consumir cota diária), expiradas (`EXPIRED`) ou bloqueadas (`HITL_PENDING` com pausa interativa opcional no terminal) são resolvidas antes de abrir o loop principal.
-  - **Locale & Fingerprint PT-BR:** `_ensure_chromium_pt_br_preferences` grava `intl.accept_languages` e `selected_languages` (`"pt-BR,pt"`) no `Default/Preferences` do perfil persistente antes de iniciar o Chromium, combinado com override temporário de `LANGUAGE="pt_BR:pt"` durante `browser.start()` e comandos CDP `Emulation.setLocaleOverride` / `Emulation.setUserAgentOverride` (`acceptLanguage="pt-BR,pt;q=0.9"`). Suporta conexão opcional via `BROWSER_CDP_URL`.
-  - **Agente `browser-use` (`mode="ultrafast"`):**
-    - `Request` + execução em REPL Python persistente com tools do agente: `request_human_review`, `mark_already_applied` e `mark_job_expired`.
-    - `_install_live_history_tracker` usa hooks de `CombinedCapability` (`before_model_request`, `after_model_request`, `before_tool_execute`, `after_tool_execute`) + fallback em `agent._reports.rec.steps` para salvar transcripts completos (`*_transcript.json`, incluindo steps, uso de tokens e `cost_usd`) mesmo quando cancelado por HITL ou `Ctrl+C`.
-    - **Regras operacionais injetadas no prompt & system extension:**
-      - Anti-truncamento: chamar `bu.state(max=30000)` ou `js(...)` sempre que `bu.state(max=3000)` exibir `cut here` / `lines cut` (ex.: formulários `*.inhire.app` abaixo de JD longa);
-      - Telefone DDI `+55` e `zip_code` literal do perfil (nunca enviar com prefixo `+1`/EUA);
-      - Playbook para Glassdoor → `smartapply.indeed.com` (`list_tabs()` + `switch_tab(...)`, diferenciar "Candidatar" de "Salvar vaga");
-      - Playbook OOPIF / iframes cross-origin (`form-app.inhire.app`): `iframe_target(...)`, `js(..., target_id=tid)` e `click_at_xy(x, y)` com coordenadas somadas do iframe;
-      - Rádios/checkboxes customizados ocultos (`Target hidden`): clicar em `<label>`/`<span>` via `js(...)` ou `click_at_xy(...)`;
-      - Verificação pré-HITL de campos `*` preenchidos e botão de envio não `disabled`.
-  - **Reconciliação pós-HITL (`detect_submission_confirmation` / `_resolve_hitl_or_manual_submission`):** captura o catálogo da página (`_capture_page_catalog`) ao parar por HITL ou `auto_submit=False`; se detectar banners bilíngues explícitos de candidatura enviada (`"sua candidatura foi enviada"`, `"candidatura enviada agora"`, `"your application was sent"`, `"application submitted"`, etc.), promove automaticamente o registro no banco para `APPLIED` em vez de deixá-lo preso em `HITL_PENDING`.
+  - **Preflight CDP & Guardrail Multimodal Jev:** verifica saúde dos cookies de sessão ATS via `check_ats_session_health` (exibindo avisos acionáveis), executa sonda de página + screenshot (com fallback via CDP) e classifica o estado em 7 categorias via Jev antes de iniciar o agente principal.
+  - **Agente `browser-use` (`mode="ultrafast"`, padrão calibrado `mistralai/mistral-5-flash`, `BROWSER_AGENT_USE_VISION=True`, `max_steps=50`):**
+    - Prompt C1 de visão cirúrgica promovido após benchmark Fase 4-C/F.
+    - Tools expostas no REPL: `request_human_review`, `mark_already_applied`, `mark_job_expired`, `get_ats_playbook`, `search_saved_answers` (consulta FTS5 em `form_questions`) e `record_open_question` (salva perguntas novas para resposta humana).
+    - Guarda determinística de envio final (`_detect_js_final_submit`, `_detect_blocked_submit_label`, `_detect_catho_one_click_submit`), suporte a personalização Gupy (incluindo avanço de etapas com botão desabilitado) e tratamento de reCAPTCHA passivo/OOPIF.
+    - Reconciliação pós-HITL (`detect_submission_confirmation` / `_resolve_hitl_or_manual_submission`) protegida contra falsos positivos e falsos negativos, registrando `applied_at` e gravando custo por passo e resumo em `llm_usage_events`.
 - **[src/mcp_server.py](../src/mcp_server.py):**
-  - Servidor `MCPServer` (`mcp >= 2.3.0`) em transporte `stdio` expondo 4 tools: `get_pipeline_summary`, `list_hitl_jobs`, `mark_job_status` e `trigger_pipeline_step` (`ingest`, `fetch-jd`, `triage`, `build-cv`).
+  - Servidor `MCPServer` (`mcp >= 2.3.0`) em transporte `stdio` com 4 tools: `get_pipeline_summary`, `list_hitl_jobs`, `mark_job_status` (com trava impedindo promover para `CV_READY` sem arquivo PDF existente em disco) e `trigger_pipeline_step` (`ingest`, `fetch-jd`, `triage`, `build-cv`).
 
 ### 3.7. API Local REST & WebSocket (`src/server/`)
 
-Subida via `uv run main.py serve` (padrão `127.0.0.1:8788`), fornece a ponte local desacoplada entre o pipeline Python e a interface Tauri:
+Subida via `uv run main.py serve` (padrão `127.0.0.1:8788`), expõe **32 rotas REST + 1 canal WebSocket**:
 
 - **[src/server/app.py](../src/server/app.py):**
-  - Aplicação `Starlette` + `Uvicorn` com `CORSMiddleware` restrita a `localhost`, `127.0.0.1`, `tauri://localhost` e `https://tauri.localhost`.
-  - **Endpoints REST:**
-    - `GET /api/health` e `GET /api/summary` (contagens por status, aplicados hoje, médias de score e `max_daily_applications`);
-    - `GET /api/jobs` (filtros `status`, `platform`, `q`, `limit`, `offset`), `GET /api/jobs/{job_id}`, `POST /api/jobs/{job_id}/status` e `GET /api/jobs/{job_id}/pdf` (streaming `FileResponse` com `content_disposition_type="inline"` e validação de caminho dentro de `RESUMES_DIR`/`DATA_DIR`);
-    - `GET /api/pipeline/status`, `POST /api/pipeline/run`, `POST /api/pipeline/cancel`;
-    - `GET /api/sessions`, `GET /api/sessions/{session_id}` e `GET /api/sessions/{session_id}/artifacts/{artifact_name}` (validação de ID contra path traversal via `_SAFE_SESSION_ID_RE`);
-    - `GET`/`PUT /api/config/profile` (`CandidateProfile` v2), `GET`/`PATCH /api/config/settings` (mascaramento de `OPENROUTER_API_KEY` e atualização atômica do `.env`), `GET /api/accounts/status`, `GET /api/services/status` (proxy `:8787`, Resume-Matcher `:8000` e `:3000`);
-    - `POST /api/browser/launch` (abre o Chromium persistente dedicado com a URL alvo).
-  - **WebSocket `GET /ws/events`:** envia snapshot inicial (`hello` com `summary`, `pipeline` e `recent_events`), suporta heartbeat `ping`/`pong` e transmite eventos em tempo real.
-- **[src/server/events.py](../src/server/events.py):**
-  - `EventHub` thread-safe (`loop.call_soon_threadsafe`) com histórico em memória (`history_limit=250`) e filas assinantes (`queue_maxsize=512`).
-  - `WebSocketLogHandler` + `capture_logs_to_hub` anexam temporariamente aos loggers root e `browser_use`, sanitizando payloads via `sanitize_log_payload` antes de emitir eventos `log`.
-- **[src/server/runner.py](../src/server/runner.py):**
-  - `PipelineRunner` garante no máximo 1 execução em background por vez (`PipelineConflictError` → HTTP `409`), cria sessão em `SESSION_LOGS_DIR` (`ui_<step>`) e publica `task_started`, `task_finished`, `task_failed`, `task_cancelled`, `db_updated` e `hitl_pending` (detectando novas vagas que entraram em `HITL_PENDING` ao final da etapa).
-- **[src/server/services.py](../src/server/services.py):**
-  - Camada de serviços para consultas/paginação SQLite, resolução segura de PDFs, leitura/escrita atômica do `.env` (whitelist `_EDITABLE_ENV_KEYS` + rollback automático em caso de erro de validação em `Settings`), manipulação de `data/perfil.json`, leitura paginada de `session.jsonl`/`pages/*.json` e inicialização direta do Chromium persistente em janela normal (`launch_browser_session`, com `--lang=pt-BR` e `--disable-blink-features=AutomationControlled`).
+  - `CORSMiddleware` restrita a `localhost`, `127.0.0.1`, `tauri://localhost` e `https://tauri.localhost`.
+  - **Saúde e Resumo:** `GET /api/health`, `GET /api/summary`.
+  - **Vagas e PDFs:** `GET /api/jobs` (filtros `status`, `platform`, `q`, `limit`, `offset`), `GET /api/jobs/{job_id}` (inclui detecção de `possible_duplicate_of`), `PATCH /api/jobs/{job_id}` (edição de `title`/`company`), `POST /api/jobs/{job_id}/status`, `GET /api/jobs/{job_id}/pdf` (`no-store` anti-cache + proteção contra path traversal), `POST /api/jobs/{job_id}/pdf/reexport`.
+  - **Pipeline:** `GET /api/pipeline/status`, `POST /api/pipeline/run` (suporta `step` único ou lista `steps` para sequências multi-etapa e `job_id` em `fetch-jd`/`triage`/`build-cv`/`apply`), `POST /api/pipeline/cancel`.
+  - **Sessões & Artefatos:** `GET /api/sessions`, `GET /api/sessions/{session_id}`, `GET /api/sessions/{session_id}/artifacts/{artifact_name}`.
+  - **Configuração, Perfil e Contas:** `GET`/`PUT /api/config/profile`, `GET`/`PATCH /api/config/settings`, `GET /api/accounts/status`.
+  - **Controle de Serviços Locais:** `GET /api/services/status`, `POST /api/services/start`, `POST /api/services/stop`, `POST /api/services/restart` (gerencia proxy `:8787`, Resume-Matcher backend `:8000` e frontend `:3000`).
+  - **Base de Perguntas (`form_questions`):** `GET /api/questions`, `POST /api/questions`, `PATCH /api/questions/{question_id}`, `DELETE /api/questions/{question_id}`.
+  - **Telemetria de Custos:** `GET /api/costs/summary` (filtros por data/modelo/etapa e `group_by`), `GET /api/costs/events`, `POST /api/costs/backfill`, `GET /api/costs/openrouter-credits`.
+  - **Navegador:** `POST /api/browser/launch` (inicia/reutiliza Chromium persistente com porta CDP).
+  - **Tempo Real:** `WebSocket /ws/events` (envia `hello` inicial com resumo/pipeline/histórico, heartbeat `ping`/`pong`, e eventos `log`, `task_started`, `task_finished`, `task_failed`, `task_cancelled`, `db_updated`, `hitl_pending`).
+- **[src/server/events.py](../src/server/events.py):** `EventHub` thread-safe com buffer de histórico (`250`) e captura sanitizada de logs.
+- **[src/server/runner.py](../src/server/runner.py):** `PipelineRunner` com lock de concorrência (`HTTP 409`), resolução de sequências multi-etapa (`_resolve_steps_sequence`), validação de `job_id` por etapa, criação de sessões `ui_<step>` / `ui_seq_<steps>` e disparo de eventos `hitl_pending`.
+- **[src/server/services.py](../src/server/services.py):** consultas SQLite, detecção de duplicatas, re-exportação de PDF, atualização atômica do `.env` com whitelist e rollback, controle de processos dos serviços locais, consulta de créditos OpenRouter e `launch_browser_session`.
 
-### 3.8. App Desktop Nativo (`desktop/` — Tauri v2 + React/TypeScript)
+### 3.8. App Desktop Nativo (`desktop/` — Tauri v2 + Editorial UI v2)
 
 - **Shell Nativo Rust ([desktop/src-tauri/](../desktop/src-tauri)):**
-  - Escolhido Tauri v2 (no Linux via WebKitGTK) em vez de Electron porque `browser-use` 1.x exige `Target.createTarget` via CDP, não suportado por `WebContentsView` do Electron; assim o app nativo permanece dedicado à operação/monitoramento enquanto o Chromium persistente roda isolado em janela normal sob demanda.
-  - [desktop/src-tauri/src/sidecar.rs](../desktop/src-tauri/src/sidecar.rs): `SidecarState` localiza a raiz do projeto (ou `JOB_AGENT_ROOT`), detecta backend prévio em `127.0.0.1:8788` (`managed = false`) ou inicia `<root>/.venv/bin/python main.py serve` (fallback `uv run`), aguarda `/api/health`, expõe comandos IPC `backend_status` e `restart_backend`, e encerra o processo filho graciosamente no fechamento da janela (`SIGTERM` com fallback `kill`).
-  - [desktop/src-tauri/src/lib.rs](../desktop/src-tauri/src/lib.rs), [tauri.conf.json](../desktop/src-tauri/tauri.conf.json) e [capabilities/default.json](../desktop/src-tauri/capabilities/default.json): janela principal `960x900` (`minWidth: 640`, `minHeight: 600`), plugins `tauri-plugin-notification` (alertas nativos para `hitl_pending`) e `tauri-plugin-opener` (`openExternalUrl` e `revealItemInDir` para abrir o gerenciador de arquivos do sistema na pasta do PDF).
-- **Interface React ([desktop/src/](../desktop/src)):**
-  - Stack: React 19, TypeScript, Vite, Tailwind CSS v4, `lucide-react` e `pdfjs-dist`.
-  - **Navegação (`Sidebar` + `TopBar` + `App.tsx`):**
-    - **Dashboard ([DashboardPage.tsx](../desktop/src/pages/DashboardPage.tsx)):** cards do funil, cota diária, médias de Match/ATS e disparo parametrizado de etapas (`ingest`, `fetch-jd`, `triage`, `build-cv`, `pipeline`, `apply`) com limites explícitos validados nos inputs e sem opção `headless` na UI.
-    - **Vagas ([JobsPage.tsx](../desktop/src/pages/JobsPage.tsx)):** busca textual, filtros por status e plataforma, lista e inspetor detalhado com `CopyableText` para URL/ID, atualização manual de status, abertura do link no Chromium persistente, botão para revelar PDF no gerenciador de arquivos do SO e preview inline do currículo.
-    - **Revisão HITL ([HitlReviewPage.tsx](../desktop/src/pages/HitlReviewPage.tsx)):** fila `HITL_PENDING` com visualização lado a lado de JD/triagem/motivo HITL, preview do PDF, abertura no Chromium, disparo `--retry-hitl` por vaga e promoção manual de status.
-    - **Sessões & Logs ([SessionsPage.tsx](../desktop/src/pages/SessionsPage.tsx)):** listagem de sessões (`data/logs/sessions/`), leitura paginada de `session.jsonl` e visualização de artefatos JSON em `pages/`.
-    - **Configurações ([SettingsPage.tsx](../desktop/src/pages/SettingsPage.tsx)):** status de contas/serviços (`OpenRouter`, `Gmail`, `Chromium`, `Resume-Matcher` e proxy `:8787`), editor seguro de variáveis `.env` (sem exposição de `HEADLESS` na UI) e editor visual de `data/perfil.json` (`CandidateProfile` v2).
-    - **Drawer ao Vivo ([LiveLogDrawer.tsx](../desktop/src/components/LiveLogDrawer.tsx)):** stream WebSocket (`EventStreamClient` em [ws.ts](../desktop/src/lib/ws.ts)) com buffer de até 500 entradas, filtro por nível e reconexão exponencial automática.
-  - **Adaptações de UX para WebKitGTK / Desktop:**
-    - [PdfViewer.tsx](../desktop/src/components/PdfViewer.tsx): renderiza PDFs em `<canvas>` via `pdfjs-dist` (com zoom), evitando `<iframe>` em branco no WebKitGTK (que não possui visualizador PDF nativo embutido).
-    - [Select.tsx](../desktop/src/components/Select.tsx): dropdown customizado via portal React respeitando o tema escuro em vez do popup nativo claro do GTK.
+  - [sidecar.rs](../desktop/src-tauri/src/sidecar.rs): `SidecarState` localiza a raiz do projeto (ou `JOB_AGENT_ROOT`), detecta backend prévio em `127.0.0.1:8788` ou sobe `<root>/.venv/bin/python main.py serve` (fallback `uv run`), aguarda `/api/health`, expõe comandos IPC `backend_status`/`restart_backend` e realiza shutdown gracioso (`SIGTERM`).
+  - Plugins nativos: `tauri-plugin-notification` (alertas desktop para `hitl_pending`) e `tauri-plugin-opener` (abertura de links e `revealItemInDir` para revelar PDFs no gerenciador de arquivos).
+- **Editorial UI v2 ([desktop/src/](../desktop/src)):**
+  - Stack: React 19, TypeScript, Vite, Tailwind CSS v4 (`@theme inline`), `@tanstack/react-virtual`, `lucide-react`, `pdfjs-dist` e fontes offline `@fontsource` (`Geist`, `Inter`, `Instrument Serif`, `Newsreader`, `Barlow Condensed`, `Syne`, `IBM Plex Mono`, `JetBrains Mono`).
+  - **Design System & Customização ([appearance.ts](../desktop/src/lib/appearance.ts), [AppearanceSettingsTab.tsx](../desktop/src/components/AppearanceSettingsTab.tsx)):**
+    - 6 temas (`Obsidiana & Cobre`, `Imprensa Suíça`, `Arquivo Florestal`, `Grafite & Cobalto`, `Monocromo Zinco` e modo claro `Papel Jornal`);
+    - 4 escalas tipográficas 100% em `rem` (`Compacta 14px`, `Padrão 15px`, `Confortável 16.5px`, `Ampliada 18px`);
+    - Presets selecionáveis de fontes Sans, Display e Mono; barra lateral recolhível em trilho de `56px` (`Ctrl+B`) com `BrandMark` geométrico; `LiveLogDrawer` alternável com `Ctrl+\`` e badges inline de custo.
+  - **8 Views Principais ([App.tsx](../desktop/src/App.tsx) + [Sidebar.tsx](../desktop/src/components/Sidebar.tsx)):**
+    1. **[DashboardPage.tsx](../desktop/src/pages/DashboardPage.tsx):** funil interativo, cota diária, médias Match/ATS, disparo de etapa única ou **sequências multi-etapa** com mesclagem de parâmetros, seletor de `job_id` existente e placeholders explícitos de defaults.
+    2. **[JobsPage.tsx](../desktop/src/pages/JobsPage.tsx):** lista virtualizada (`@tanstack/react-virtual`), split-pane redimensionável, filtros por status/plataforma/busca, edição inline de título e empresa, alerta de possíveis duplicatas, exibição de `posted_at`/`expires_at`, parser amigável de erros ([errorParser.ts](../desktop/src/lib/errorParser.ts)) e [PdfSplitButton.tsx](../desktop/src/components/PdfSplitButton.tsx) (visualizar, re-exportar via Resume-Matcher ou revelar no SO).
+    3. **[HitlReviewPage.tsx](../desktop/src/pages/HitlReviewPage.tsx):** fila `HITL_PENDING`, chips de bloqueadores extraídos por [hitlParser.ts](../desktop/src/lib/hitlParser.ts), preview fit-width via [PdfViewer.tsx](../desktop/src/components/PdfViewer.tsx), abertura no Chromium e `--retry-hitl` direcionado.
+    4. **[QuestionsPage.tsx](../desktop/src/pages/QuestionsPage.tsx):** gerenciamento completo (CRUD, busca, filtro por status/categoria) das perguntas abertas em `form_questions`.
+    5. **[SessionsPage.tsx](../desktop/src/pages/SessionsPage.tsx):** listagem de sessões, leitura paginada de `session.jsonl` com badges de custo e inspeção estruturada de artefatos JSON via [EditorialJsonView.tsx](../desktop/src/components/EditorialJsonView.tsx).
+    6. **[CostsPage.tsx](../desktop/src/pages/CostsPage.tsx):** painel financeiro de gastos LLM por etapa, modelo e período, eventos detalhados com link direto para a sessão, saldo/créditos OpenRouter e ação de backfill.
+    7. **[ProfilePage.tsx](../desktop/src/pages/ProfilePage.tsx):** view dedicada na Sidebar para edição completa do `CandidateProfile` v2 ([ProfileFormSections.tsx](../desktop/src/components/ProfileFormSections.tsx)), incluindo `DiversityInfo`, `familiar_concepts`, flag `Profissional` por skill e pretensão BRL/USD.
+    8. **[SettingsPage.tsx](../desktop/src/pages/SettingsPage.tsx):** 3 abas — **Contas & Serviços** (status + botões Iniciar/Parar/Reiniciar para proxy `:8787`, Resume-Matcher `:8000` e `:3000`, atalhos de login nos portais), **Aparência** e **Variáveis `.env`**.
 
-### 3.9. Cobertura de Testes Atual (`101` testes)
+### 3.9. Suíte de Benchmarks e Validação Empírica (`scripts/`)
 
-#### Backend e Pipeline Python (`84` testes)
+| Script | Propósito | Resultado / Artefato Principal |
+| :--- | :--- | :--- |
+| [scripts/benchmark_triage_models.py](../scripts/benchmark_triage_models.py) | Benchmark controlado (somente leitura, 30 vagas) comparando modelos OpenRouter na Triagem Stage 2 | Calibração de `TRIAGE_MODEL="deepseek/deepseek-v4.1-flash-1214"`, prompt *evidence-first*, `temperature=0.0` e `effort_none` |
+| [scripts/benchmark_tailoring_models.py](../scripts/benchmark_tailoring_models.py) | Benchmark isolado de modelos e estratégias (`prompt_id`) no tailoring do Resume-Matcher | Promoção de `RESUMEMATCHER_MODEL="anthropic/claude-haiku-5.5"`, `RESUMEMATCHER_PROMPT_ID="nudge"` e `OPENROUTER_PROXY_REASONING_MODE="effort_none"` |
+| [scripts/apply_ats_mock_server.py](../scripts/apply_ats_mock_server.py) | Servidor HTTP dual-port 100% sintético simulando cenários reais de ATS (**S1–S13**, incluindo OOPIF cross-origin, upload múltiplo, DDI, 1-click e botões desabilitados) | Ambiente determinístico e reproduzível para testar o agente `apply` sem bater em portais de produção |
+| [scripts/discover_apply_vision_models.py](../scripts/discover_apply_vision_models.py) | Descoberta de VLMs no catálogo OpenRouter, smoke tests de contrato e sondas visuais sobre `tests/fixtures/apply_smoke/` | Triagem rápida de modelos com visão compatíveis com `browser-use` |
+| [scripts/benchmark_apply_models.py](../scripts/benchmark_apply_models.py) | Harness determinístico de benchmark da etapa `apply` com hard-gate grading, suporte a `--arms-json` e checkpoint/resume JSONL | Promoção de `BROWSER_AGENT_MODEL="mistralai/mistral-5-flash"` e do prompt de visão cirúrgica C1 (`BROWSER_AGENT_USE_VISION=True`) |
+
+### 3.10. Cobertura de Testes Atual (`344` testes)
+
+#### Backend, Benchmarks e Pipeline Python (`285` testes em `26` arquivos)
 
 | Arquivo de Teste | Foco | Quantidade |
 | :--- | :--- | :---: |
-| [tests/test_jev.py](../tests/test_jev.py) | `JevClient` (noul, choice, score, batch, normalização multimodal, retries, concorrência) e defaults | 6 |
-| [tests/test_openrouter_nothink_proxy.py](../tests/test_openrouter_nothink_proxy.py) | Reescrita de payload (`enabled_false` / `effort_none`), normalização de path e forwarding | 4 |
-| [tests/test_phase2.py](../tests/test_phase2.py) | Config/regex de títulos, `LinkResolver`, `JDExtractor` Chromium real, limpeza LinkedIn EN/PT-BR, Cloudflare bilíngue, `ResumeMatcherBridge` + autostart de proxy | 23 |
-| [tests/test_phase3.py](../tests/test_phase3.py) | Migração SQLite, `JobApplicator`, guardrail Jev, locale `pt-BR`, HITL thread-safe, promoção pós-HITL, captura parcial no cancelamento, MCPServer e CLI | 27 |
-| [tests/test_server.py](../tests/test_server.py) | Parser CLI `serve`, `/api/health`, `/api/summary`, filtros/PDF traversal, conflito `409`/cancelamento, WebSocket `/ws/events` ao vivo, config/sessions | 5 |
-| [tests/test_session_logging.py](../tests/test_session_logging.py) | Sanitização, `session.jsonl`, supressão de ruído HTTP/OpenAI/CDP, não-duplicação de `browser_use` | 7 |
-| [tests/test_triage_jev.py](../tests/test_triage_jev.py) | Desqualificadores Stage 0, funil Jev (`pre_filter` / `only` / fail-open), Stage 2 paralelo e thread-safety SQLite | 12 |
-| **Subtotal Python** | **Requer ambiente fora de sandbox restrito para os 3 testes que abrem Chromium em `test_phase2.py`** | **84** |
+| [tests/test_apply_guardrails_audit.py](../tests/test_apply_guardrails_audit.py) | Guardrails de envio, proteção 1-click, confirmação e regras pós-auditoria no `apply` | 14 |
+| [tests/test_ats_playbooks.py](../tests/test_ats_playbooks.py) | Catálogo modular de 13 playbooks ATS, normalizadores de URL e injeção append-only | 9 |
+| [tests/test_audit_fixes.py](../tests/test_audit_fixes.py) | Correções de falsos negativos de confirmação, trava `CV_READY` sem PDF, cabeçalho LinkedIn e `max_steps` | 6 |
+| [tests/test_benchmark_apply_models.py](../tests/test_benchmark_apply_models.py) | Harness determinístico, cenários S1–S13, hard-gate grading e checkpoint/resume | 17 |
+| [tests/test_benchmark_tailoring_models.py](../tests/test_benchmark_tailoring_models.py) | Benchmark de tailoring e validação de configuração calibrada | 5 |
+| [tests/test_benchmark_triage_models.py](../tests/test_benchmark_triage_models.py) | Benchmark de triagem Stage 2 e parser de métricas | 5 |
+| [tests/test_browser_session_health.py](../tests/test_browser_session_health.py) | Reuso CDP, `DevToolsActivePort`, `SingletonLock` e preflight `Storage.getCookies` | 10 |
+| [tests/test_core_costs_dates_schema.py](../tests/test_core_costs_dates_schema.py) | `DiversityInfo`, migração de datas, `llm_usage_events` e backfill de custos | 12 |
+| [tests/test_costs_api.py](../tests/test_costs_api.py) | Endpoints `/api/costs/*` e consulta de créditos OpenRouter | 5 |
+| [tests/test_discover_apply_vision_models.py](../tests/test_discover_apply_vision_models.py) | Descoberta de VLMs OpenRouter e fixtures sintéticas de sondas visuais | 6 |
+| [tests/test_form_questions.py](../tests/test_form_questions.py) | Tabela `form_questions`, busca FTS5 e CRUD `/api/questions` | 4 |
+| [tests/test_jd_extractor_audit.py](../tests/test_jd_extractor_audit.py) | Auditoria de extração de JDs, Glassdoor, LinkedIn e detecção de expiração | 19 |
+| [tests/test_jev.py](../tests/test_jev.py) | `JevClient` (`noul`, `choice`, `score`, multimodal, retries, concorrência) | 6 |
+| [tests/test_openrouter_nothink_proxy.py](../tests/test_openrouter_nothink_proxy.py) | Reescrita de payload (`enabled_false` / `effort_none`), forwarding e usage log | 4 |
+| [tests/test_phase1_deterministic.py](../tests/test_phase1_deterministic.py) | Travas determinísticas Fase 1, `TITLE_INCLUDE_PATTERNS` e descarte de URLs | 7 |
+| [tests/test_phase2.py](../tests/test_phase2.py) | Config/regex, `LinkResolver`, `JDExtractor` (inclui 3 testes com Chromium real), `ResumeMatcherBridge` bilíngue e proxy | 26 |
+| [tests/test_phase2_triage_calibration.py](../tests/test_phase2_triage_calibration.py) | Prompt *evidence-first*, reasoning-off, bounds de verbosidade e calibração Stage 2 | 9 |
+| [tests/test_phase3.py](../tests/test_phase3.py) | Migração SQLite, `JobApplicator`, guardrail Jev, locale `pt-BR`, HITL, reconciliação pós-HITL, MCPServer e CLI | 27 |
+| [tests/test_phase4_openrouter_config.py](../tests/test_phase4_openrouter_config.py) | Configurações nativas OpenRouterModel, `use_vision`, telemetria enriquecida e defaults | 21 |
+| [tests/test_scraper_dates_sdui.py](../tests/test_scraper_dates_sdui.py) | LinkedIn SDUI fallback e extração/prioridade de datas (`posted_at` / `expires_at`) | 10 |
+| [tests/test_server.py](../tests/test_server.py) | CLI `serve`, REST `/api/*`, sequências multi-etapa, `job_id` por etapa, conflito `409` e WebSocket `/ws/events` | 8 |
+| [tests/test_service_controls_and_pdf_reexport.py](../tests/test_service_controls_and_pdf_reexport.py) | Controles start/stop/restart de serviços locais e re-exportação de PDF | 11 |
+| [tests/test_session_logging.py](../tests/test_session_logging.py) | Sanitização, `session.jsonl`, supressão de ruído HTTP/CDP e dedup `browser_use` | 8 |
+| [tests/test_triage_diversity_dedup.py](../tests/test_triage_diversity_dedup.py) | Filtros de diversidade/PcD e deduplicação de JD exata/cross-city | 12 |
+| [tests/test_triage_jev.py](../tests/test_triage_jev.py) | Stage 0, funil Jev (`pre_filter`/`only`/fail-open), Stage 2 paralelo e thread-safety SQLite | 12 |
+| [tests/test_triage_link_audit.py](../tests/test_triage_link_audit.py) | Filtro localização/modalidade e auditoria de descarte de URLs não-vaga | 12 |
+| **Subtotal Python** | **Requer ambiente fora de sandbox restrito para os 3 testes com Chromium em `test_phase2.py`** | **285** |
 
-#### App Desktop Tauri (`17` testes)
+#### App Desktop Tauri (`59` testes: `55` Vitest + `4` Rust)
 
 | Camada / Arquivo | Foco | Quantidade |
 | :--- | :--- | :---: |
-| [desktop/src/__tests__/api.test.ts](../desktop/src/__tests__/api.test.ts) | Cliente HTTP tipado (`src/lib/api.ts`), serialização de filtros e tratamento de `ApiError` | 5 |
+| [desktop/src/__tests__/api.test.ts](../desktop/src/__tests__/api.test.ts) | Cliente HTTP tipado (`src/lib/api.ts`), serialização de filtros, serviços, re-export e `ApiError` | 7 |
+| [desktop/src/__tests__/appearance.test.ts](../desktop/src/__tests__/appearance.test.ts) | Store de aparência, sanitização, persistência `localStorage` e atributos `data-*` | 7 |
+| [desktop/src/__tests__/costs_page.test.tsx](../desktop/src/__tests__/costs_page.test.tsx) | `CostsPage`: filtros, métricas, eventos, backfill e créditos OpenRouter | 7 |
+| [desktop/src/__tests__/dashboard_profile_jobs.test.tsx](../desktop/src/__tests__/dashboard_profile_jobs.test.tsx) | Sequências multi-etapa + `job_id` picker no Dashboard, `ProfilePage` (diversidade/skills) e datas/duplicatas no `JobsPage` | 5 |
+| [desktop/src/__tests__/error_parser.test.ts](../desktop/src/__tests__/error_parser.test.ts) | Parser editorial de erros (`src/lib/errorParser.ts`) | 4 |
+| [desktop/src/__tests__/hitl_pdf.test.tsx](../desktop/src/__tests__/hitl_pdf.test.tsx) | `PdfViewer` fit-width/zoom, chips de bloqueadores `hitlParser` e fluxo HITL | 5 |
+| [desktop/src/__tests__/pages.smoke.test.tsx](../desktop/src/__tests__/pages.smoke.test.tsx) | Smoke render das páginas principais, cache-bust de PDF e componentes base | 8 |
+| [desktop/src/__tests__/questions_sessions.test.tsx](../desktop/src/__tests__/questions_sessions.test.tsx) | `QuestionsPage` CRUD, `SessionsPage` paginação e badges de custo | 6 |
+| [desktop/src/__tests__/sidebar_appearance.test.tsx](../desktop/src/__tests__/sidebar_appearance.test.tsx) | `Sidebar` recolhível (`Ctrl+B`), `BrandMark` e `AppearanceSettingsTab` | 4 |
 | [desktop/src/__tests__/ws.test.ts](../desktop/src/__tests__/ws.test.ts) | `EventStreamClient`, estados de conexão, heartbeat e reconexão | 2 |
-| [desktop/src/__tests__/pages.smoke.test.tsx](../desktop/src/__tests__/pages.smoke.test.tsx) | Smoke render das 5 páginas (`DashboardPage`, `JobsPage`, `HitlReviewPage`, `SessionsPage`, `SettingsPage`), `CopyableText`, `PdfViewer` e `Select` customizado | 6 |
-| [desktop/src-tauri/src/sidecar.rs](../desktop/src-tauri/src/sidecar.rs) | Testes unitários Rust: resolução de raiz do projeto, fallback `JOB_AGENT_ROOT` e parser de resposta HTTP `/api/health` | 4 |
-| **Subtotal Desktop** | **`npm --prefix desktop test` + `cargo test --offline`** | **17** |
+| [desktop/src-tauri/src/sidecar.rs](../desktop/src-tauri/src/sidecar.rs) | Testes unitários Rust: resolução de raiz do projeto, `JOB_AGENT_ROOT` e parser `/api/health` | 4 |
+| **Subtotal Desktop** | **`npm --prefix desktop test` + `cargo test --offline`** | **59** |
 
 ---
 
-## 4. Revisão Crítica — O Que Falta Averiguar, Testar e Corrigir
+## 4. Revisão Crítica — Gaps Arquiteturais e Dívidas Técnicas Remanescentes
 
-### 4.1. Testes Ao Vivo Ainda Pendentes (Após Correções Recentes)
-
-Mesmo com **84** testes Python + **17** testes do App Desktop passando em ambiente de testes, os seguintes fluxos em sites reais e na janela nativa Tauri ainda dependem de execução prática fim a fim:
-
-1. **Validação ao vivo do App Tauri (`npm --prefix desktop run tauri dev`):**
-   - Validar ciclo completo: autostart do sidecar `:8788`, WebSocket em tempo real no `LiveLogDrawer`, disparo de etapas no `DashboardPage`, abertura do Chromium em janela normal, preview `PdfViewer` + botão `revealItemInDir` no gerenciador de arquivos e disparo de notificação nativa ao entrar vaga em `HITL_PENDING`.
-2. **InHire — Formulário longo com campos no meio (`Jump`, `f9e82b2edb04`):**
-   - Validar em execução real (`--retry-hitl`) se o novo reforço de `bu.state(max=30000)` faz o Gemma 4 enxergar `Nome`, `E-mail`, `phoneCountry` (`+55`), `phone` e `linkedinUsername` que antes ficavam dentro do corte `... 17 lines cut here`, preenchendo tudo até habilitar o botão de envio ou reportando corretamente eventual trava de reCAPTCHA (`g-recaptcha-response`).
-3. **InHire — Formulário final em `iframe` cross-origin (`form-app.inhire.app`):**
-   - Na tentativa anterior com a *Grupo AG Capital*, o preenchimento das perguntas dentro do iframe foi concluído manualmente. Falta observar uma execução completa onde o agente use `iframe_target` + `js(..., target_id=tid)` + `click_at_xy(...)` autonomamente até a tela final.
-4. **Indeed (`co.indeed.com`) com Cloudflare PT-BR (`ef0f04caebc3`):**
-   - Vaga resetada para `NEW` no banco; falta rodar `fetch-jd` ao vivo para validar o polling/bloqueio com `"Verificação adicional necessária"` e observar o comportamento do `apply` na sequência.
-5. **Glassdoor → `smartapply.indeed.com` em produção:**
-   - Validar em uma vaga real do Glassdoor que redireciona para `smartapply.indeed.com` a troca automática de aba (`list_tabs()` + `switch_tab()`), detecção de `"Você se candidatou"` via `mark_already_applied`, e coleta do catálogo pós-página caso surjam etapas novas.
-6. **Autostart completo do `build-cv` com proxy `openrouter_nothink_proxy.py` + `Resume-Matcher`:**
-   - Garantir que, com proxy e backend desligados, `uv run main.py build-cv` sobe automaticamente o proxy `:8787`, o backend `:8000` e o frontend `:3000`, e checar `data/openrouter_proxy.log` confirmando `dropped_reasoning_effort=... status=200` com `deepseek/deepseek-v4.1-flash`.
-7. **Páginas em Inglês (EN) de ponta a ponta:**
-   - Testar ao vivo `fetch-jd` → `triage` → `build-cv` → `apply` em vagas 100% em inglês (ex.: TuxCare `16f16f61ed3f`, Sezzle `ec85b057962a`, Adobe `ef7fffa1ebf1`), confirmando `clean_linkedin_jd_text`, extração de requisitos e detecção bilíngue no `apply`.
-8. **Flags e superfícies menos exercitadas ao vivo:**
-   - `--retry-errors`, `--auto-submit` (em ambiente/vaga controlada), `--log-format json`, comando `pipeline` integrado e uso real do `uv run main.py mcp` conectado a um cliente MCP (ex.: Claude Desktop / IDE / Antigravity).
-
-### 4.2. Gaps Arquiteturais e Dívidas Técnicas Identificadas
+Grande parte das dívidas listadas na `v0.1.1` já foi resolvida até a `v0.2.5` (playbooks modulares para 13 ATSs, telemetria consolidada de custos no SQLite + `CostsPage`, controles start/stop/restart para serviços locais `:8787/:8000/:3000`, roteamento bilíngue PT/EN de currículos master, re-exportação de PDF sem re-tailoring e preflight CDP de sessão). Os pontos abaixo permanecem abertos:
 
 1. **Entrypoint `[project.scripts]` em [pyproject.toml](../pyproject.toml):**
-   - `pyproject.toml` declara `job-agent = "job_agent:main"`, mas não há pacote `src/job_agent` nem `job_agent.py` (atualmente tudo roda via `uv run main.py`).
-2. **Dependência direta implícita em [pyproject.toml](../pyproject.toml):**
-   - `starlette`, `uvicorn` e `websockets` já foram declarados diretamente na `feat/tauri-backend`, porém `src/llm/jev_client.py` ainda importa `PIL` (`Pillow`) como dependência transitiva apenas no `uv.lock`; convém declarar `pillow` explicitamente em `pyproject.toml`.
-3. **Falta de templates de onboarding versionados:**
-   - `.env`, `data/perfil.json` e `credentials.json` são corretamente ignorados no `.gitignore`, mas ainda não existem `.env.example` nem `data/perfil.example.json` no repositório para novos ambientes/colaboradores.
-4. **Ciclo de vida de processos auxiliares em background:**
-   - O sidecar `:8788` já é gerenciado pelo Tauri (`SidecarState`), mas o proxy `:8787`, o backend `:8000` e o frontend `:3000` do Resume-Matcher são iniciados com `start_new_session=True` pelo `matcher_bridge.py` e permanecem ativos após o `build-cv` sem comando unificado para encerramento ou recarga limpa.
+   - `pyproject.toml` ainda declara `job-agent = "job_agent:main"`, embora o ponto de entrada efetivo seja `main.py` (`uv run main.py`).
+2. **Dependência direta implícita (`pillow`) em [pyproject.toml](../pyproject.toml):**
+   - `starlette`, `uvicorn` e `websockets` já estão declarados explicitamente, mas `src/llm/jev_client.py` ainda depende de `PIL` (`Pillow`) apenas de forma transitiva via `uv.lock`.
+3. **Templates de onboarding versionados ausentes:**
+   - `.env`, `data/perfil.json` e `credentials.json` são ignorados pelo Git, mas ainda não há `.env.example` nem `data/perfil.example.json` versionados para acelerar setup de novos ambientes.
+4. **Qualidade contínua e automação (CI/Lint/Types):**
+   - Ainda não há workflow de CI (GitHub Actions) nem configuração padronizada de `ruff` e `mypy`/`pyright` no repositório.
 5. **Empacotamento distribuível do app Tauri (`tauri build`):**
-   - Hoje o `sidecar.rs` resolve o código-fonte do projeto Python no workspace (`main.py` + `.venv`/`uv`); para distribuição standalone em `.AppImage`/`.deb`/`.msi`/`.dmg`, será necessário empacotar ou provisionar o runtime Python + Chromium de forma autônoma.
+   - Hoje o `sidecar.rs` resolve o código-fonte do projeto Python no workspace (`main.py` + `.venv`/`uv`); distribuição standalone (`.AppImage`/`.deb`/`.msi`/`.dmg`) exigirá empacotar ou provisionar o runtime Python + Chromium de forma autônoma.
 6. **Intervenção humana concorrente durante o `apply`:**
-   - Embora `detect_submission_confirmation` já reconcilie submissões concluídas até o fim da execução, se o usuário mexer manualmente na aba *enquanto* o agente ainda está no meio de passos intermediários (como ocorreu na Dexian), o agente não sabe pausar ou ceder controle até ser interrompido ou chamar HITL.
-7. **Qualidade contínua e automação:**
-   - Não há workflow de CI (GitHub Actions), linter/formatter (`ruff`) ou type-checker (`mypy` / `pyright`) configurados no repositório.
-8. **Telemetria de terceiros e métricas consolidadas:**
-   - O `browser-use` emite log de telemetria anônima a cada execução (`ANONYMIZED_TELEMETRY=false` não está definido por padrão), e os custos/latências de sessão ainda ficam espalhados por arquivos `session.jsonl` sem consolidação direta no `status` ou no SQLite.
+   - Embora `detect_submission_confirmation` reconcilie submissões concluídas ao final da execução, intervenções manuais *durante* passos intermediários do agente ainda dependem de pausa HITL ou cancelamento explícito.
+7. **Telemetria anônima do `browser-use`:**
+   - Avaliar definir `ANONYMIZED_TELEMETRY=false` por padrão antes de importar `browser_use` para silenciar telemetria externa em ambientes locais.
 
 ---
 
 ## 5. Roadmap de Features Futuras (Sujeito a Revisão)
 
-> Os itens estratégicos/exploratórios detalhados (extensão Chrome MV3 para substituir OAuth do Google Cloud, internacionalização e currículos bilíngues PT-BR/EN, manutenção modular de playbooks e eventual modelo de distribuição) estão documentados como rascunho em [docs/plans/2026-12-14-product-evolution-extension-and-i18n.md](plans/2026-12-14-product-evolution-extension-and-i18n.md).
+> Os itens exploratórios de evolução de produto (extensão Chrome MV3, i18n completo da interface e modelo de distribuição) permanecem documentados em [docs/plans/2026-12-14-product-evolution-extension-and-i18n.md](plans/2026-12-14-product-evolution-extension-and-i18n.md).
 
-### Curto Prazo (Alta prioridade / Alto impacto)
+### Curto Prazo (Alta prioridade / Higiene)
 
-1. **Templates de onboarding + higiene de pacote:** criar `.env.example` e `data/perfil.example.json`, corrigir `[project.scripts]` e declarar `pillow` em [pyproject.toml](../pyproject.toml), além de avaliar comando para inspecionar/encerrar daemons `:8787/:8000/:3000`.
-2. **Persistência de telemetria LLM e custo por vaga no `jobs.db`:** registrar `triage_cost_usd`, `build_cv_cost_usd`, `apply_cost_usd`, modelos usados e `session_id` diretamente no SQLite e exibir totais no `status` e no Dashboard Tauri.
-3. **Detecção e playbooks modulares por provedor ATS:** adaptadores desacoplados por domínio (`*.inhire.app`, `smartapply.indeed.com`, `*.gupy.io`, `boards.greenhouse.io`, `jobs.lever.co`).
-4. **Modo `re-fetch` / limpeza de JDs:** flag em CLI e ação na UI para re-extrair vagas `JD_FETCHED` ou `ERROR` sem SQL manual (`fetch-jd --retry-errors` ou `--refresh-platform`).
+1. **Templates de onboarding + higiene de pacote:** criar `.env.example` e `data/perfil.example.json`, corrigir `[project.scripts]` e declarar `pillow` explicitamente em [pyproject.toml](../pyproject.toml).
+2. **CI automatizado (GitHub Actions) + `ruff` + `mypy`:** validar automaticamente testes Python offline, Vitest, `tsc --noEmit` e `cargo test` em cada PR.
+3. **Modo `re-fetch` em lote por filtro:** adicionar flag `fetch-jd --retry-errors` / `--refresh-platform` em CLI e ação correspondente na UI (hoje o reprocessamento unitário já funciona via `--job-id` e picker na UI).
 
-### Médio Prazo (Experiência, Qualidade e Bilíngue)
+### Médio Prazo (Experiência e Escalabilidade)
 
-5. **Extensão Chrome MV3 local-first (`POST /api/ingest/urls`)** *(exploratório)*: extrair somente `href` de alertas no Gmail aberto e enviar para `127.0.0.1:8788`, tornando o setup OAuth2 do Google Cloud opcional.
-6. **Internacionalização (i18n) e Currículos Bilíngues (`PT-BR` + `EN`)** *(exploratório)*: interface multi-idioma na UI desktop e seleção/roteamento automático entre currículo base em Português e currículo base em Inglês conforme idioma da vaga.
-7. **Concorrência controlada em `build-cv`:** paralelizar upload/exportação no `ResumeMatcherBridge.run()` respeitando o throughput seguro do Resume-Matcher.
-8. **CI automatizado (GitHub Actions) + `ruff` + `mypy` + Vitest/Cargo checks:** validar automaticamente backend offline, frontend React e shell Rust a cada PR.
+4. **Extensão Chrome MV3 local-first (`POST /api/ingest/urls`)** *(exploratório)*: extrair somente `href` de alertas no Gmail aberto e enviar para `127.0.0.1:8788`, tornando o setup OAuth2 do Google Cloud opcional.
+5. **Internacionalização (i18n) completa da interface Desktop (`PT-BR` / `EN`)** *(exploratório)*: o roteamento bilíngue de currículos (`RESUMEMATCHER_MASTER_RESUME_ID_PT/EN` + `detect_job_language`) já está implementado; falta traduzir as strings da UI React com seletor de idioma.
+6. **Concorrência controlada em `build-cv`:** paralelizar geração/exportação no `ResumeMatcherBridge.run()` respeitando o throughput seguro do Resume-Matcher.
 
 ### Longo Prazo (Evolução do Produto)
 
-9. **Novas fontes de ingestão além do Gmail/Extensão:** conectores diretos, RSS/webhooks para Greenhouse, Lever, Gupy e feeds personalizados com a mesma deduplicação `sha256(canonical_url)`.
-10. **Ciclo de feedback e empacotamento standalone:** rastrear taxas de resposta/entrevista por `prompt_id`/`match_score`/`ats_score` e avaliar empacotamento/auto-update do app Tauri caso haja adoção externa.
+7. **Novas fontes de ingestão além do Gmail/Extensão:** conectores diretos, RSS/webhooks para Greenhouse, Lever, Gupy e feeds personalizados com a mesma deduplicação `sha256(canonical_url)`.
+8. **Ciclo de feedback e empacotamento standalone:** correlacionar taxas de entrevista por `prompt_id`/`match_score`/`ats_score` e avaliar empacotamento/auto-update do app Tauri caso haja adoção externa.

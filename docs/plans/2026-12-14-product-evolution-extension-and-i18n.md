@@ -55,12 +55,9 @@ Permitir que o mesmo usuário opere o app em **Português (PT-BR)** ou **Inglês
 1. **i18n da Interface Desktop (`desktop/src/`):**
    - Extrair strings hardcoded atualmente em Português nas páginas e componentes React (`DashboardPage`, `JobsPage`, `HitlReviewPage`, `SessionsPage`, `SettingsPage`, `Sidebar`, `TopBar`, `LiveLogDrawer`) para dicionários/catálogos de tradução (`pt-BR` e `en`).
    - Adicionar seletor de idioma persistido nas configurações da UI (e alinhamento opcional de datas/números entre `pt-BR` e `en-US`).
-2. **Gestão de Perfil e Currículos Base Bilíngues (`PT-BR` e `EN`):**
-   - Permitir cadastrar/selecionar dois currículos base (ex.: `base_resume_pt` / `base_resume_en` no Resume-Matcher ou variantes de perfil/resumo/experiência em `CandidateProfile` por idioma).
-   - Detectar automaticamente o idioma predominante da vaga (`pt` vs `en`) durante `fetch-jd` ou `triage` (com possibilidade de override manual na interface `JobsPage`).
-   - Roteamento automático na etapa `build-cv` (`src/resume/matcher_bridge.py`):
-     - Vagas em Português usam o currículo base PT-BR e instruções/tailoring em PT-BR;
-     - Vagas em Inglês usam o currículo base EN e instruções/tailoring em EN.
+2. **Gestão de Perfil e Currículos Base Bilíngues (`PT-BR` e `EN`):** *(parcialmente implementado até a `v0.2.5`)*
+   - Já implementado no backend (`src/resume/matcher_bridge.py` + `src/config.py`): detecção automática de idioma da vaga (`detect_job_language`), seleção entre `RESUMEMATCHER_MASTER_RESUME_ID_PT` e `RESUMEMATCHER_MASTER_RESUME_ID_EN` e sincronização de `content_language` no Resume-Matcher.
+   - Ainda pendente: override manual do idioma da vaga na `JobsPage` e variantes bilíngues de resumo/experiência diretamente no `CandidateProfile`.
 3. **Adaptação do Pipeline (`triage` e `apply`) para Vagas Internacionais:**
    - Ajustar `locale` / `Accept-Language` no Chromium persistente quando necessário ou manter perfil separado/configurável por idioma.
    - Garantir que `Stage 0` (`TITLE_EXCLUDE_PATTERNS`, senioridade e anos), limpeza de JDs e detecção pós-HITL (`detect_submission_confirmation`) funcionem de forma consistente em fluxos em Inglês e em portais internacionais (ex.: Greenhouse, Lever, SmartApply/Indeed EN, LinkedIn EN), mantendo o suporte consolidado a portais PT-BR (Gupy, InHire, Nerdin, LinkedIn PT-BR).
@@ -70,8 +67,9 @@ Permitir que o mesmo usuário opere o app em **Português (PT-BR)** ou **Inglês
 ## 4. Manutenção Contínua de Playbooks de ATS
 
 Como portais ATS alteram DOM, fluxos multi-etapas e iframes *cross-origin* (OOPIF) frequentemente:
-- [ ] Estruturar adaptadores/playbooks modulares por domínio (`*.inhire.app`, `*.gupy.io`, `smartapply.indeed.com`, `linkedin.com`, `boards.greenhouse.io`, `jobs.lever.co`) desacoplados do loop genérico em [src/agent/applicator.py](../../src/agent/applicator.py).
-- [ ] Criar fixtures de DOM/regressão para detectar quebras de seletores antes de liberar atualizações.
+- [x] Estruturar adaptadores/playbooks modulares por domínio desacoplados do loop genérico — implementado em [src/agent/ats_playbooks.py](../../src/agent/ats_playbooks.py) com catálogo de 13 famílias ATS (`greenhouse`, `workable`, `linkedin`, `glassdoor`, `smartapply`, `inhire`, `gupy`, `solides`, `jobbol`, `geekhunter`, `infojobs`, `workatastartup`, `catho`).
+- [x] Criar suíte sintética de regressão (`scripts/apply_ats_mock_server.py`, cenários S1–S13, e `tests/fixtures/apply_smoke/`) para detectar quebras antes de liberar atualizações.
+- [ ] Expandir continuamente o catálogo com novos provedores (ex.: Lever, Ashby, Workday) conforme demanda real.
 
 ---
 

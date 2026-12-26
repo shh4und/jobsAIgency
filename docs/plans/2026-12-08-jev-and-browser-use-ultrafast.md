@@ -1,5 +1,7 @@
 # Plano de Implementação: `browser-use` (`mode="ultrafast"`) + TypeSafe Jev (System 1)
 
+> **Status:** Concluído e integrado na `main` (referência histórica de design; para o estado atual em `v0.2.5`, consulte [ARCHITECTURE.md](../ARCHITECTURE.md)).
+
 - **Data:** 2026-12-08
 - **Branch alvo:** `feature/add-jev-browser-use-ultrafast`
 - **Escopo:** Melhoria de confiabilidade/custo na fase `apply` (Gemma 4 e demais VLMs/LLMs) via `browser-use 1.0.9` `mode="ultrafast"` + integração do modelo System 1 **TypeSafe Jev** (`~typesafe/jev-latest` via OpenRouter Decisions API) para triagem em 2 estágios (backlog de ~197 e-mails / ~600–800+ vagas) e guardrail multimodal pré-ação no navegador.

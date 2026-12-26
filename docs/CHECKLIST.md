@@ -1,77 +1,81 @@
 # Checklist de Verificação, Dívidas Técnicas e Backlog — `job-agent`
 
-> Lista prática para acompanhar o que já está validado, o que falta testar ao vivo e quais ajustes técnicos preparar antes de consolidar novas releases.
-> Consulte a visão completa em [ARCHITECTURE.md](ARCHITECTURE.md) e o rascunho de planos futuros em [docs/plans/2026-12-14-product-evolution-extension-and-i18n.md](plans/2026-12-14-product-evolution-extension-and-i18n.md).
+> Lista prática para acompanhar o que já está validado na **`v0.2.5`**, o que falta testar ao vivo e quais ajustes técnicos preparar antes das próximas releases.
+> Consulte a visão arquitetural completa em [ARCHITECTURE.md](ARCHITECTURE.md) e o rascunho de planos futuros em [docs/plans/2026-12-14-product-evolution-extension-and-i18n.md](plans/2026-12-14-product-evolution-extension-and-i18n.md).
 
 ---
 
 ## 1. Pré-voo do Ambiente (Antes de Rodar Ao Vivo)
 
-- [ ] `.env` preenchido com `OPENROUTER_API_KEY`, `BROWSER_AGENT_MODEL` e `CHROMIUM_USER_DATA_DIR` (sem commitar).
+- [ ] `.env` preenchido com `OPENROUTER_API_KEY`, `CHROMIUM_USER_DATA_DIR` e modelos calibrados (`TRIAGE_MODEL=deepseek/deepseek-v4.1-flash-1214`, `RESUMEMATCHER_MODEL=anthropic/claude-haiku-5.5`, `BROWSER_AGENT_MODEL=mistralai/mistral-5-flash`) — sem commitar.
 - [ ] `credentials.json` válido (OAuth Desktop App da Gmail API) e `token.json` autenticado para `label:vagas`.
-- [ ] `data/perfil.json` validado pelo `CandidateProfile` v2 (incluindo `personal.zip_code`, `personal.phone` em E.164 `+55...`, `target_seniority` e `strict_constraints`).
-- [ ] Chromium persistente (`CHROMIUM_USER_DATA_DIR`) logado nas sessões do LinkedIn, Glassdoor, Indeed e Gupy.
-- [ ] Repositório irmão `Resume-Matcher` presente em `../Resume-Matcher` (`apps/backend` + `apps/frontend`) e configurado com `api_base: "http://127.0.0.1:8787/api/v1"`.
-- [ ] Suíte Python verde (`84` testes em 7 arquivos): `.venv/bin/python -m unittest discover -s tests -v`.
-- [ ] Suíte Desktop verde (`13` testes Vitest + `4` testes Rust): `npm --prefix desktop run typecheck`, `npm --prefix desktop test`, `npm --prefix desktop run build` e `cargo test --offline --manifest-path desktop/src-tauri/Cargo.toml`.
+- [ ] `data/perfil.json` validado pelo `CandidateProfile` v2 (incluindo `personal.zip_code`, `personal.phone` em E.164 `+55...`, `diversity`, `familiar_concepts`, `target_seniority` e `strict_constraints`).
+- [ ] Chromium persistente (`CHROMIUM_USER_DATA_DIR`) aberto com porta CDP (`BROWSER_CDP_PORT=9222` ou via botão **Abrir Chromium** da UI) e autenticado no LinkedIn, Glassdoor, Indeed, Gupy, Sólides, Jobbol e InfoJobs.
+- [ ] Repositório irmão `Resume-Matcher` presente em `../Resume-Matcher` (`apps/backend` + `apps/frontend`), configurado com `api_base: "http://127.0.0.1:8787/api/v1"` e, opcionalmente, `RESUMEMATCHER_MASTER_RESUME_ID_PT` / `RESUMEMATCHER_MASTER_RESUME_ID_EN` definidos.
+- [ ] Suíte Python verde (**285** testes em 26 arquivos): `.venv/bin/python -m unittest discover -s tests -v`.
+- [ ] Suíte Desktop verde (**55** testes Vitest em 10 arquivos + **4** testes Rust):
+  - `npm --prefix desktop run typecheck`
+  - `npm --prefix desktop test`
+  - `npm --prefix desktop run build`
+  - `cargo test --offline --manifest-path desktop/src-tauri/Cargo.toml`
 
 ---
 
-## 2. Testes Ao Vivo Pendentes (QA em Produção / App Desktop + Navegador Real)
+## 2. Entregas Já Consolidadas (v0.2.0 – v0.2.5)
 
-- [ ] **App Desktop Tauri (`npm --prefix desktop run tauri dev`):**
-  - Confirmar autostart do sidecar `main.py serve` em `127.0.0.1:8788`, status WebSocket conectado no `Sidebar`/`LiveLogDrawer` e desligamento limpo ao fechar a janela.
-  - Disparar etapa pelo `DashboardPage`, validar logs ao vivo, abrir Chromium pelo `TopBar` / `JobsPage` em janela normal, testar preview inline via `PdfViewer` (`pdfjs-dist`), botão de revelar PDF no gerenciador de arquivos (`revealItemInDir`) e notificação desktop quando uma vaga entrar em `HITL_PENDING`.
-- [ ] **InHire — Formulário completo após remoção do corte (`Jump`, `f9e82b2edb04`):**
-  - Rodar `uv run main.py apply --retry-hitl --job-id f9e82b2edb04f634b654a6f086ec7ee8c854f1808c5fd2327c6b09b13b018514`.
-  - Confirmar no transcript que o agente chamou `bu.state(max=30000)` / `js(...)` ao detectar `cut here`, preencheu `Nome`, `E-mail`, `Celular (+55)`, `LinkedIn`, `CEP`, `Currículo` e `Pretensão`, e verificou se o botão de envio deixou de estar `disabled` (ou reportou reCAPTCHA no HITL).
-- [ ] **InHire — Iframe cross-origin (`form-app.inhire.app` / OOPIF):**
-  - Testar uma nova vaga da InHire com perguntas finais em iframe cross-origin usando `iframe_target` + `js(..., target_id=tid)` + `click_at_xy`.
-- [ ] **Indeed + Cloudflare em Português (`ef0f04caebc3`):**
-  - Rodar `uv run main.py fetch-jd` na vaga resetada para `NEW` e validar o comportamento diante de `"Verificação adicional necessária"` (superação automática vs `AuthBlockError` mantendo status `NEW`).
-- [ ] **Fluxo Glassdoor → `smartapply.indeed.com`:**
-  - Testar uma vaga do Glassdoor que abre nova aba em `smartapply.indeed.com`: checar `list_tabs()`, `switch_tab()`, detecção de `"Você se candidatou"` (`mark_already_applied`) e captura de `pages/*_post_*.json`.
-- [ ] **Autostart completo do Proxy OpenRouter No-Think + `build-cv`:**
-  - Com proxy (`:8787`), backend (`:8000`) e frontend (`:3000`) parados, rodar `uv run main.py build-cv --max-jobs 1`.
-  - Confirmar ordem `proxy -> backend -> frontend -> llm` em `session.jsonl` e verificar em `data/openrouter_proxy.log` que `deepseek/deepseek-v4.1-flash` recebeu `reasoning: {"enabled": false}` com `status=200`.
-- [ ] **Pipeline completo em vagas em Inglês (EN):**
-  - Validar `clean_linkedin_jd_text` (EN), `triage`, `build-cv` (ATS & `nudge`) e `apply` (confirmação `"Your application was sent"` / `"Application submitted"`) em vagas 100% em inglês (ex.: TuxCare, Sezzle ou Adobe).
-- [ ] **Reconciliação automática `HITL_PENDING` → `APPLIED` ao vivo:**
-  - Submeter manualmente uma candidatura aberta no passo final de revisão e confirmar que o snapshot pós-execução promove o registro para `APPLIED` no `data/jobs.db`.
-- [ ] **Validação das superfícies secundárias:**
-  - `--retry-errors`, `--dry-run`, `--log-format json`, `pipeline --max-emails 5 --max-jobs 5` e conexão real com `uv run main.py mcp` via cliente MCP stdio.
+- [x] **Triagem calibrada (Fase 2):** prompt *evidence-first*, `temperature=0.0`, reasoning off (`effort_none`), filtros de localização/modalidade, diversidade/PcD (`DiversityInfo`), deduplicação exata/cross-city e promoção de `deepseek/deepseek-v4.1-flash-1214`.
+- [x] **Tailoring bilíngue & PDF (Fase 3):** detecção de idioma da vaga, roteamento PT-BR/EN de Master Resumes, `never_claim_skills`, parâmetros `swiss-single`, re-exportação rápida de PDF (`POST /api/jobs/{job_id}/pdf/reexport`) e promoção de `anthropic/claude-haiku-5.5` + `prompt_id=nudge`.
+- [x] **Agente `apply` com visão & 13 Playbooks ATS (Fase 4):** catálogo modular `src/agent/ats_playbooks.py` (13 famílias), proteção 1-click (InfoJobs/Catho), reuso CDP e preflight de sessão `Storage.getCookies` (`src/browser_cdp.py`), suíte sintética S1–S13 e promoção de `mistralai/mistral-5-flash` + prompt cirúrgico C1 + `max_steps=50`.
+- [x] **Telemetria de Custos & Base de Perguntas:** tabelas `llm_usage_events` e `form_questions` (+ FTS5) no SQLite, APIs `/api/costs/*` e `/api/questions/*`, páginas `CostsPage` e `QuestionsPage`.
+- [x] **Controles de Serviços Locais:** endpoints `/api/services/{start,stop,restart}` e controles diretos em `SettingsPage` para proxy `:8787` e Resume-Matcher `:8000/:3000`.
+- [x] **Editorial UI v2 + UX de Pipeline e Perfil:** 6 temas (incluindo claro *Papel Jornal*), 4 escalas `rem`, fontes offline `@fontsource`, sidebar recolhível (`Ctrl+B`), `JobsPage` virtualizado (`@tanstack/react-virtual`), `ProfilePage` na sidebar, sequências multi-etapa e seletor de `job_id` por etapa (UI + API + CLI).
 
 ---
 
-## 3. Dívidas Técnicas & Higiene antes do Merge na `main`
+## 3. Testes Ao Vivo Pendentes (QA em Produção / App Desktop + Navegador Real)
+
+- [ ] **App Desktop Tauri — Editorial UI v2 (`npm --prefix desktop run tauri dev`):**
+  - Validar autostart/shutdown do sidecar `:8788`, alternância dos 6 temas (inclusive *Papel Jornal*), escalas tipográficas, sidebar recolhível (`Ctrl+B`) e `LiveLogDrawer` (`Ctrl+\``).
+  - Testar disparo de **sequência multi-etapa** (ex.: `fetch-jd → triage → build-cv`) e execução direcionada por `job_id` no `DashboardPage`.
+  - Testar **Iniciar/Parar/Reiniciar** serviços locais (`:8787`, `:8000`, `:3000`) na aba **Contas & Serviços**, re-exportação de PDF via `PdfSplitButton` + `revealItemInDir` no gerenciador de arquivos e notificação nativa ao entrar vaga em `HITL_PENDING`.
+- [ ] **Preflight CDP de Sessão ATS & Reuso de Navegador:**
+  - Validar ao vivo a detecção automática via `BROWSER_CDP_PORT=9222` / `DevToolsActivePort` e os avisos de saúde de cookies (Gupy, Sólides, Jobbol, InfoJobs) no início de `uv run main.py apply`.
+- [ ] **Base de Perguntas (`QuestionsPage` + `search_saved_answers` / `record_open_question`):**
+  - Responder perguntas pendentes na `QuestionsPage` e confirmar em execução real do `apply` que o agente reaproveita as respostas gravadas e registra novas perguntas encontradas.
+- [ ] **Custos (`CostsPage` + OpenRouter Credits + Backfill):**
+  - Executar um ciclo `triage → build-cv → apply` e confirmar que os eventos aparecem em tempo real na `CostsPage`, junto ao saldo da OpenRouter e ao botão de backfill de sessões antigas.
+- [ ] **Fluxos ATS Específicos ao Vivo (InHire OOPIF, Glassdoor → SmartApply, Gupy, Portais EN):**
+  - Validar preenchimento em `iframe` cross-origin (`form-app.inhire.app`), troca de aba Glassdoor → `smartapply.indeed.com`, avanço de etapas com botão desabilitado na Gupy e pipeline completo em vagas 100% em Inglês (roteamento para Master Resume EN + confirmação bilíngue).
+- [ ] **Superfícies Secundárias:**
+  - Validar `uv run main.py apply --retry-errors`, `--dry-run`, `--log-format json`, `pipeline` integrado e uso real do `uv run main.py mcp` conectado a um cliente MCP `stdio`.
+
+---
+
+## 4. Dívidas Técnicas & Higiene
 
 - [ ] Criar `.env.example` (sem segredos) e `data/perfil.example.json` versionados para onboarding.
 - [ ] Corrigir `[project.scripts]` em [pyproject.toml](../pyproject.toml) (`job-agent = "main:main"` ou empacotar sob `src/job_agent`).
-- [ ] Declarar `pillow` explicitamente em `dependencies` no [pyproject.toml](../pyproject.toml) (`starlette`, `uvicorn` e `websockets` já incluídos).
-- [ ] Revisar se `ANONYMIZED_TELEMETRY=false` deve ser injetado por padrão antes de importar `browser_use`.
-- [ ] Configurar `ruff` (lint + formatação) e `mypy`/`pyright` no projeto e adicionar workflow de CI (GitHub Actions) rodando testes Python offline, Vitest e `cargo test` a cada PR.
-- [ ] Avaliar subcomando ou controle na UI para inspecionar/parar processos auxiliares em background (`:8787`, `:8000`, `:3000`).
-- [ ] Garantir que `git status` não tenha arquivos temporários ou dados sensíveis e validar todos os testes (`84` Python + `13` Frontend + `4` Rust) antes do Pull Request.
+- [ ] Declarar `pillow` explicitamente em `dependencies` no [pyproject.toml](../pyproject.toml).
+- [ ] Avaliar injetar `ANONYMIZED_TELEMETRY=false` por padrão antes de importar `browser_use`.
+- [ ] Configurar `ruff` (lint + formatação) e `mypy`/`pyright` no projeto e adicionar workflow de CI (GitHub Actions) rodando testes Python offline, Vitest, `tsc --noEmit` e `cargo test` a cada PR.
+- [ ] Garantir antes de cada PR que `git status` não tenha arquivos temporários/sensíveis e que os **344** testes (`285` Python + `55` Frontend + `4` Rust) estejam 100% verdes.
 
 ---
 
-## 4. Backlog de Features Futuras & Ideias Exploratórias (Não Definitivo)
+## 5. Backlog de Features Futuras & Ideias Exploratórias (Não Definitivo)
 
 ### Melhorias Técnicas do Pipeline
-- [ ] **Telemetria consolidada no SQLite:** gravar custo USD, tokens e modelo por etapa (`triage`, `build-cv`, `apply`) e exibir resumo financeiro em `status` e no Dashboard.
-- [ ] **Concorrência controlada no `build-cv`:** adicionar `--concurrency` também na geração/exportação de CVs.
-- [ ] **Reprocessamento seletivo:** `fetch-jd --refresh-platform` / `--retry-errors` em CLI e ação equivalente na UI.
-- [ ] **Playbooks modulares por ATS:** adaptadores dedicados e testáveis para `*.inhire.app`, `smartapply.indeed.com`, `*.gupy.io`, `boards.greenhouse.io` e `jobs.lever.co`.
+- [ ] **Concorrência controlada no `build-cv`:** adicionar `--concurrency` na geração/exportação de CVs respeitando o throughput seguro do Resume-Matcher.
+- [ ] **Reprocessamento em lote por filtro:** adicionar `fetch-jd --retry-errors` e `--refresh-platform` na CLI e na UI (complementando o `--job-id` unitário já existente).
 - [ ] **Novas fontes de ingestão:** conectores além do Gmail (RSS, webhooks, APIs públicas de ATS).
 
-### Evolução Exploratória (Extensão Chrome, i18n PT-BR/EN e Produto)
+### Evolução Exploratória (Extensão Chrome, i18n completo da UI e Produto)
 > Detalhes em [docs/plans/2026-12-14-product-evolution-extension-and-i18n.md](plans/2026-12-14-product-evolution-extension-and-i18n.md) — itens em aberto sujeitos a revisão ou descarte.
 
 - [ ] **Endpoint local de ingestão por URL (`POST /api/ingest/urls`):** receber lista de links em `127.0.0.1:8788` e encaminhar direto ao `LinkResolver` + deduplicação `sha256(canonical_url)`.
 - [ ] **Extensão Chrome Manifest V3 gratuita (ingestão 1-clique sem OAuth):**
   - Capturar **apenas atributos `href`** em memória no `mail.google.com/*` (restrito via `host_permissions` / `activeTab`) sem ler/armazenar corpo ou remetente e enviando somente para `127.0.0.1`.
   - Manter `gmail_client.py` para execução headless/avançada sem aba aberta.
-- [ ] **Internacionalização (i18n) do App Desktop:** traduzir interface React (`pt-BR` / `en`) com troca de idioma configurável.
-- [ ] **Perfis e Currículos Base Bilíngues (`PT-BR` + `EN`):** suportar dois currículos base (português e inglês), detecção/override do idioma da vaga e roteamento automático no `build-cv` e `apply`.
+- [ ] **Internacionalização (i18n) completa do App Desktop:** traduzir interface React (`pt-BR` / `en`) com seletor de idioma configurável *(o roteamento bilíngue de currículos base PT-BR/EN no `build-cv` já está implementado)*.
 - [ ] **Posicionamento e Compliance:** manter comunicação e UX centradas em **assistente local HITL** (não disparo em massa autônomo) e BYOK (*Bring Your Own Key*).
-- [ ] **Empacotamento Tauri Zero-Setup & Distribuição (hipótese pós-tração):** avaliar runtime embarcado/instaladores com *auto-update* e eventual modelo Open-Core / *Job Hunt Pass* via *Merchant of Record* (Polar.sh / LemonSqueezy / Stripe) apenas se houver validação orgânica recorrente.
+- [ ] **Empacotamento Tauri Zero-Setup & Distribuição (hipótese pós-tração):** avaliar runtime embarcado/instaladores com *auto-update* e eventual modelo Open-Core / *Job Hunt Pass* via *Merchant of Record* apenas se houver validação orgânica recorrente.
