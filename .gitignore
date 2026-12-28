@@ -12,7 +12,8 @@ wheels/
 .env
 credentials.json
 token.json
-data/
+data/*
+!data/perfil.example.json
 .python-version
 
 # Desktop (Tauri + Vite frontend)
