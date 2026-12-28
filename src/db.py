@@ -969,12 +969,74 @@ class JobRepository:
             logger.warning("mark_already_applied: vaga inexistente", extra={"job_id": job_id})
         return updated
 
+    def update_pdf_path(
+        self,
+        job_id: str,
+        pdf_path: Path | None,
+        *,
+        touch_updated_at: bool = True,
+    ) -> bool:
+        """Atualiza ``pdf_path`` da vaga sem alterar status ou pendências HITL."""
+        path_val = str(pdf_path) if pdf_path is not None else None
+        with self._transaction() as conn:
+            if touch_updated_at:
+                cur = conn.execute(
+                    "UPDATE jobs SET pdf_path = ?, updated_at = ? WHERE id = ?",
+                    (path_val, utcnow().isoformat(), job_id),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE jobs SET pdf_path = ? WHERE id = ?",
+                    (path_val, job_id),
+                )
+        return cur.rowcount == 1
+
     # ------------------------------------------------------------------ #
     # Leitura
     # ------------------------------------------------------------------ #
     def get_job(self, job_id: str) -> JobPosting | None:
         row = self.conn.execute(f"SELECT {_COLUMNS} FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return _row_to_job(row) if row else None
+
+    def list_jobs_with_pdf(self) -> list[JobPosting]:
+        """Retorna todas as vagas que possuem ``pdf_path`` preenchido."""
+        rows = self.conn.execute(
+            f"SELECT {_COLUMNS} FROM jobs "
+            "WHERE pdf_path IS NOT NULL AND trim(pdf_path) != '' "
+            "ORDER BY created_at ASC"
+        ).fetchall()
+        return [_row_to_job(r) for r in rows]
+
+    def get_pdf_path_owners(self) -> dict[str, str]:
+        """Mapa ``filename.lower() -> job_id`` para PDFs atualmente referenciados no banco."""
+        rows = self.conn.execute(
+            "SELECT id, pdf_path FROM jobs "
+            "WHERE pdf_path IS NOT NULL AND trim(pdf_path) != ''"
+        ).fetchall()
+        owners: dict[str, str] = {}
+        for row in rows:
+            name = Path(str(row["pdf_path"])).name.lower()
+            if name:
+                owners[name] = str(row["id"])
+        return owners
+
+    def is_pdf_path_referenced_by_other(self, pdf_path: Path, exclude_job_id: str | None) -> bool:
+        """Indica se outra vaga diferente de ``exclude_job_id`` aponta para ``pdf_path``."""
+        target_resolved = pdf_path.expanduser().resolve()
+        rows = self.conn.execute(
+            "SELECT id, pdf_path FROM jobs "
+            "WHERE pdf_path IS NOT NULL AND trim(pdf_path) != ''"
+        ).fetchall()
+        for row in rows:
+            if exclude_job_id and str(row["id"]) == exclude_job_id:
+                continue
+            try:
+                other_resolved = Path(str(row["pdf_path"])).expanduser().resolve()
+            except OSError:
+                continue
+            if other_resolved == target_resolved:
+                return True
+        return False
 
     def get_by_url(self, canonical_url: str) -> JobPosting | None:
         row = self.conn.execute(

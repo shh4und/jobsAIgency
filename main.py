@@ -30,9 +30,11 @@ from src.logging_utils import (
 from src.mcp_server import run_mcp_stdio
 from src.server.app import run_server
 from src.resume.matcher_bridge import (
+    PdfMigrationReport,
     ResumeBuildReport,
     ResumeMatcherError,
     build_resumes_for_triaged_jobs,
+    migrate_resume_pdf_names,
 )
 from src.scraper.jd_extractor import ExtractionReport, fetch_pending_jds
 from src.triage.classifier import TriageReport, triage_fetched_jobs
@@ -243,6 +245,24 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_int,
         default=10,
         help="Quantidade de vagas recentes listadas na auditoria (padrão: 10)",
+    )
+
+    migrate_pdf = sub.add_parser(
+        "migrate-pdf-names",
+        help="Renomeia PDFs existentes em data/resumes/ para o padrão humanizado e atualiza jobs.pdf_path",
+    )
+    migrate_mode = migrate_pdf.add_mutually_exclusive_group()
+    migrate_mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Simula a renomeação sem modificar arquivos ou banco (padrão)",
+    )
+    migrate_mode.add_argument(
+        "--apply",
+        action="store_true",
+        default=False,
+        help="Aplica a renomeação no disco e atualiza jobs.pdf_path atomicamente",
     )
 
     return parser
@@ -478,6 +498,31 @@ def _cmd_status(settings: Settings, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _print_pdf_migration_summary(report: PdfMigrationReport) -> None:
+    mode = "APPLY" if report.apply else "DRY-RUN"
+    print(
+        f"\n[migrate-pdf-names:{mode}] Total com PDF: {report.total_with_pdf} | "
+        f"Planejados: {report.planned} | Renomeados: {report.renamed} | "
+        f"Já migrados: {report.already_migrated} | Ausentes: {report.skipped_missing} | "
+        f"Externos: {report.skipped_outside} | Erros: {report.errors}"
+    )
+    for item in report.items:
+        if item.status in {"planned", "renamed", "error"}:
+            old_name = item.old_path.rsplit("/", 1)[-1]
+            new_name = item.new_path.rsplit("/", 1)[-1]
+            suffix = f" [ERRO: {item.error}]" if item.error else ""
+            print(f"  [{item.status}] {old_name} -> {new_name}{suffix}")
+
+
+def _cmd_migrate_pdf_names(settings: Settings, args: argparse.Namespace) -> int:
+    apply_changes = bool(getattr(args, "apply", False))
+    with JobRepository(settings.DB_PATH) as repo:
+        report = migrate_resume_pdf_names(settings, repo, apply=apply_changes)
+    logger.info("migração de nomes de PDF concluída", extra=report.as_dict())
+    _print_pdf_migration_summary(report)
+    return EXIT_PARTIAL if report.errors else EXIT_OK
+
+
 async def _cmd_pipeline(settings: Settings, args: argparse.Namespace) -> int:
     with JobRepository(settings.DB_PATH) as repo:
         ingest_rep = await ingest_job_alerts(
@@ -554,7 +599,7 @@ def main(argv: list[str] | None = None) -> int:
         if (
             settings.SESSION_LOGS_ENABLED
             and not getattr(args, "no_session_log", False)
-            and args.command not in {"mcp", "status", "serve"}
+            and args.command not in {"mcp", "status", "serve", "migrate-pdf-names"}
         ):
             session_ctx = start_session_logging(
                 args.command,
@@ -598,6 +643,8 @@ def main(argv: list[str] | None = None) -> int:
                 exit_code = EXIT_OK
             case "status":
                 exit_code = _cmd_status(settings, args)
+            case "migrate-pdf-names":
+                exit_code = _cmd_migrate_pdf_names(settings, args)
         return exit_code
     except ValidationError as exc:
         logger.error("configuração inválida (.env)", extra={"errors": exc.errors(include_url=False)})

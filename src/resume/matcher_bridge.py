@@ -268,6 +268,407 @@ class ResumeMatcherError(RuntimeError):
     """Erro de comunicação, inicialização ou geração de CV no Resume-Matcher."""
 
 
+_PDF_MAX_FILENAME_LEN = 100
+_PDF_MAX_CANDIDATE_LEN = 32
+_PDF_MAX_TITLE_WORDS = 5
+_PDF_MAX_TITLE_LEN = 42
+
+_PDF_SUBTITLE_SPLIT_RE = re.compile(
+    r"\s+(?:-|–|—|\||/)\s+|\s*[\(\[:,]"
+)
+_PDF_NOISE_PHRASES_RE = re.compile(
+    r"\b(?:"
+    r"100%\s*remot[oa]|"
+    r"trabalho\s+remoto|"
+    r"home\s*office|"
+    r"tempo\s+integral|"
+    r"full\s*time|"
+    r"on\s*site|"
+    r"remot[oa]|remote|hibrid[oa]|hybrid|presencial|onsite|"
+    r"clt|pj|vaga|efetiv[oa]|afirmativ[ao]|pcd"
+    r")\b",
+    re.IGNORECASE,
+)
+_PDF_LEADING_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"(?:vaga|oportunidade|cargo|role|position)\s+(?:de\s+|para\s+)?|"
+    r"(?:(?:req|id|cod|c[oó]d(?:igo)?)\s*[-#:]?\s*)?#?\d{2,8}\s*[-–—|:/]\s*|"
+    r"(?:ti|it|tech|tecnologia|engenharia)\s*[-–—|:]\s*"
+    r")+",
+    re.IGNORECASE,
+)
+_PDF_GENDER_PAREN_RE = re.compile(
+    r"\(\s*(?:a|o|as|os|a/o|o/a|es|s|x)\s*\)",
+    re.IGNORECASE,
+)
+_PDF_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
+
+
+def _strip_accents_ascii(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+def _ascii_tokens(text: str) -> list[str]:
+    return _PDF_TOKEN_RE.findall(_strip_accents_ascii(text))
+
+
+def _format_candidate_pdf_part(profile: CandidateProfile | None) -> str:
+    if profile is None:
+        return "Curriculo"
+    preferred = (profile.personal.preferred_name or "").strip()
+    preferred_tokens = _ascii_tokens(preferred)
+    if len(preferred_tokens) >= 2:
+        chosen = preferred_tokens[:2]
+    else:
+        full_tokens = _ascii_tokens(profile.personal.full_name or "")
+        if len(full_tokens) >= 2:
+            chosen = [full_tokens[0], full_tokens[-1]]
+        elif full_tokens:
+            chosen = [full_tokens[0]]
+        elif preferred_tokens:
+            chosen = [preferred_tokens[0]]
+        else:
+            return "Curriculo"
+
+    joined = "_".join(chosen)
+    if len(joined) <= _PDF_MAX_CANDIDATE_LEN:
+        return joined
+    if len(chosen) >= 2:
+        first, last = chosen[0], chosen[-1]
+        budget = _PDF_MAX_CANDIDATE_LEN - len(first) - 1
+        if budget >= 2:
+            return f"{first}_{last[:budget]}"
+    return joined[:_PDF_MAX_CANDIDATE_LEN]
+
+
+def _strip_company_suffix(title: str, company: str | None) -> str:
+    if not company or not company.strip():
+        return title
+    comp_escaped = re.escape(company.strip())
+    # Remove sufixos do tipo " - Empresa", " @ Empresa", " na Empresa", " at Empresa"
+    cleaned = re.sub(
+        rf"\s*(?:[-–—|@]|(?:na|no|em|at|by)\s+)\s*{comp_escaped}\s*$",
+        "",
+        title,
+        flags=re.IGNORECASE,
+    )
+    return cleaned.strip() or title
+
+
+def _format_title_pdf_part(
+    title: str | None,
+    *,
+    company: str | None = None,
+    max_len: int = _PDF_MAX_TITLE_LEN,
+) -> str:
+    raw = (title or "").strip()
+    if not raw:
+        return "Vaga"
+
+    cleaned = _strip_company_suffix(raw, company)
+    # Normaliza marcadores de gênero inline (ex.: "Desenvolvedor(a) Backend", "Engenheiro(a) de Software")
+    cleaned = _PDF_GENDER_PAREN_RE.sub("", cleaned)
+    # Remove colchetes/parênteses no início (ex.: "[Remoto] Desenvolvedor Backend")
+    cleaned = re.sub(r"^(?:\[[^\]]*\]|\([^)]*\))\s*", "", cleaned).strip()
+    cleaned = _PDF_LEADING_PREFIX_RE.sub("", cleaned).strip()
+
+    # Corta no primeiro separador de subtítulo/stack (preservando o cargo principal)
+    segments = [seg.strip() for seg in _PDF_SUBTITLE_SPLIT_RE.split(cleaned) if seg.strip()]
+    head = ""
+    for seg in segments:
+        seg_ascii = _PDF_NOISE_PHRASES_RE.sub(" ", _strip_accents_ascii(seg))
+        seg_tokens = _PDF_TOKEN_RE.findall(seg_ascii)
+        if seg_tokens and not all(tok.isdigit() for tok in seg_tokens):
+            head = seg
+            break
+    if not head:
+        head = cleaned
+
+    # Remove marcadores de modalidade/ruído (após strip de acentos para capturar híbrid[oa], etc.)
+    ascii_head = _strip_accents_ascii(head)
+    ascii_head = _PDF_NOISE_PHRASES_RE.sub(" ", ascii_head)
+
+    tokens = _PDF_TOKEN_RE.findall(ascii_head)
+    if not tokens:
+        # Fallback: tenta tokens da string inteira sem remover ruído
+        tokens = _ascii_tokens(cleaned)
+    if not tokens:
+        return "Vaga"
+
+    selected: list[str] = []
+    cur_len = 0
+    for tok in tokens[:_PDF_MAX_TITLE_WORDS]:
+        added_len = len(tok) if not selected else len(tok) + 1
+        if selected and cur_len + added_len > max_len:
+            break
+        if not selected and len(tok) > max_len:
+            selected.append(tok[:max_len])
+            break
+        selected.append(tok)
+        cur_len += added_len
+
+    return "_".join(selected) if selected else "Vaga"
+
+
+def build_resume_pdf_filename(
+    job: JobPosting,
+    profile: CandidateProfile | None = None,
+    resumes_dir: Path | None = None,
+    *,
+    existing_pdf_owners: dict[str, str] | None = None,
+) -> str:
+    """Gera nome humanizado de PDF no formato ``Nome_Sobrenome-Titulo_Curto-hash8.pdf``.
+
+    Garante comprimento total ``<= 100`` caracteres e estende o hash curto em caso
+    de colisão com outro ``job.id`` no diretório de saída.
+    """
+    candidate_part = _format_candidate_pdf_part(profile)
+    own_existing_name = job.pdf_path.name.lower() if job.pdf_path else None
+
+    for hash_len in (8, 12, 16, len(job.id)):
+        short_hash = job.id[:hash_len]
+        # Reserva espaço para "<candidate>-<title>-<hash>.pdf" <= 100 chars
+        overhead = len(candidate_part) + 1 + 1 + len(short_hash) + 4
+        title_budget = max(8, min(_PDF_MAX_TITLE_LEN, _PDF_MAX_FILENAME_LEN - overhead))
+        title_part = _format_title_pdf_part(
+            job.title,
+            company=job.company,
+            max_len=title_budget,
+        )
+        filename = f"{candidate_part}-{title_part}-{short_hash}.pdf"
+        if len(filename) > _PDF_MAX_FILENAME_LEN:
+            overflow = len(filename) - _PDF_MAX_FILENAME_LEN
+            trimmed_title = title_part[:-overflow].rstrip("_") or "Vaga"
+            filename = f"{candidate_part}-{trimmed_title}-{short_hash}.pdf"
+
+        lower_name = filename.lower()
+        collides = False
+        if existing_pdf_owners is not None:
+            owner_id = existing_pdf_owners.get(lower_name)
+            if owner_id is not None and owner_id != job.id:
+                collides = True
+        if not collides and resumes_dir is not None:
+            candidate_file = resumes_dir / filename
+            if candidate_file.exists():
+                if existing_pdf_owners is not None:
+                    owner_id = existing_pdf_owners.get(lower_name)
+                    # Arquivo já existe em disco sem pertencer a este job
+                    if owner_id != job.id and own_existing_name != lower_name:
+                        collides = True
+                elif own_existing_name != lower_name:
+                    collides = True
+
+        if not collides or hash_len == len(job.id):
+            return filename
+
+    return f"{candidate_part}-Vaga-{job.id[:8]}.pdf"
+
+
+def _cleanup_obsolete_pdf(
+    old_path: Path | None,
+    new_path: Path,
+    resumes_dir: Path,
+    *,
+    repository: JobRepository | None = None,
+    current_job_id: str | None = None,
+) -> bool:
+    """Remove um PDF antigo obsoleto dentro de ``resumes_dir`` se não for referenciado por outra vaga."""
+    if old_path is None:
+        return False
+    try:
+        old_resolved = old_path.expanduser().resolve()
+        new_resolved = new_path.expanduser().resolve()
+        resumes_resolved = resumes_dir.expanduser().resolve()
+    except OSError:
+        return False
+
+    if old_resolved == new_resolved:
+        return False
+    if not old_resolved.is_relative_to(resumes_resolved):
+        return False
+    if not old_resolved.is_file():
+        return False
+    if repository is not None and repository.is_pdf_path_referenced_by_other(
+        old_resolved, current_job_id
+    ):
+        return False
+
+    try:
+        old_resolved.unlink(missing_ok=True)
+        logger.debug(
+            "PDF antigo obsoleto removido",
+            extra={
+                "job_id": current_job_id,
+                "old_pdf": str(old_resolved),
+                "new_pdf": str(new_resolved),
+            },
+        )
+        return True
+    except OSError as exc:
+        logger.warning(
+            "falha ao remover PDF antigo obsoleto",
+            extra={"old_pdf": str(old_resolved), "error": str(exc)},
+        )
+        return False
+
+
+@dataclass(slots=True)
+class PdfMigrationItem:
+    job_id: str
+    old_path: str
+    new_path: str
+    status: Literal["planned", "renamed", "already_migrated", "skipped_missing", "skipped_outside", "error"]
+    error: str | None = None
+
+
+@dataclass(slots=True)
+class PdfMigrationReport:
+    apply: bool
+    total_with_pdf: int = 0
+    planned: int = 0
+    renamed: int = 0
+    already_migrated: int = 0
+    skipped_missing: int = 0
+    skipped_outside: int = 0
+    errors: int = 0
+    items: list[PdfMigrationItem] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "apply": self.apply,
+            "total_with_pdf": self.total_with_pdf,
+            "planned": self.planned,
+            "renamed": self.renamed,
+            "already_migrated": self.already_migrated,
+            "skipped_missing": self.skipped_missing,
+            "skipped_outside": self.skipped_outside,
+            "errors": self.errors,
+        }
+
+
+def migrate_resume_pdf_names(
+    settings: Settings,
+    repository: JobRepository,
+    *,
+    apply: bool = False,
+) -> PdfMigrationReport:
+    """Migra PDFs existentes em ``RESUMES_DIR`` para o padrão humanizado e atualiza ``jobs.pdf_path``."""
+    report = PdfMigrationReport(apply=apply)
+    profile: CandidateProfile | None = None
+    if settings.PROFILE_PATH.is_file():
+        try:
+            profile = load_profile(settings.PROFILE_PATH)
+        except Exception as exc:
+            logger.warning(
+                "falha ao carregar perfil para migração de PDFs; usando fallback 'Curriculo'",
+                extra={"error": str(exc)},
+            )
+
+    resumes_dir = settings.RESUMES_DIR.expanduser().resolve()
+    jobs = repository.list_jobs_with_pdf()
+    report.total_with_pdf = len(jobs)
+    owners = repository.get_pdf_path_owners()
+
+    for job in jobs:
+        if job.pdf_path is None:
+            continue
+        old_path = job.pdf_path.expanduser().resolve()
+        if not old_path.is_relative_to(resumes_dir):
+            report.skipped_outside += 1
+            report.items.append(
+                PdfMigrationItem(
+                    job_id=job.id,
+                    old_path=str(old_path),
+                    new_path=str(old_path),
+                    status="skipped_outside",
+                )
+            )
+            continue
+        if not old_path.is_file():
+            report.skipped_missing += 1
+            report.items.append(
+                PdfMigrationItem(
+                    job_id=job.id,
+                    old_path=str(old_path),
+                    new_path=str(old_path),
+                    status="skipped_missing",
+                )
+            )
+            continue
+
+        target_name = build_resume_pdf_filename(
+            job,
+            profile,
+            resumes_dir=resumes_dir,
+            existing_pdf_owners=owners,
+        )
+        new_path = resumes_dir / target_name
+        if old_path == new_path:
+            report.already_migrated += 1
+            report.items.append(
+                PdfMigrationItem(
+                    job_id=job.id,
+                    old_path=str(old_path),
+                    new_path=str(new_path),
+                    status="already_migrated",
+                )
+            )
+            continue
+
+        # Atualiza mapa de donos para evitar colisões entre vagas no mesmo lote
+        old_key = old_path.name.lower()
+        if owners.get(old_key) == job.id:
+            owners.pop(old_key, None)
+        owners[target_name.lower()] = job.id
+
+        if not apply:
+            report.planned += 1
+            report.items.append(
+                PdfMigrationItem(
+                    job_id=job.id,
+                    old_path=str(old_path),
+                    new_path=str(new_path),
+                    status="planned",
+                )
+            )
+            continue
+
+        try:
+            old_path.rename(new_path)
+            try:
+                ok = repository.update_pdf_path(job.id, new_path, touch_updated_at=False)
+                if not ok:
+                    raise RuntimeError(f"vaga não encontrada ao atualizar pdf_path: {job.id}")
+            except Exception:
+                # Reverte renomeação no disco caso o SQLite falhe
+                if new_path.exists() and not old_path.exists():
+                    new_path.rename(old_path)
+                raise
+            report.renamed += 1
+            report.items.append(
+                PdfMigrationItem(
+                    job_id=job.id,
+                    old_path=str(old_path),
+                    new_path=str(new_path),
+                    status="renamed",
+                )
+            )
+        except Exception as exc:
+            report.errors += 1
+            report.items.append(
+                PdfMigrationItem(
+                    job_id=job.id,
+                    old_path=str(old_path),
+                    new_path=str(new_path),
+                    status="error",
+                    error=str(exc),
+                )
+            )
+
+    return report
+
+
 @dataclass(slots=True)
 class TailoredBuildResult:
     pdf_path: Path
@@ -2332,7 +2733,16 @@ class ResumeMatcherBridge:
             )
 
             self._settings.RESUMES_DIR.mkdir(parents=True, exist_ok=True)
-            pdf_path = self._settings.RESUMES_DIR / f"{job.id}.pdf"
+            existing_owners = (
+                repository.get_pdf_path_owners() if repository is not None else None
+            )
+            pdf_filename = build_resume_pdf_filename(
+                job,
+                profile,
+                resumes_dir=self._settings.RESUMES_DIR,
+                existing_pdf_owners=existing_owners,
+            )
+            pdf_path = self._settings.RESUMES_DIR / pdf_filename
 
             pdf_bytes: bytes | None = None
             used_backend_pdf = False
@@ -2351,6 +2761,13 @@ class ResumeMatcherBridge:
                 pdf_bytes = await self._render_html_to_pdf_bytes(html_doc)
 
             _write_and_validate_pdf(pdf_path, pdf_bytes)
+            _cleanup_obsolete_pdf(
+                job.pdf_path,
+                pdf_path,
+                self._settings.RESUMES_DIR,
+                repository=repository,
+                current_job_id=job.id,
+            )
             captured_usage = self._collect_and_record_proxy_usage(
                 job_id=job.id,
                 start_offset=usage_start_offset,
@@ -2453,7 +2870,16 @@ class ResumeMatcherBridge:
             pdf_bytes = await self._render_html_to_pdf_bytes(html_doc)
 
         self._settings.RESUMES_DIR.mkdir(parents=True, exist_ok=True)
-        pdf_path = self._settings.RESUMES_DIR / f"{job.id}.pdf"
+        existing_owners = (
+            repository.get_pdf_path_owners() if repository is not None else None
+        )
+        pdf_filename = build_resume_pdf_filename(
+            job,
+            self._get_profile(),
+            resumes_dir=self._settings.RESUMES_DIR,
+            existing_pdf_owners=existing_owners,
+        )
+        pdf_path = self._settings.RESUMES_DIR / pdf_filename
         _write_and_validate_pdf(pdf_path, pdf_bytes)
 
         updated_at: str | None = None
@@ -2466,6 +2892,14 @@ class ResumeMatcherBridge:
             refreshed = repository.get_job(job.id)
             if refreshed is not None and refreshed.updated_at is not None:
                 updated_at = refreshed.updated_at.isoformat()
+
+        _cleanup_obsolete_pdf(
+            job.pdf_path,
+            pdf_path,
+            self._settings.RESUMES_DIR,
+            repository=repository,
+            current_job_id=job.id,
+        )
 
         return {
             "ok": True,
