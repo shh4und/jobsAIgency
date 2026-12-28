@@ -33,6 +33,7 @@ from src.server.services import (
     find_possible_duplicate,
     get_accounts_status,
     launch_browser_session,
+    list_expiring_jobs,
     list_jobs_filtered,
     list_sessions,
     normalize_manual_auto_run_steps,
@@ -682,6 +683,7 @@ def create_app(
             settings = settings_provider()
             with JobRepository(settings.DB_PATH) as repo:
                 db_summary = repo.get_pipeline_summary()
+                expiring_jobs = list_expiring_jobs(repo, within_hours=48)
 
             await websocket.send_json(
                 {
@@ -690,6 +692,7 @@ def create_app(
                         "summary": db_summary,
                         "pipeline": task_runner.get_status(),
                         "recent_events": event_hub.recent_events(history_limit),
+                        "expiring_jobs": expiring_jobs[:10],
                     },
                 }
             )

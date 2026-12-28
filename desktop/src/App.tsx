@@ -1,14 +1,18 @@
-import { AlertTriangle, CheckCircle2, Info, ShieldAlert, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LiveLogDrawer, type LiveLogEntry } from "./components/LiveLogDrawer";
 import { Sidebar, type NavView } from "./components/Sidebar";
+import { ToastStack } from "./components/ToastStack";
 import { TopBar } from "./components/TopBar";
 import { ApiError, api } from "./lib/api";
 import { useAppearance } from "./lib/appearance";
 import {
+  pushNotification,
+  useNotifications,
+  type NotificationActionTarget,
+} from "./lib/notifications";
+import {
   getBackendStatus,
   isTauri,
-  notifyDesktop,
   restartBackend,
 } from "./lib/tauri";
 import type {
@@ -38,15 +42,6 @@ import { SettingsPage, type SettingsTab } from "./pages/SettingsPage";
 const LOG_BUFFER_LIMIT = 500;
 const DEFAULT_BROWSER_URL = "https://www.linkedin.com/jobs/";
 
-interface ToastBanner {
-  id: number;
-  kind: "info" | "success" | "warning" | "error";
-  title: string;
-  body?: string;
-  actionLabel?: string;
-  onAction?: () => void;
-}
-
 function mergeSummary(
   prev: SummaryResponse | null,
   incoming: PipelineSummary,
@@ -59,6 +54,7 @@ function mergeSummary(
     avg_ats_score: incoming.avg_ats_score,
     pending_questions:
       incoming.pending_questions ?? prev?.pending_questions ?? 0,
+    platforms: incoming.platforms ?? prev?.platforms,
     max_daily_applications:
       incoming.max_daily_applications ?? prev?.max_daily_applications ?? 0,
   };
@@ -120,6 +116,30 @@ function serverEventToLogEntry(
         logger: "hitl",
         message: `Revisão HITL necessária: ${event.payload.title || "Vaga"} (${event.payload.company || "Empresa"}) — ${event.payload.hitl_reason || "verifique o formulário"}`,
       };
+    case "question_pending":
+      return {
+        id: nextId(),
+        ts: event.ts,
+        level: "INFO",
+        logger: "questions",
+        message: `${event.payload.count} nova(s) pergunta(s) aberta(s) aguardando resposta.${event.payload.latest_question ? ` Ex.: ${event.payload.latest_question}` : ""}`,
+      };
+    case "daily_limit_reached":
+      return {
+        id: nextId(),
+        ts: event.ts,
+        level: "WARNING",
+        logger: "apply",
+        message: `Limite diário atingido: ${event.payload.applied_today}/${event.payload.max_daily_applications} candidaturas enviadas hoje.`,
+      };
+    case "expiring_jobs_alert":
+      return {
+        id: nextId(),
+        ts: event.ts,
+        level: "WARNING",
+        logger: "jobs",
+        message: `${event.payload.count} vaga(s) em CV Pronto/HITL expiram nas próximas ${event.payload.within_hours}h.`,
+      };
     case "db_updated":
       return null;
   }
@@ -153,11 +173,10 @@ export default function App() {
   const [cancellingPipeline, setCancellingPipeline] = useState(false);
 
   const [refreshSignal, setRefreshSignal] = useState(0);
-  const [toast, setToast] = useState<ToastBanner | null>(null);
+  const { toasts } = useNotifications();
 
   const logIdRef = useRef(1);
-  const toastIdRef = useRef(1);
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastExpiringSignatureRef = useRef<string | null>(null);
   const streamRef = useRef<EventStreamClient | null>(null);
 
   const nextLogId = useCallback(() => {
@@ -165,21 +184,6 @@ export default function App() {
     logIdRef.current += 1;
     return id;
   }, []);
-
-  const showToast = useCallback(
-    (banner: Omit<ToastBanner, "id">, durationMs = 5500) => {
-      if (toastTimerRef.current !== null) {
-        clearTimeout(toastTimerRef.current);
-      }
-      const id = toastIdRef.current;
-      toastIdRef.current += 1;
-      setToast({ ...banner, id });
-      toastTimerRef.current = setTimeout(() => {
-        setToast((current) => (current?.id === id ? null : current));
-      }, durationMs);
-    },
-    [],
-  );
 
   const appendLogs = useCallback((entries: LiveLogEntry[]) => {
     if (entries.length === 0) return;
@@ -261,6 +265,34 @@ export default function App() {
         if (initialEntries.length > 0) {
           setLogs(initialEntries.slice(-LOG_BUFFER_LIMIT));
         }
+
+        const expiring = message.payload.expiring_jobs ?? [];
+        if (expiring.length > 0) {
+          const sig = expiring
+            .map((j) => `${j.id}:${j.expires_at}`)
+            .sort()
+            .join("|");
+          if (sig !== lastExpiringSignatureRef.current) {
+            lastExpiringSignatureRef.current = sig;
+            const first = expiring[0];
+            pushNotification(
+              {
+                category: "expiring_jobs_alert",
+                kind: "warning",
+                title: `${expiring.length} ${expiring.length === 1 ? "vaga expira" : "vagas expiram"} em breve (≤ 48h)`,
+                body: first
+                  ? `${first.title || "Vaga"}${first.company ? ` (${first.company})` : ""} · vence em ${first.hours_remaining}h`
+                  : undefined,
+                action: {
+                  label: "Ver vagas prontas",
+                  view: "jobs",
+                  jobStatus: first?.status === "HITL_PENDING" ? "HITL_PENDING" : "CV_READY",
+                },
+              },
+              { durationMs: 8500, desktop: true },
+            );
+          }
+        }
         return;
       }
 
@@ -293,10 +325,26 @@ export default function App() {
             .then((st) => setPipeline(st))
             .catch(() => {});
           setRefreshSignal((n) => n + 1);
-          showToast({
-            kind: "success",
-            title: `Etapa "${message.payload.step}" concluída`,
-          });
+          const duration =
+            typeof message.payload.duration_seconds === "number"
+              ? `Concluída em ${message.payload.duration_seconds.toFixed(1)}s.`
+              : undefined;
+          pushNotification(
+            {
+              category: "task_finished",
+              kind: "success",
+              title: `Etapa "${message.payload.step}" concluída`,
+              body: duration,
+              action: message.payload.session_id
+                ? {
+                    label: "Ver sessão",
+                    view: "sessions",
+                    sessionId: message.payload.session_id,
+                  }
+                : undefined,
+            },
+            { durationMs: 6000, desktop: true },
+          );
           break;
         }
         case "task_failed": {
@@ -305,11 +353,22 @@ export default function App() {
             .then((st) => setPipeline(st))
             .catch(() => {});
           setRefreshSignal((n) => n + 1);
-          showToast({
-            kind: "error",
-            title: `Falha na etapa "${message.payload.step}"`,
-            body: message.payload.error ?? undefined,
-          });
+          pushNotification(
+            {
+              category: "task_failed",
+              kind: "error",
+              title: `Falha na etapa "${message.payload.step}"`,
+              body: message.payload.error ?? undefined,
+              action: message.payload.session_id
+                ? {
+                    label: "Abrir logs",
+                    view: "sessions",
+                    sessionId: message.payload.session_id,
+                  }
+                : undefined,
+            },
+            { durationMs: 9000, desktop: true },
+          );
           break;
         }
         case "task_cancelled": {
@@ -318,10 +377,14 @@ export default function App() {
             .then((st) => setPipeline(st))
             .catch(() => {});
           setRefreshSignal((n) => n + 1);
-          showToast({
-            kind: "warning",
-            title: `Etapa "${message.payload.step}" cancelada`,
-          });
+          pushNotification(
+            {
+              category: "system",
+              kind: "warning",
+              title: `Etapa "${message.payload.step}" cancelada`,
+            },
+            { durationMs: 5500 },
+          );
           break;
         }
         case "hitl_pending": {
@@ -330,20 +393,18 @@ export default function App() {
           const reason =
             message.payload.hitl_reason || "Intervenção humana necessária.";
 
-          void notifyDesktop(
-            `Job Agent · Revisão HITL`,
-            `${title} (${company}) — ${reason}`,
-          ).catch(() => {});
-
-          showToast(
+          pushNotification(
             {
+              category: "hitl_pending",
               kind: "warning",
               title: `Revisão HITL: ${title}`,
               body: `${company} — ${reason}`,
-              actionLabel: "Revisar agora",
-              onAction: () => setActiveView("hitl"),
+              action: {
+                label: "Revisar agora",
+                view: "hitl",
+              },
             },
-            9000,
+            { durationMs: 9500, desktop: true },
           );
 
           void api
@@ -351,6 +412,74 @@ export default function App() {
             .then((res) => setSummary(res))
             .catch(() => {});
           setRefreshSignal((n) => n + 1);
+          break;
+        }
+        case "question_pending": {
+          const count = message.payload.count || 1;
+          pushNotification(
+            {
+              category: "question_pending",
+              kind: "info",
+              title: `${count} ${count === 1 ? "nova pergunta pendente" : "novas perguntas pendentes"}`,
+              body: message.payload.latest_question
+                ? `${message.payload.last_company ? `${message.payload.last_company}: ` : ""}${message.payload.latest_question}`
+                : "Responda na central Q&A para o agente reutilizar automaticamente.",
+              action: {
+                label: "Responder Q&A",
+                view: "questions",
+              },
+            },
+            { durationMs: 8000, desktop: true },
+          );
+          void api
+            .getSummary()
+            .then((res) => setSummary(res))
+            .catch(() => {});
+          setRefreshSignal((n) => n + 1);
+          break;
+        }
+        case "daily_limit_reached": {
+          pushNotification(
+            {
+              category: "daily_limit_reached",
+              kind: "warning",
+              title: "Limite diário de aplicações atingido",
+              body: `${message.payload.applied_today}/${message.payload.max_daily_applications} candidaturas registradas hoje.`,
+              action: {
+                label: "Ver Dashboard",
+                view: "dashboard",
+              },
+            },
+            { durationMs: 9000, desktop: true },
+          );
+          break;
+        }
+        case "expiring_jobs_alert": {
+          const count = message.payload.count || 0;
+          if (count > 0) {
+            const first = message.payload.jobs?.[0];
+            const sig = (message.payload.jobs ?? [])
+              .map((j) => `${j.id}:${j.expires_at}`)
+              .sort()
+              .join("|");
+            lastExpiringSignatureRef.current = sig;
+            pushNotification(
+              {
+                category: "expiring_jobs_alert",
+                kind: "warning",
+                title: `${count} ${count === 1 ? "vaga expira" : "vagas expiram"} em ≤ ${message.payload.within_hours}h`,
+                body: first
+                  ? `${first.title || "Vaga"}${first.company ? ` (${first.company})` : ""} · vence em ${first.hours_remaining}h`
+                  : undefined,
+                action: {
+                  label: "Ver vagas",
+                  view: "jobs",
+                  jobStatus: first?.status === "HITL_PENDING" ? "HITL_PENDING" : "CV_READY",
+                },
+              },
+              { durationMs: 8500, desktop: true },
+            );
+          }
           break;
         }
         case "log":
@@ -365,11 +494,8 @@ export default function App() {
       unsubMessage();
       stream.disconnect();
       streamRef.current = null;
-      if (toastTimerRef.current !== null) {
-        clearTimeout(toastTimerRef.current);
-      }
     };
-  }, [appendLogs, inTauri, nextLogId, refreshCoreData, showToast]);
+  }, [appendLogs, inTauri, nextLogId, refreshCoreData]);
 
   const handleLaunchBrowser = useCallback(
     async (url?: string) => {
@@ -377,11 +503,15 @@ export default function App() {
       try {
         const targetUrl = url?.trim() || DEFAULT_BROWSER_URL;
         await api.launchBrowser({ url: targetUrl });
-        showToast({
-          kind: "info",
-          title: "Chromium iniciado",
-          body: targetUrl,
-        });
+        pushNotification(
+          {
+            category: "system",
+            kind: "info",
+            title: "Chromium iniciado",
+            body: targetUrl,
+          },
+          { recordInHistory: false },
+        );
       } catch (err) {
         const msg =
           err instanceof ApiError
@@ -389,7 +519,8 @@ export default function App() {
             : err instanceof Error
               ? err.message
               : "Não foi possível abrir o Chromium.";
-        showToast({
+        pushNotification({
+          category: "system",
           kind: "error",
           title: "Erro ao abrir Chromium",
           body: msg,
@@ -399,7 +530,7 @@ export default function App() {
         setLaunchingBrowser(false);
       }
     },
-    [showToast],
+    [],
   );
 
   const handleRunStep = useCallback(
@@ -417,14 +548,18 @@ export default function App() {
       const stepLabel = isSeq
         ? request.steps!.join(" → ")
         : (request.step ?? task.step);
-      showToast({
-        kind: "info",
-        title: isSeq
-          ? `Sequência "${stepLabel}" iniciada`
-          : `Etapa "${stepLabel}" iniciada`,
-      });
+      pushNotification(
+        {
+          category: "system",
+          kind: "info",
+          title: isSeq
+            ? `Sequência "${stepLabel}" iniciada`
+            : `Etapa "${stepLabel}" iniciada`,
+        },
+        { recordInHistory: false },
+      );
     },
-    [showToast],
+    [],
   );
 
   const handleQuickRunPipeline = useCallback(async () => {
@@ -436,26 +571,39 @@ export default function App() {
         err instanceof ApiError
           ? err.message
           : "Não foi possível iniciar o pipeline.";
-      showToast({ kind: "error", title: "Erro ao iniciar pipeline", body: msg });
+      pushNotification({
+        category: "system",
+        kind: "error",
+        title: "Erro ao iniciar pipeline",
+        body: msg,
+      });
     } finally {
       setRunningQuickPipeline(false);
     }
-  }, [handleRunStep, showToast]);
+  }, [handleRunStep]);
 
   const handleCancelPipeline = useCallback(async () => {
     setCancellingPipeline(true);
     try {
       const res = await api.cancelPipeline();
       if (res.cancelled) {
-        showToast({
-          kind: "warning",
-          title: "Cancelamento solicitado ao backend",
-        });
+        pushNotification(
+          {
+            category: "system",
+            kind: "warning",
+            title: "Cancelamento solicitado ao backend",
+          },
+          { recordInHistory: false },
+        );
       } else {
-        showToast({
-          kind: "info",
-          title: res.reason || "Nenhuma execução ativa para cancelar",
-        });
+        pushNotification(
+          {
+            category: "system",
+            kind: "info",
+            title: res.reason || "Nenhuma execução ativa para cancelar",
+          },
+          { recordInHistory: false },
+        );
       }
       const st = await api.getPipelineStatus().catch(() => null);
       if (st) setPipeline(st);
@@ -464,11 +612,16 @@ export default function App() {
         err instanceof ApiError
           ? err.message
           : "Erro ao cancelar execução.";
-      showToast({ kind: "error", title: "Erro ao cancelar", body: msg });
+      pushNotification({
+        category: "system",
+        kind: "error",
+        title: "Erro ao cancelar",
+        body: msg,
+      });
     } finally {
       setCancellingPipeline(false);
     }
-  }, [showToast]);
+  }, []);
 
   const handleRestartBackend = useCallback(async () => {
     setRestartingBackend(true);
@@ -479,14 +632,19 @@ export default function App() {
       streamRef.current?.disconnect();
       streamRef.current?.connect();
       await refreshCoreData();
-      showToast({
-        kind: "info",
-        title: inTauri
-          ? "Sidecar do backend reiniciado"
-          : "Tentando reconectar ao backend",
-      });
+      pushNotification(
+        {
+          category: "system",
+          kind: "info",
+          title: inTauri
+            ? "Sidecar do backend reiniciado"
+            : "Tentando reconectar ao backend",
+        },
+        { recordInHistory: false },
+      );
     } catch (err) {
-      showToast({
+      pushNotification({
+        category: "system",
         kind: "error",
         title: "Falha ao reiniciar backend",
         body: err instanceof Error ? err.message : undefined,
@@ -494,7 +652,7 @@ export default function App() {
     } finally {
       setRestartingBackend(false);
     }
-  }, [inTauri, refreshCoreData, showToast]);
+  }, [inTauri, refreshCoreData]);
 
   const handleRunApplyRetryHitl = useCallback(
     async (jobId: string) => {
@@ -521,6 +679,19 @@ export default function App() {
     (tab: SettingsTab = "accounts") => {
       setSettingsInitialTab(tab);
       setActiveView("settings");
+    },
+    [],
+  );
+
+  const handleNavigateNotificationAction = useCallback(
+    (action: NotificationActionTarget) => {
+      if (action.view === "jobs" && action.jobStatus) {
+        setJobsInitialStatus(action.jobStatus);
+      }
+      if (action.view === "sessions" && action.sessionId) {
+        setSelectedSessionId(action.sessionId);
+      }
+      setActiveView(action.view);
     },
     [],
   );
@@ -582,6 +753,10 @@ export default function App() {
           onCancelPipeline={() => void handleCancelPipeline()}
           onLaunchChromium={() => void handleLaunchBrowser().catch(() => {})}
           onOpenSession={handleNavigateToSession}
+          onNavigateNotificationAction={handleNavigateNotificationAction}
+          onOpenNotificationSettings={() =>
+            handleNavigateToSettings("notifications")
+          }
         />
 
         {/* Main view viewport */}
@@ -650,61 +825,11 @@ export default function App() {
             />
           )}
 
-          {/* Floating Toast */}
-          {toast && (
-            <div
-              role="status"
-              className={`panel-elevated absolute bottom-4 right-4 z-30 flex max-w-sm items-start gap-2.5 rounded-[var(--radius-card)] p-3.5 shadow-xl shadow-black/25 ${
-                toast.kind === "error"
-                  ? "border-status-err/45"
-                  : toast.kind === "warning"
-                    ? "border-status-warn/45"
-                    : toast.kind === "success"
-                      ? "border-status-ok/45"
-                      : "border-hairline-strong"
-              }`}
-            >
-              {toast.kind === "error" ? (
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-status-err" />
-              ) : toast.kind === "warning" ? (
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-status-warn" />
-              ) : toast.kind === "success" ? (
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-status-ok" />
-              ) : (
-                <Info className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
-              )}
-
-              <div className="min-w-0 flex-1 text-xs">
-                <div className="font-medium text-ink-primary">{toast.title}</div>
-                {toast.body && (
-                  <p className="mt-0.5 line-clamp-2 text-xs text-ink-secondary">
-                    {toast.body}
-                  </p>
-                )}
-                {toast.actionLabel && toast.onAction && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      toast.onAction?.();
-                      setToast(null);
-                    }}
-                    className="mt-2 rounded-[var(--radius-control)] border border-status-warn/40 bg-status-warn/15 px-2 py-0.5 text-xs font-medium text-status-warn-fg hover:bg-status-warn/25"
-                  >
-                    {toast.actionLabel}
-                  </button>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setToast(null)}
-                aria-label="Fechar notificação"
-                className="shrink-0 text-ink-muted hover:text-ink-primary"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
+          {/* Stackable Toasts (up to 3) */}
+          <ToastStack
+            toasts={toasts}
+            onNavigateAction={handleNavigateNotificationAction}
+          />
         </main>
 
         <LiveLogDrawer

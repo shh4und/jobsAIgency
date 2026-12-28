@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
+  Bell,
   Check,
   CheckCircle2,
   Chrome,
@@ -28,6 +29,7 @@ import {
 import { ApiError, api } from "@/lib/api";
 import { AppearanceSettingsTab } from "../components/AppearanceSettingsTab";
 import { CopyableText } from "../components/CopyableText";
+import { NotificationsSettingsTab } from "../components/NotificationsSettingsTab";
 import { Select } from "../components/Select";
 import type {
   AccountsStatus,
@@ -41,7 +43,7 @@ import type {
   ServicesHealth,
 } from "@/lib/types";
 
-export type SettingsTab = "accounts" | "appearance" | "env";
+export type SettingsTab = "accounts" | "appearance" | "notifications" | "env";
 
 export interface SettingsPageProps {
   onLaunchBrowser?: (url: string) => Promise<void>;
@@ -996,6 +998,19 @@ export function SettingsPage({
 
           <button
             type="button"
+            onClick={() => setActiveTab("notifications")}
+            className={`inline-flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs font-medium transition ${
+              activeTab === "notifications"
+                ? "border-accent text-ink-primary"
+                : "border-transparent text-ink-secondary hover:text-ink-primary"
+            }`}
+          >
+            <Bell className="h-3.5 w-3.5" />
+            <span>Notificações</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab("env")}
             className={`inline-flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs font-medium transition ${
               activeTab === "env"
@@ -1023,6 +1038,11 @@ export function SettingsPage({
         {/* ABA: APARÊNCIA                                                    */}
         {/* ================================================================= */}
         {activeTab === "appearance" && <AppearanceSettingsTab />}
+
+        {/* ================================================================= */}
+        {/* ABA: NOTIFICAÇÕES                                                 */}
+        {/* ================================================================= */}
+        {activeTab === "notifications" && <NotificationsSettingsTab />}
 
         {/* ================================================================= */}
         {/* ABA 1: CONTAS & SERVIÇOS                                          */}

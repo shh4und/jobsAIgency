@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 import unicodedata
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -873,6 +873,71 @@ def bulk_update_job_status(
         "updated_ids": updated_ids,
         "failed": failed,
     }
+
+
+def _parse_expires_at_utc(raw: str | None) -> datetime | None:
+    if not raw or not raw.strip():
+        return None
+    cleaned = raw.strip()
+    try:
+        if len(cleaned) == 10 and cleaned[4] == "-" and cleaned[7] == "-":
+            parsed_date = date.fromisoformat(cleaned)
+            return datetime(
+                parsed_date.year,
+                parsed_date.month,
+                parsed_date.day,
+                23,
+                59,
+                59,
+                tzinfo=UTC,
+            )
+        dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC)
+    except ValueError:
+        return None
+
+
+def list_expiring_jobs(
+    repo: JobRepository,
+    *,
+    within_hours: int = 48,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Lista vagas em CV_READY/HITL_PENDING com ``expires_at`` dentro das próximas ``within_hours`` horas."""
+    ref_now = (now or utcnow()).astimezone(UTC)
+    horizon = ref_now + timedelta(hours=max(1, within_hours))
+    rows = repo.conn.execute(
+        f"SELECT {_COLUMNS} FROM jobs "
+        "WHERE status IN (?, ?) AND expires_at IS NOT NULL AND TRIM(expires_at) != ''",
+        (JobStatus.CV_READY.value, JobStatus.HITL_PENDING.value),
+    ).fetchall()
+
+    expiring: list[tuple[datetime, dict[str, Any]]] = []
+    for row in rows:
+        job = _row_to_job(row)
+        expires_dt = _parse_expires_at_utc(job.expires_at)
+        if expires_dt is None:
+            continue
+        if ref_now <= expires_dt <= horizon:
+            hours_remaining = max(0.0, (expires_dt - ref_now).total_seconds() / 3600.0)
+            expiring.append(
+                (
+                    expires_dt,
+                    {
+                        "id": job.id,
+                        "title": job.title,
+                        "company": job.company,
+                        "status": job.status.value,
+                        "source_platform": str(job.source_platform),
+                        "expires_at": job.expires_at,
+                        "hours_remaining": round(hours_remaining, 1),
+                    },
+                )
+            )
+    expiring.sort(key=lambda pair: pair[0])
+    return [item for _, item in expiring]
 
 
 def update_job_metadata(

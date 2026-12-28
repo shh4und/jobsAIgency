@@ -874,8 +874,38 @@ export interface HitlPendingPayload {
   job_id: string;
   title: string | null;
   company: string | null;
+  source_platform?: SourcePlatform;
   hitl_reason: string | null;
   hitl_url: string;
+}
+
+export interface QuestionPendingPayload {
+  count: number;
+  question_ids: string[];
+  latest_question?: string | null;
+  last_company?: string | null;
+  job_id?: string | null;
+}
+
+export interface DailyLimitReachedPayload {
+  applied_today: number;
+  max_daily_applications: number;
+}
+
+export interface ExpiringJobItem {
+  id: string;
+  title: string | null;
+  company: string | null;
+  status: JobStatus;
+  source_platform: SourcePlatform;
+  expires_at: string;
+  hours_remaining: number;
+}
+
+export interface ExpiringJobsAlertPayload {
+  count: number;
+  within_hours: number;
+  jobs: ExpiringJobItem[];
 }
 
 export interface DbUpdatedPayload {
@@ -886,21 +916,32 @@ export interface DbUpdatedPayload {
 
 export interface TaskFinishedPayload extends TaskRunState {
   summary: PipelineSummary;
+  duration_seconds?: number;
+  new_hitl_count?: number;
+  new_questions_count?: number;
+}
+
+export interface TaskFailedPayload extends TaskRunState {
+  duration_seconds?: number;
 }
 
 export type ServerEvent =
   | { type: "log"; ts: string; payload: LogEventPayload }
   | { type: "task_started"; ts: string; payload: TaskRunState }
   | { type: "task_finished"; ts: string; payload: TaskFinishedPayload }
-  | { type: "task_failed"; ts: string; payload: TaskRunState }
+  | { type: "task_failed"; ts: string; payload: TaskFailedPayload }
   | { type: "task_cancelled"; ts: string; payload: TaskRunState }
   | { type: "hitl_pending"; ts: string; payload: HitlPendingPayload }
+  | { type: "question_pending"; ts: string; payload: QuestionPendingPayload }
+  | { type: "daily_limit_reached"; ts: string; payload: DailyLimitReachedPayload }
+  | { type: "expiring_jobs_alert"; ts: string; payload: ExpiringJobsAlertPayload }
   | { type: "db_updated"; ts: string; payload: DbUpdatedPayload };
 
 export interface HelloPayload {
   summary: PipelineSummary;
   pipeline: PipelineStatusResponse;
   recent_events: ServerEvent[];
+  expiring_jobs?: ExpiringJobItem[];
 }
 
 export type WsIncomingMessage =
