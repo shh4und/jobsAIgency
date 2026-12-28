@@ -1,6 +1,20 @@
 """Motor nativo de currículos do job-agent (schemas, tailoring, ATS, migração e PDF)."""
 
 from src.resume.engine.ats import WEIGHTS, compute_ats_score, compute_title_match
+from src.resume.engine.ingestion import (
+    ALLOWED_RESUME_EXTENSIONS,
+    MAX_RESUME_UPLOAD_BYTES,
+    ParsedResumeDocument,
+    ResumeIngestionError,
+    detect_resume_language,
+    extract_text_from_docx,
+    extract_text_from_pdf,
+    extract_text_from_plain,
+    normalize_extracted_text,
+    parse_resume_pasted_text,
+    parse_resume_upload,
+    resume_data_to_raw_text,
+)
 from src.resume.engine.keyword_forcing import force_keywords, keyword_placements
 from src.resume.engine.llm_client import NativeResumeLLMClient, parse_llm_json
 from src.resume.engine.migration import MigrationReport, migrate_from_resume_matcher_db
@@ -50,19 +64,31 @@ from src.resume.engine.text_match import (
     keyword_in_text,
     normalize_skill_key,
 )
+from src.resume.engine.translator import (
+    DEFAULT_SECTION_DISPLAY_NAMES,
+    MasterTranslationResult,
+    preserve_translated_facts,
+    translate_master_resume,
+)
 
 __all__ = [
+    "ALLOWED_RESUME_EXTENSIONS",
     "ATSScoreRecord",
     "ATSSubScores",
+    "DEFAULT_SECTION_DISPLAY_NAMES",
     "DEFAULT_TEMPLATE_SETTINGS",
     "ImproveDiffResult",
+    "MAX_RESUME_UPLOAD_BYTES",
     "MONTH_PATTERN",
+    "MasterTranslationResult",
     "MigrationReport",
     "NativePdfRenderer",
     "NativeResumeEngine",
     "NativeResumeLLMClient",
+    "ParsedResumeDocument",
     "ResumeChange",
     "ResumeData",
+    "ResumeIngestionError",
     "TailoringResult",
     "WEIGHTS",
     "analyze_keyword_gaps",
@@ -72,7 +98,11 @@ __all__ = [
     "calculate_keyword_match",
     "compute_ats_score",
     "compute_title_match",
+    "detect_resume_language",
     "extract_job_keywords",
+    "extract_text_from_docx",
+    "extract_text_from_pdf",
+    "extract_text_from_plain",
     "finalize_ai_resume",
     "force_keywords",
     "format_date_range",
@@ -81,18 +111,24 @@ __all__ = [
     "keyword_in_text",
     "keyword_placements",
     "migrate_from_resume_matcher_db",
+    "normalize_extracted_text",
     "normalize_resume_data",
     "normalize_skill_key",
     "normalize_template_settings",
     "pair_with_source",
     "parse_llm_json",
+    "parse_resume_pasted_text",
+    "parse_resume_upload",
     "preserve_original_skills",
     "preserve_personal_info",
+    "preserve_translated_facts",
     "protect_custom_sections",
     "remove_ai_phrases",
     "render_swiss_single_html",
     "resolve_pdf_options",
     "restore_original_dates",
+    "resume_data_to_raw_text",
     "tailor_resume",
+    "translate_master_resume",
     "validate_master_alignment",
 ]

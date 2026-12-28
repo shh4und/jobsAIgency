@@ -35,6 +35,7 @@ from src.db import JobRepository
 from src.resume.engine.llm_client import NativeResumeLLMClient
 from src.resume.engine.migration import migrate_from_resume_matcher_db
 from src.resume.engine.renderer import DEFAULT_TEMPLATE_SETTINGS, NativePdfRenderer
+from src.resume.engine.schemas import has_meaningful_resume_content
 from src.resume.engine.tailor import tailor_resume
 
 logger = logging.getLogger(__name__)
@@ -95,14 +96,16 @@ class NativeResumeEngine:
 
         normalized_slot = "en" if slot.lower().startswith("en") else "pt"
         master = repository.get_master_resume(normalized_slot)
-        if master is not None:
+        if master is not None and has_meaningful_resume_content(
+            master.get("structured_data") or {}
+        ):
             return master
 
         # Fallback automático: tenta importar uma única vez do resume_matcher.db legado se existir
         legacy_db = (
             self._settings.RESUMEMATCHER_BACKEND_DIR / "data" / "resume_matcher.db"
         )
-        if legacy_db.is_file():
+        if master is None and legacy_db.is_file():
             logger.info(
                 "master_resumes[%s] ausente em jobs.db; importando automaticamente do banco legado",
                 normalized_slot,
@@ -117,23 +120,27 @@ class NativeResumeEngine:
                 import_tailored=False,
             )
             master = repository.get_master_resume(normalized_slot)
-            if master is not None:
+            if master is not None and has_meaningful_resume_content(
+                master.get("structured_data") or {}
+            ):
                 return master
 
-        # Se existir o outro slot, faz fallback seguro para ele antes de falhar
+        # Se existir o outro slot estruturado, faz fallback seguro para ele antes de falhar
         other_slot = "pt" if normalized_slot == "en" else "en"
         fallback = repository.get_master_resume(other_slot)
-        if fallback is not None:
+        if fallback is not None and has_meaningful_resume_content(
+            fallback.get("structured_data") or {}
+        ):
             logger.warning(
-                "Master CV '%s' não encontrado em jobs.db; usando slot '%s' como fallback",
+                "Master CV '%s' não encontrado/pronto em jobs.db; usando slot '%s' como fallback",
                 normalized_slot,
                 other_slot,
             )
             return fallback
 
         raise ResumeMatcherError(
-            "Nenhum Master CV cadastrado em jobs.db (tabela master_resumes). "
-            "Execute `python scripts/migrate_resume_matcher_db.py` ou cadastre seus Master CVs."
+            "Nenhum Master CV estruturado cadastrado em jobs.db (tabela master_resumes). "
+            "Cadastre ou extraia seus Master CVs na aba Currículos Master."
         )
 
     def _effective_prompt_id(self) -> str:
