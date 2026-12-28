@@ -152,11 +152,15 @@ _PAGE_CATALOG_JS = r"""(() => {
     .filter(Boolean)
     .join(' | ')
     .slice(0, 2000);
+  const normalizedBody = bodyText.replace(/\s+/g, ' ').trim();
+  const visibleText = normalizedBody.length <= 8000
+    ? normalizedBody
+    : (normalizedBody.slice(0, 4000) + ' ... ' + normalizedBody.slice(-4000));
   return JSON.stringify({
     url: location.href || '',
     title: document.title || '',
     ready: document.readyState || '',
-    visible_text: bodyText.replace(/\s+/g, ' ').trim().slice(0, 4000),
+    visible_text: visibleText,
     dialog_text: dialogText,
     controls
   });
@@ -192,6 +196,10 @@ _BASE_SUBMISSION_CONFIRMATION_MARKERS: tuple[str, ...] = (
     "candidatura recebida",
     "your application was sent",
     "your application has been submitted",
+    "your application was successfully submitted",
+    "application was successfully submitted",
+    "obrigado pela sua candidatura",
+    "você acabou de se candidatar",
     "application submitted",
     "application received",
     "you've applied",
@@ -228,6 +236,10 @@ _BASE_FRESH_SUBMISSION_MARKERS: tuple[str, ...] = (
     "sua inscrição foi enviada",
     "application submitted",
     "application has been submitted",
+    "your application was successfully submitted",
+    "application was successfully submitted",
+    "obrigado pela sua candidatura",
+    "você acabou de se candidatar",
     "application was sent",
     "application sent",
     "application received",
@@ -1049,7 +1061,12 @@ def _detect_confirmation_in_output(output_text: str, latest_url: str = "") -> st
     """Detecta confirmação explícita de envio em um snapshot intermediário do REPL."""
     if not output_text and not latest_url:
         return None
-    haystack = " ".join(f"{latest_url} {output_text[:3000]}".split()).casefold()
+    snippet = (
+        output_text
+        if len(output_text) <= 8000
+        else f"{output_text[:4000]} {output_text[-4000:]}"
+    )
+    haystack = " ".join(f"{latest_url} {snippet}".split()).casefold()
     for marker in _SUBMISSION_CONFIRMATION_MARKERS:
         if marker in haystack:
             return marker
@@ -1068,8 +1085,13 @@ def detect_submission_confirmation(
         title = str(page_catalog.get("title") or "")
         url = str(page_catalog.get("url") or "")
         if visible_text or dialog_text or title or url:
+            vis_snippet = (
+                visible_text
+                if len(visible_text) <= 8500
+                else f"{visible_text[:4000]} {visible_text[-4000:]}"
+            )
             haystack = " ".join(
-                f"{title} {dialog_text} {visible_text[:4000]} {url}".split()
+                f"{title} {dialog_text} {vis_snippet} {url}".split()
             ).casefold()
             for marker in _SUBMISSION_CONFIRMATION_MARKERS:
                 if marker in haystack:
@@ -2222,29 +2244,148 @@ def _format_profile_hints(
     profile: CandidateProfile,
     *,
     usd_brl_fallback_rate: float = 5.5,
+    eur_brl_fallback_rate: float = 6.2,
     auto_submit: bool = False,
 ) -> str:
-    """Gera resumo explícito de salário BRL/USD, GPA e perguntas dissertativas base."""
+    """Gera resumo explícito de salário CLT/PJ (BRL/USD/EUR), CNPJ, diversidade, GPA e respostas base."""
     sal = profile.salary
-    rate = sal.usd_brl_rate or usd_brl_fallback_rate
-    lines: list[str] = ["DADOS DERIVADOS PARA FORMULÁRIOS (USE EXATAMENTE CONFORME A MOEDA/ESCALA DO CAMPO):"]
+    usd_rate = sal.usd_brl_rate or usd_brl_fallback_rate
+    eur_rate = sal.eur_brl_rate or eur_brl_fallback_rate
+    lines: list[str] = ["DADOS DERIVADOS PARA FORMULÁRIOS (USE EXATAMENTE CONFORME A MOEDA/REGIME/ESCALA DO CAMPO):"]
+
+    pers = profile.personal
+    if pers.cpf:
+        cpf_digits = re.sub(r"\D", "", pers.cpf)
+        lines.append(
+            f"- Documento / CPF (`personal.cpf`): {pers.cpf} (apenas dígitos: {cpf_digits}) — "
+            "use em campos de 'CPF' ou 'Documento' (candidatos brasileiros) sem acionar HITL, "
+            "respeitando se o campo aceita máscara ou apenas números."
+        )
+    else:
+        lines.append(
+            "- Documento / CPF: não informado (`personal.cpf=null`) — se o formulário exigir CPF obrigatório, "
+            "acione `request_human_review` sem inventar."
+        )
+    if pers.national_id:
+        lines.append(f"- Documento de identificação adicional (`personal.national_id`): {pers.national_id}.")
+
+    def _annual_from_period(val: float | None, period: str) -> float | None:
+        if val is None:
+            return None
+        if period == "monthly":
+            return round(val * 12.0, 2)
+        if period == "yearly":
+            return round(val, 2)
+        return None
 
     brl_min = sal.minimum
     brl_tgt = sal.target
     if brl_min is not None or brl_tgt is not None:
-        lines.append(f"- Salário BRL ({sal.period}): mínimo={brl_min}, alvo={brl_tgt}")
+        ann_min = _annual_from_period(brl_min, sal.period)
+        ann_tgt = _annual_from_period(brl_tgt, sal.period)
+        ann_note = f" | anual={ann_min}..{ann_tgt}" if (ann_min is not None or ann_tgt is not None) else ""
+        lines.append(f"- Salário BRL CLT ({sal.period}): mínimo={brl_min}, alvo={brl_tgt}{ann_note}")
+
+    pj_min = sal.pj_minimum
+    pj_tgt = sal.pj_target
+    if pj_min is not None or pj_tgt is not None:
+        pj_ann_min = _annual_from_period(pj_min, sal.period)
+        pj_ann_tgt = _annual_from_period(pj_tgt, sal.period)
+        pj_ann_note = f" | anual={pj_ann_min}..{pj_ann_tgt}" if (pj_ann_min is not None or pj_ann_tgt is not None) else ""
+        lines.append(
+            f"- Salário BRL PJ ({sal.period}): mínimo={pj_min}, alvo={pj_tgt}{pj_ann_note} "
+            "(USE estes valores para vagas/campos PJ; USE os valores CLT para vagas/campos CLT)"
+        )
+
+    if sal.accept_min_offer_above is not None:
+        lines.append(
+            f"- Faixas salariais obrigatórias acima do alvo: se um campo obrigatório de pretensão salarial "
+            f"oferecer apenas faixas/opções com valor mínimo acima de R$ {sal.accept_min_offer_above:.0f}, "
+            "ACEITE e selecione a MENOR faixa/opção disponível (ex.: R$ 5.500–R$ 6.500) sem acionar HITL."
+        )
 
     usd_min = sal.usd_minimum
     usd_tgt = sal.usd_target
-    if usd_tgt is None and brl_tgt is not None and rate > 0:
-        usd_tgt = round(brl_tgt / rate, 2)
+    if usd_tgt is None and brl_tgt is not None and usd_rate > 0:
+        usd_tgt = round(brl_tgt / usd_rate, 2)
         if usd_min is None and brl_min is not None:
-            usd_min = round(brl_min / rate, 2)
+            usd_min = round(brl_min / usd_rate, 2)
+        u_ann_min = _annual_from_period(usd_min, sal.usd_period)
+        u_ann_tgt = _annual_from_period(usd_tgt, sal.usd_period)
+        u_ann = f" | anual={u_ann_min}..{u_ann_tgt}" if (u_ann_min is not None or u_ann_tgt is not None) else ""
         lines.append(
-            f"- Salário USD ({sal.usd_period}, convertido de BRL/{rate:.2f}): mínimo={usd_min}, alvo={usd_tgt}"
+            f"- Salário USD ({sal.usd_period}, convertido de BRL/{usd_rate:.2f}): mínimo={usd_min}, alvo={usd_tgt}{u_ann}"
         )
     elif usd_min is not None or usd_tgt is not None:
-        lines.append(f"- Salário USD ({sal.usd_period}): mínimo={usd_min}, alvo={usd_tgt}")
+        u_ann_min = _annual_from_period(usd_min, sal.usd_period)
+        u_ann_tgt = _annual_from_period(usd_tgt, sal.usd_period)
+        u_ann = f" | anual={u_ann_min}..{u_ann_tgt}" if (u_ann_min is not None or u_ann_tgt is not None) else ""
+        lines.append(f"- Salário USD ({sal.usd_period}): mínimo={usd_min}, alvo={usd_tgt}{u_ann}")
+
+    eur_min = sal.eur_minimum
+    eur_tgt = sal.eur_target
+    if eur_tgt is None and brl_tgt is not None and eur_rate > 0:
+        eur_tgt = round(brl_tgt / eur_rate, 2)
+        if eur_min is None and brl_min is not None:
+            eur_min = round(brl_min / eur_rate, 2)
+        e_ann_min = _annual_from_period(eur_min, sal.eur_period)
+        e_ann_tgt = _annual_from_period(eur_tgt, sal.eur_period)
+        e_ann = f" | anual={e_ann_min}..{e_ann_tgt}" if (e_ann_min is not None or e_ann_tgt is not None) else ""
+        lines.append(
+            f"- Salário EUR ({sal.eur_period}, convertido de BRL/{eur_rate:.2f}): mínimo={eur_min}, alvo={eur_tgt}{e_ann}"
+        )
+    elif eur_min is not None or eur_tgt is not None:
+        e_ann_min = _annual_from_period(eur_min, sal.eur_period)
+        e_ann_tgt = _annual_from_period(eur_tgt, sal.eur_period)
+        e_ann = f" | anual={e_ann_min}..{e_ann_tgt}" if (e_ann_min is not None or e_ann_tgt is not None) else ""
+        lines.append(f"- Salário EUR ({sal.eur_period}, taxa fallback={eur_rate:.2f}): mínimo={eur_min}, alvo={eur_tgt}{e_ann}")
+
+    # CNPJ e experiência PJ (inferência segura a partir do perfil)
+    has_pj_exp = sal.has_pj_experience
+    if has_pj_exp is None:
+        has_pj_exp = any(
+            (exp.employment_type or "").strip().lower() in {"pj", "contractor", "freelance", "autonomo", "autônomo"}
+            for exp in profile.experience
+        )
+    accepts_pj = "PJ" in sal.contract_types
+    if sal.has_active_cnpj is False:
+        lines.append(
+            f"- CNPJ: ainda NÃO possui CNPJ aberto (`has_active_cnpj=false`), mas "
+            f"{'aceita vagas PJ normalmente e pode abrir CNPJ se contratado' if accepts_pj else 'não busca PJ'}."
+        )
+    elif sal.has_active_cnpj is True:
+        lines.append("- CNPJ: possui CNPJ ativo (`has_active_cnpj=true`).")
+    lines.append(
+        f"- Experiência prévia como PJ: {'Sim' if has_pj_exp else 'Não'} "
+        "(responda diretamente sem acionar HITL)."
+    )
+
+    if sal.last_remuneration is not None or sal.last_benefits:
+        fallback_parts: list[str] = []
+        if sal.last_remuneration is not None:
+            fallback_parts.append(f"última remuneração={int(sal.last_remuneration) if float(sal.last_remuneration).is_integer() else sal.last_remuneration}")
+        if sal.last_benefits:
+            fallback_parts.append(f"último pacote de benefícios={sal.last_benefits}")
+        pref_note = (
+            "SEMPRE prefira deixar em branco ou marcar 'Prefiro não informar'/'Não divulgar'; "
+            "caso o campo seja obrigatório e não permita omitir, informe: "
+            if sal.prefer_not_disclose_last_salary
+            else "Informe quando solicitado: "
+        )
+        lines.append(f"- Remuneração/benefícios anteriores: {pref_note}{', '.join(fallback_parts)}.")
+
+    div = profile.diversity
+    if div is not None and div.race_ethnicity:
+        race_map = {
+            "parda": "PT='Parda'/'Pardo'; EN='Mixed race' / 'Two or More Races' / 'Multiple Ethnic Groups' (ou 'Hispanic or Latino' se o formulário EEO só oferecer categorias norte-americanas sem mistura de raças)",
+            "preta": "PT='Preta'; EN='Black or African American'",
+            "branca": "PT='Branca'; EN='White'",
+            "amarela": "PT='Amarela'; EN='Asian'",
+            "indigena": "PT='Indígena'; EN='Indigenous / American Indian'",
+            "prefer_not_to_say": "PT='Prefiro não informar'; EN='Prefer not to say'",
+        }
+        mapped = race_map.get(div.race_ethnicity, div.race_ethnicity)
+        lines.append(f"- Diversidade / Raça-Etnia (`race_ethnicity={div.race_ethnicity}`): {mapped}.")
 
     for edu in profile.education:
         if edu.gpa_local is not None or edu.gpa_us is not None:
@@ -2378,6 +2519,7 @@ def build_application_prompt(
     *,
     auto_submit: bool = False,
     usd_brl_fallback_rate: float = 5.5,
+    eur_brl_fallback_rate: float = 6.2,
     saved_answers: list[dict[str, Any]] | None = None,
 ) -> str:
     """Monta a instrução enxuta da candidatura com ``perfil.json`` v2, PDF absoluto e playbook ATS (Via A)."""
@@ -2394,6 +2536,7 @@ def build_application_prompt(
     derived_hints = _format_profile_hints(
         profile,
         usd_brl_fallback_rate=usd_brl_fallback_rate,
+        eur_brl_fallback_rate=eur_brl_fallback_rate,
         auto_submit=auto_submit,
     )
     saved_answers_block = _format_saved_answers_block(saved_answers)
@@ -2421,18 +2564,32 @@ def build_application_prompt(
         "(iii) campos opcionais sem valor no perfil (ex.: `Preferred First Name` → use primeiro "
         "nome se obrigatório, senão deixe em branco; `School` sem opção exata → deixe em branco "
         "se opcional ou escolha 'Other'/'Outro'); (iv) perguntas sim/não ou numéricas inferíveis "
-        "do perfil (ex.: trabalhou antes na empresa → 'Não'; parentes na empresa → 'Não'; anos "
-        "em tecnologia ausente do perfil → '0'/'Não', sem jamais afirmar posse de "
-        "`never_claim_skills`); (v) faixas fechadas aproximadas (escolha a opção verídica mais "
-        "próxima sem exagerar acima do perfil) ou campos já pré-preenchidos e `disabled` pela "
-        "plataforma; (vi) abreviação/caixa alta do nome na conta da plataforma ou texto extraído "
-        "do PDF já fornecido (NUNCA re-trie a vaga nem rejeite o PDF).\n"
+        "do perfil — ex.: ex-colaborador ou vínculo com qualquer empresa/grupo ausente de `experience` "
+        "(como Grupo LWSA) → 'Não'; parentes na empresa → 'Não'; experiência prévia PJ quando não há "
+        "contrato PJ em `experience` → 'Não'; CNPJ aberto → conforme `has_active_cnpj` ('Não', aceita "
+        "PJ normalmente); anos em tecnologia ausente do perfil → '0'/'Não', sem jamais afirmar posse "
+        "de `never_claim_skills`; como chegou à vaga quando a plataforma (ex.: Glassdoor) não estiver "
+        "na lista → selecione 'Site de vagas'/'Job board'/'Outros'; (v) faixas salariais fechadas "
+        "(se todas as opções obrigatórias começarem acima de `accept_min_offer_above`, selecione a "
+        "MENOR faixa disponível sem HITL; caso contrário escolha a opção verídica mais próxima) ou "
+        "campos já pré-preenchidos e `disabled` pela plataforma; (vi) abreviação/caixa alta do nome "
+        "na conta da plataforma ou texto extraído do PDF já fornecido (NUNCA re-trie a vaga nem "
+        "rejeite o PDF); (vii) declaração `'use only my own words'` / não uso de IA quando TODAS as "
+        "respostas dissertativas preenchidas já existem aprovadas na memória (`form_questions` "
+        "ANSWERED, não PENDING) ou em `open_questions` do perfil — considere-as já revisadas e "
+        "aprovadas pelo candidato e marque `'Yes'` sem HITL; (viii) quizzes técnicos básicos de "
+        "múltipla escolha embutidos no próprio formulário (ex.: perguntas conceituais de "
+        "PostgreSQL/SQL/HTTP no InHire) — responda usando seu conhecimento técnico; em escalas de "
+        "autoavaliação com múltiplas tecnologias (ex.: `'Go Lang e React'`), priorize `'Consigo "
+        "aplicar de forma autônoma'` sempre que o candidato tiver domínio (`advanced` ou `>= 2` anos) "
+        "em pelo menos UMA delas.\n"
         "     • Em `auto_submit=True`, pare em `request_human_review` SOMENTE em bloqueios reais: "
-        "CAPTCHA/anti-bot interativo, login ausente/criação de conta, teste técnico, termos que "
-        "exijam pagamento/exclusividade, vaga presencial em cidade fora de `onsite_cities` "
-        "(quando `willing_to_relocate=false`), ou campo obrigatório impossível de responder "
-        "veridicamente (ex.: CPF obrigatório ausente, upload de documento extra além do CV, ou "
-        "pergunta dissertativa obrigatória totalmente inédita sem base em `open_questions`/memória)."
+        "CAPTCHA/anti-bot interativo, login ausente/criação de conta, desafio de live coding / "
+        "plataforma externa cronometrada de teste técnico (HackerRank/Codility) ou entrevista em "
+        "vídeo, termos que exijam pagamento/exclusividade, vaga presencial em cidade fora de "
+        "`onsite_cities` (quando `willing_to_relocate=false`), ou campo obrigatório impossível de "
+        "responder veridicamente (ex.: CPF obrigatório quando `personal.cpf` estiver ausente, upload de documento extra além do "
+        "CV, ou pergunta dissertativa obrigatória totalmente inédita sem base em `open_questions`/memória)."
         if auto_submit
         else "Como `auto_submit=False` (modo padrão seguro), ao alcançar a tela final de "
         "revisão ou antes de clicar no botão definitivo de envio/submissão da candidatura, "
@@ -2458,7 +2615,8 @@ def build_application_prompt(
         f"   (b) CAPTCHA/anti-bot INTERATIVO ('verify you are human', grade de imagens, Cloudflare "
         f"Turnstile/interstitial, 'Humans only', `__cf_chl_rt_tk`) ou login expirado/ausente "
         f"(ATENÇÃO: badge/selo passivo `protected by reCAPTCHA` ou `g-recaptcha-response` NÃO é bloqueio).\n"
-        f"   (c) Testes técnicos/lógicos/comportamentais.\n"
+        f"   (c) Testes técnicos extensos (live coding, plataformas externas cronometradas ou entrevistas em vídeo/áudio); "
+        f"em `auto_submit=True`, quizzes básicos de múltipla escolha embutidos no formulário podem ser respondidos diretamente.\n"
         f"   (d) Perguntas dissertativas abertas sem base no perfil/memória: consulte "
         f"`search_saved_answers(query)` ou `record_open_question(question, category, language)` e, "
         f"se continuar sem resposta aprovada, passe todas em `unanswered_questions=[...]` ao chamar "
@@ -2753,12 +2911,13 @@ class JobApplicator:
         job_with_abs_pdf = job.model_copy(
             update={"pdf_path": validated_pdf, "canonical_url": effective_url}
         )
-        saved_answers = repository.list_answered_questions(limit=20)
+        saved_answers = repository.list_answered_questions(limit=20, company=job.company)
         prompt = build_application_prompt(
             job_with_abs_pdf,
             self._profile,
             auto_submit=self._auto_submit,
             usd_brl_fallback_rate=getattr(self._settings, "USD_BRL_FALLBACK_RATE", 5.5),
+            eur_brl_fallback_rate=getattr(self._settings, "EUR_BRL_FALLBACK_RATE", 6.2),
             saved_answers=saved_answers,
         )
 
@@ -4165,6 +4324,7 @@ class JobApplicator:
             return
         try:
             from src.browser_cdp import (
+                ATS_SESSION_HEALTH_PLATFORMS,
                 check_ats_session_health,
                 detect_session_health_platforms,
                 resolve_active_cdp_url,
@@ -4172,16 +4332,24 @@ class JobApplicator:
 
             urls: list[str | None] = []
             source_platforms: list[str | None] = []
+            has_aggregator_source = False
             for job in jobs:
                 urls.append(job.canonical_url)
                 if job.hitl_url:
                     urls.append(job.hitl_url)
-                source_platforms.append(str(job.source_platform))
+                sp = str(job.source_platform).strip().lower()
+                source_platforms.append(sp)
+                if sp in {"linkedin", "glassdoor"}:
+                    has_aggregator_source = True
 
             target_platforms = detect_session_health_platforms(
                 urls,
                 source_platforms=source_platforms,
             )
+            if has_aggregator_source:
+                # Vagas do LinkedIn/Glassdoor redirecionam frequentemente para Gupy, Sólides,
+                # Jobbol e InfoJobs; verificar cookies antes do lote alerta sessões expiradas (ex.: Sólides ~3h).
+                target_platforms = list(ATS_SESSION_HEALTH_PLATFORMS)
             if not target_platforms:
                 return
 
@@ -4314,6 +4482,8 @@ class JobApplicator:
                         job.model_copy(update={"pdf_path": Path(abs_pdf)}) if abs_pdf else job,
                         self._profile,
                         auto_submit=self._auto_submit,
+                        usd_brl_fallback_rate=getattr(self._settings, "USD_BRL_FALLBACK_RATE", 5.5),
+                        eur_brl_fallback_rate=getattr(self._settings, "EUR_BRL_FALLBACK_RATE", 6.2),
                     )
                     report.dry_run_plans.append(
                         {

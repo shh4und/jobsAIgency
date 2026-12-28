@@ -1451,14 +1451,34 @@ class JobRepository:
             "counts": self.count_form_questions_by_status(),
         }
 
-    def list_answered_questions(self, *, limit: int = 20) -> list[dict[str, Any]]:
-        """Retorna as perguntas respondidas mais recorrentes para injeção no prompt."""
-        rows = self.conn.execute(
-            f"SELECT {_FORM_QUESTION_COLUMNS} FROM form_questions "
-            "WHERE status = 'ANSWERED' AND answer IS NOT NULL AND trim(answer) != '' "
-            "ORDER BY times_seen DESC, updated_at DESC LIMIT ?",
-            (max(1, int(limit)),),
-        ).fetchall()
+    def list_answered_questions(
+        self,
+        *,
+        limit: int = 20,
+        company: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Retorna as perguntas respondidas mais recorrentes para injeção no prompt.
+
+        Quando ``company`` é informado, prioriza respostas previamente aprovadas
+        para a mesma empresa antes das mais recorrentes globais.
+        """
+        safe_limit = max(1, int(limit))
+        clean_company = (company or "").strip()
+        if clean_company:
+            rows = self.conn.execute(
+                f"SELECT {_FORM_QUESTION_COLUMNS} FROM form_questions "
+                "WHERE status = 'ANSWERED' AND answer IS NOT NULL AND trim(answer) != '' "
+                "ORDER BY CASE WHEN lower(COALESCE(last_company, '')) = lower(?) THEN 0 ELSE 1 END, "
+                "times_seen DESC, updated_at DESC LIMIT ?",
+                (clean_company, safe_limit),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                f"SELECT {_FORM_QUESTION_COLUMNS} FROM form_questions "
+                "WHERE status = 'ANSWERED' AND answer IS NOT NULL AND trim(answer) != '' "
+                "ORDER BY times_seen DESC, updated_at DESC LIMIT ?",
+                (safe_limit,),
+            ).fetchall()
         return [_row_to_form_question(r) for r in rows]
 
     def search_answered_questions(self, query: str, *, limit: int = 5) -> list[dict[str, Any]]:

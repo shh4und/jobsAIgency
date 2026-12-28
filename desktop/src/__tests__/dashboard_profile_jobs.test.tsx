@@ -514,11 +514,23 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
     fireEvent.click(screen.getByLabelText("Cor / Raça / Etnia (IBGE)"));
     fireEvent.click(screen.getByRole("option", { name: "Parda" }));
 
-    // Save profile and verify diversity payload is sent intact
+    // Fill CPF and additional national ID fields
+    const cpfInput = screen.getByPlaceholderText("000.000.000-00");
+    fireEvent.change(cpfInput, { target: { value: "123.456.789-00" } });
+    const nationalIdInput = screen.getByPlaceholderText(
+      /outro documento além do CPF/i,
+    );
+    fireEvent.change(nationalIdInput, { target: { value: "RG 1234567" } });
+
+    // Save profile and verify diversity + personal ID payload is sent intact
     fireEvent.click(screen.getByRole("button", { name: /Salvar perfil/i }));
     await waitFor(() => {
       expect(apiMock.saveProfile).toHaveBeenCalledWith(
         expect.objectContaining({
+          personal: expect.objectContaining({
+            cpf: "123.456.789-00",
+            national_id: "RG 1234567",
+          }),
           diversity: {
             is_pcd: true,
             pcd_types: ["tea"],

@@ -137,6 +137,7 @@ class Settings(BaseSettings):
     BROWSER_CDP_PORT: int = Field(default=9222, ge=1024, le=65535)
     HEADLESS: bool = False
     USD_BRL_FALLBACK_RATE: float = Field(default=5.5, gt=0.0)
+    EUR_BRL_FALLBACK_RATE: float = Field(default=6.2, gt=0.0)
     BUILD_CV_PRECHECK_EXPIRED: bool = True
     SCRAPER_MIN_DELAY_SECONDS: float = Field(default=3.0, ge=0.0, le=60.0)
     SCRAPER_MAX_DELAY_SECONDS: float = Field(default=8.0, ge=0.0, le=120.0)
@@ -381,10 +382,43 @@ class PersonalInfo(_StrictModel):
     date_of_birth: date | None = None
     nationality: str | None = None
     pronouns: str | None = None
+    cpf: str | None = Field(
+        default=None,
+        description="CPF brasileiro (11 dígitos, ex.: 123.456.789-00 ou 12345678900)",
+    )
+    national_id: str | None = Field(
+        default=None,
+        description="Documento de identificação adicional opcional (ex.: RG, Passaporte, National ID)",
+    )
     city: str
     state: str
     country: str = "Brasil"
     zip_code: str
+
+    @field_validator("cpf", mode="before")
+    @classmethod
+    def _normalize_cpf(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("personal.cpf deve ser uma string")
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        digits = re.sub(r"\D", "", cleaned)
+        if len(digits) != 11:
+            raise ValueError("personal.cpf deve conter exatamente 11 dígitos")
+        return f"{digits[:3]}.{digits[3:6]}.{digits[6:9]}-{digits[9:]}"
+
+    @field_validator("national_id", mode="before")
+    @classmethod
+    def _normalize_national_id(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("personal.national_id deve ser uma string")
+        cleaned = value.strip()
+        return cleaned or None
 
 
 class ProfessionalLinks(_StrictModel):
@@ -474,11 +508,30 @@ class SalaryExpectation(_StrictModel):
     )
     minimum: float | None = Field(default=None, ge=0)
     target: float | None = Field(default=None, ge=0)
+    pj_minimum: float | None = Field(default=None, ge=0)
+    pj_target: float | None = Field(default=None, ge=0)
+    has_active_cnpj: bool | None = None
+    has_pj_experience: bool | None = None
     negotiable: bool = True
     usd_minimum: float | None = Field(default=None, ge=0)
     usd_target: float | None = Field(default=None, ge=0)
     usd_period: Literal["monthly", "yearly", "hourly"] = "monthly"
     usd_brl_rate: float | None = Field(default=None, gt=0.0)
+    eur_minimum: float | None = Field(default=None, ge=0)
+    eur_target: float | None = Field(default=None, ge=0)
+    eur_period: Literal["monthly", "yearly", "hourly"] = "monthly"
+    eur_brl_rate: float | None = Field(default=None, gt=0.0)
+    accept_min_offer_above: float | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Se todas as opções obrigatórias de faixa salarial começarem acima deste valor "
+            "(em BRL mensal), aceitar a menor faixa/opção disponível sem HITL."
+        ),
+    )
+    last_remuneration: float | None = Field(default=None, ge=0)
+    last_benefits: str | None = None
+    prefer_not_disclose_last_salary: bool = True
     max_salary_multiplier_hitl: float | None = Field(
         default=None,
         gt=1.0,
@@ -490,11 +543,23 @@ class SalaryExpectation(_StrictModel):
         if self.minimum is not None and self.target is not None and self.target < self.minimum:
             raise ValueError("salary.target deve ser >= salary.minimum")
         if (
+            self.pj_minimum is not None
+            and self.pj_target is not None
+            and self.pj_target < self.pj_minimum
+        ):
+            raise ValueError("salary.pj_target deve ser >= salary.pj_minimum")
+        if (
             self.usd_minimum is not None
             and self.usd_target is not None
             and self.usd_target < self.usd_minimum
         ):
             raise ValueError("salary.usd_target deve ser >= salary.usd_minimum")
+        if (
+            self.eur_minimum is not None
+            and self.eur_target is not None
+            and self.eur_target < self.eur_minimum
+        ):
+            raise ValueError("salary.eur_target deve ser >= salary.eur_minimum")
         return self
 
 

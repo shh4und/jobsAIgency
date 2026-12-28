@@ -109,6 +109,7 @@ class TestATSPlaybooksCatalogAndMatching(unittest.TestCase):
             "infojobs",
             "workatastartup",
             "catho",
+            "ashby",
         }
         self.assertEqual(set(ATS_PLAYBOOKS.keys()), expected)
 
@@ -144,6 +145,7 @@ class TestATSPlaybooksCatalogAndMatching(unittest.TestCase):
             ("https://www.infojobs.com.br/vaga-python__12345.aspx", "infojobs"),
             ("https://www.workatastartup.com/jobs/30657", "workatastartup"),
             ("https://www.catho.com.br/vagas/dev/39124389/", "catho"),
+            ("https://jobs.ashbyhq.com/livekit/1757f49e/application", "ashby"),
             ("yc", "workatastartup"),
             ("sólides", "solides"),
             ("greenhouse", "greenhouse"),
@@ -218,12 +220,117 @@ class TestATSPlaybooksCatalogAndMatching(unittest.TestCase):
         self.assertIsNotNone(
             detect_submission_confirmation({"visible_text": "Candidatura realizada com sucesso."})
         )
+        self.assertIsNotNone(
+            detect_submission_confirmation(
+                {"visible_text": "Overview Application Success Your application was successfully submitted."}
+            )
+        )
+        self.assertIsNotNone(
+            detect_submission_confirmation(
+                {
+                    "dialog_text": "Obrigado pela sua candidatura! Você acabou de se candidatar à vaga.",
+                    "url": "https://www.geekhunter.com/pt/ntt-data/jobs/dev",
+                }
+            )
+        )
+        self.assertIsNotNone(
+            detect_submission_confirmation(
+                {
+                    "url": "https://deliverit.gupy.io/candidates/applications/1/steps/2/curriculum/reproved",
+                    "visible_text": "A empresa Deliver IT já tem uma atualização para a sua candidatura.",
+                }
+            )
+        )
+        # Confirmação no final de página longa (> 6000 chars, ex.: InHire com JD acima do formulário)
+        long_jd_prefix = "Descrição longa da vaga. " * 260
+        self.assertIsNotNone(
+            detect_submission_confirmation(
+                {
+                    "visible_text": f"{long_jd_prefix} Inscrição feita com sucesso! Você se inscreveu na vaga.",
+                    "url": "https://dock.inhire.app/vagas/abc/dev",
+                }
+            )
+        )
         # Badge histórico "Candidatura enviada há 3 dias" NÃO deve disparar detect_submission_confirmation
         self.assertIsNone(
             detect_submission_confirmation({"visible_text": "Candidatura enviada há 3 dias"})
         )
         self.assertTrue(is_fresh_submission_signal("Candidatura finalizada!"))
         self.assertTrue(is_fresh_submission_signal("Currículo enviado com sucesso"))
+
+    def test_prompt_includes_clt_pj_eur_diversity_cnpj_and_auto_submit_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "cv.pdf"
+            pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+            base = _sample_profile()
+            profile = base.model_copy(
+                update={
+                    "salary": base.salary.model_copy(
+                        update={
+                            "minimum": 2000.0,
+                            "target": 3200.0,
+                            "pj_minimum": 3000.0,
+                            "pj_target": 4500.0,
+                            "has_active_cnpj": False,
+                            "has_pj_experience": False,
+                            "eur_minimum": 450.0,
+                            "eur_target": 550.0,
+                            "eur_period": "monthly",
+                            "eur_brl_rate": 6.2,
+                            "accept_min_offer_above": 3500.0,
+                            "last_remuneration": 1300.0,
+                            "last_benefits": "200 Vale-Transporte",
+                            "prefer_not_disclose_last_salary": True,
+                        }
+                    ),
+                    "diversity": base.diversity.model_copy(update={"race_ethnicity": "parda"}),
+                }
+            )
+            job = JobPosting(
+                canonical_url="https://apply.workable.com/acme/j/123/",
+                source_platform=SourcePlatform.LINKEDIN,
+                title="Full-Stack Engineer",
+                company="Acme",
+                status=JobStatus.CV_READY,
+                pdf_path=pdf,
+            )
+            prompt = build_application_prompt(job, profile, auto_submit=True)
+            self.assertIn("Salário BRL CLT", prompt)
+            self.assertIn("Salário BRL PJ", prompt)
+            self.assertIn("Salário EUR", prompt)
+            self.assertIn("anual=5400.0..6600.0", prompt)
+            self.assertIn("has_active_cnpj=false", prompt)
+            self.assertIn("Experiência prévia como PJ: Não", prompt)
+            self.assertIn("Mixed race", prompt)
+            self.assertIn("3500", prompt)
+            self.assertIn("1300", prompt)
+            self.assertIn("200 Vale-Transporte", prompt)
+            self.assertIn("use only my own words", prompt)
+            self.assertIn("Consigo aplicar de forma autônoma", prompt)
+            self.assertIn("personal.cpf=null", prompt)
+
+            profile_with_cpf = profile.model_copy(
+                update={
+                    "personal": profile.personal.model_copy(
+                        update={"cpf": "123.456.789-00", "national_id": "RG 998877"}
+                    )
+                }
+            )
+            prompt_with_cpf = build_application_prompt(job, profile_with_cpf, auto_submit=True)
+            self.assertIn("123.456.789-00", prompt_with_cpf)
+            self.assertIn("apenas dígitos: 12345678900", prompt_with_cpf)
+            self.assertIn("RG 998877", prompt_with_cpf)
+
+            # Fallback automático de BRL -> EUR quando eur_target não é informado
+            profile_auto_eur = profile.model_copy(
+                update={
+                    "salary": profile.salary.model_copy(
+                        update={"eur_minimum": None, "eur_target": None, "eur_brl_rate": 6.2}
+                    )
+                }
+            )
+            prompt_auto = build_application_prompt(job, profile_auto_eur, auto_submit=True)
+            self.assertIn("convertido de BRL/6.20", prompt_auto)
 
 
 class TestATSPlaybookGuardAndTool(unittest.IsolatedAsyncioTestCase):

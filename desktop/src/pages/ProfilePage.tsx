@@ -79,6 +79,8 @@ const DEFAULT_PROFILE_TEMPLATE: CandidateProfile = {
     date_of_birth: null,
     nationality: "Brasileira",
     pronouns: null,
+    cpf: null,
+    national_id: null,
     city: "",
     state: "",
     country: "Brasil",
@@ -110,11 +112,23 @@ const DEFAULT_PROFILE_TEMPLATE: CandidateProfile = {
     contract_types: ["CLT"],
     minimum: null,
     target: null,
+    pj_minimum: null,
+    pj_target: null,
+    has_active_cnpj: false,
+    has_pj_experience: false,
     negotiable: true,
     usd_minimum: null,
     usd_target: null,
     usd_period: "monthly",
     usd_brl_rate: 5.5,
+    eur_minimum: null,
+    eur_target: null,
+    eur_period: "monthly",
+    eur_brl_rate: 6.2,
+    accept_min_offer_above: null,
+    last_remuneration: null,
+    last_benefits: null,
+    prefer_not_disclose_last_salary: true,
   },
   location: {
     current_location: "",
@@ -1005,6 +1019,49 @@ export function ProfilePage() {
                           className={`mt-1 ${inputBaseClass()}`}
                         />
                       </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-ink-secondary">
+                          CPF
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={profile.personal.cpf ?? ""}
+                          onChange={(e) =>
+                            updateProfile((p) => ({
+                              ...p,
+                              personal: {
+                                ...p.personal,
+                                cpf: nullableStr(e.target.value),
+                              },
+                            }))
+                          }
+                          placeholder="000.000.000-00"
+                          className={`mt-1 font-mono ${inputBaseClass()}`}
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-medium text-ink-secondary">
+                          Documento de ID adicional (RG / Passaporte / National ID)
+                        </label>
+                        <input
+                          type="text"
+                          value={profile.personal.national_id ?? ""}
+                          onChange={(e) =>
+                            updateProfile((p) => ({
+                              ...p,
+                              personal: {
+                                ...p.personal,
+                                national_id: nullableStr(e.target.value),
+                              },
+                            }))
+                          }
+                          placeholder="Opcional — usado se o formulário pedir outro documento além do CPF"
+                          className={`mt-1 font-mono ${inputBaseClass()}`}
+                        />
+                      </div>
                     </div>
                   </section>
 
@@ -1228,7 +1285,7 @@ export function ProfilePage() {
 
                         <div>
                           <label className="block text-xs font-medium text-ink-secondary">
-                            Mínimo
+                            Mínimo (CLT)
                           </label>
                           <input
                             type="number"
@@ -1251,7 +1308,7 @@ export function ProfilePage() {
 
                         <div>
                           <label className="block text-xs font-medium text-ink-secondary">
-                            Alvo (target)
+                            Alvo (CLT)
                           </label>
                           <input
                             type="number"
@@ -1268,6 +1325,52 @@ export function ProfilePage() {
                               }))
                             }
                             placeholder="Opcional"
+                            className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-ink-secondary">
+                            Mínimo (PJ)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="100"
+                            value={profile.salary.pj_minimum ?? ""}
+                            onChange={(e) =>
+                              updateProfile((p) => ({
+                                ...p,
+                                salary: {
+                                  ...p.salary,
+                                  pj_minimum: nullableNum(e.target.value),
+                                },
+                              }))
+                            }
+                            placeholder="3000"
+                            className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-ink-secondary">
+                            Alvo (PJ)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="100"
+                            value={profile.salary.pj_target ?? ""}
+                            onChange={(e) =>
+                              updateProfile((p) => ({
+                                ...p,
+                                salary: {
+                                  ...p.salary,
+                                  pj_target: nullableNum(e.target.value),
+                                },
+                              }))
+                            }
+                            placeholder="4500"
                             className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
                           />
                         </div>
@@ -1373,6 +1476,107 @@ export function ProfilePage() {
                           />
                         </div>
 
+                        <div className="col-span-2 border-t border-hairline pt-3">
+                          <span className="block text-xs font-semibold uppercase tracking-wider text-ink-secondary">
+                            Valores em Euro (EUR) &amp; Câmbio
+                          </span>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-ink-secondary">
+                            EUR Mínimo (eur_minimum)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="50"
+                            value={profile.salary.eur_minimum ?? ""}
+                            onChange={(e) =>
+                              updateProfile((p) => ({
+                                ...p,
+                                salary: {
+                                  ...p.salary,
+                                  eur_minimum: nullableNum(e.target.value),
+                                },
+                              }))
+                            }
+                            placeholder="450"
+                            className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-ink-secondary">
+                            EUR Alvo (eur_target)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="50"
+                            value={profile.salary.eur_target ?? ""}
+                            onChange={(e) =>
+                              updateProfile((p) => ({
+                                ...p,
+                                salary: {
+                                  ...p.salary,
+                                  eur_target: nullableNum(e.target.value),
+                                },
+                              }))
+                            }
+                            placeholder="550"
+                            className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-ink-secondary">
+                            Período EUR (eur_period)
+                          </label>
+                          <Select
+                            value={profile.salary.eur_period ?? "monthly"}
+                            onChange={(e) =>
+                              updateProfile((p) => ({
+                                ...p,
+                                salary: {
+                                  ...p.salary,
+                                  eur_period: e.target.value as
+                                    | "monthly"
+                                    | "yearly"
+                                    | "hourly",
+                                },
+                              }))
+                            }
+                            className={`mt-1 ${inputBaseClass()}`}
+                          >
+                            <option value="monthly">Mensal (monthly)</option>
+                            <option value="yearly">Anual (yearly)</option>
+                            <option value="hourly">Por hora (hourly)</option>
+                          </Select>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-ink-secondary">
+                            Taxa EUR/BRL (fallback)
+                          </label>
+                          <input
+                            type="number"
+                            min={0.1}
+                            step="0.1"
+                            value={profile.salary.eur_brl_rate ?? ""}
+                            onChange={(e) =>
+                              updateProfile((p) => ({
+                                ...p,
+                                salary: {
+                                  ...p.salary,
+                                  eur_brl_rate: nullableNum(e.target.value),
+                                },
+                              }))
+                            }
+                            placeholder="6.2"
+                            className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
+                          />
+                        </div>
+
                         <div className="col-span-2">
                           <span className="block text-xs font-medium text-ink-secondary">
                             Tipos de contrato
@@ -1400,7 +1604,7 @@ export function ProfilePage() {
                           </div>
                         </div>
 
-                        <div className="col-span-2">
+                        <div className="col-span-2 flex flex-wrap gap-4">
                           <ToggleSwitch
                             checked={profile.salary.negotiable}
                             onChange={(v) =>
@@ -1410,6 +1614,16 @@ export function ProfilePage() {
                               }))
                             }
                             label="Negociável"
+                          />
+                          <ToggleSwitch
+                            checked={Boolean(profile.salary.has_active_cnpj)}
+                            onChange={(v) =>
+                              updateProfile((p) => ({
+                                ...p,
+                                salary: { ...p.salary, has_active_cnpj: v },
+                              }))
+                            }
+                            label="Possui CNPJ aberto"
                           />
                         </div>
                       </div>

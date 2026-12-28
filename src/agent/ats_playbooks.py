@@ -71,11 +71,11 @@ ATS_PLAYBOOKS: dict[str, ATSPlaybook] = {
             "- Rode `bu.state(max=30000)` (ignore `g-recaptcha-response*`/`recaptcha/enterprise/anchor`; só HITL se `bframe` `width>200`).\n"
             "- `#country`+`#phone`: `bu.type(country_id, 'Brazil', enter=True)`; valide via `.select__control`/`.iti__br`/`Brazil (+55)` (NUNCA `#country.value`) e digite só DDD+número.\n"
             "- PDF (`#resume`): `cdp('DOM.setFileInputFiles', backendNodeId=resume_id, files=[abs_pdf])`; confirme pelo chip (não reconsulte `#resume`, não confunda com `cover_letter`).\n"
-            "- React-Selects (`#question_*`, `#candidate-location`, `#school--0`): digite → `Enter` → valide `.select__single-value`. "
-            "Se já exibir a opção, NÃO entre em loop em erro stale `'This field is required.'`. "
-            "Com várias opções no filtro, clique na opção `[id*='-option-']` exata. "
-            "Em `School`: teste EN/PT; se 'No options', vazio se opcional ou HITL se `*`. "
-            "Agrupe campos em lotes no mesmo passo Python para economizar passos."
+            "- React-Selects (`#question_*`, `#candidate-location`, `#school--0`): digite → `Enter` → valide `.select__single-value` "
+            "(não entre em loop em `'This field is required.'` stale; clique `[id*='-option-']` exato). "
+            "`School`: EN/PT; se 'No options', vazio se opcional ou HITL se `*`. "
+            "Declaração `'use only my own words'`/sem IA: se as respostas vieram de `form_questions` ANSWERED/`open_questions`, marque `'Yes'` sem HITL. "
+            "Agrupe campos em lotes no mesmo passo."
         ),
         already_applied_markers=(
             "you have already applied",
@@ -231,6 +231,7 @@ ATS_PLAYBOOKS: dict[str, ATSPlaybook] = {
             "  1. `profile-location`: preencha CEP (`#location-fields-postal-code-input`) com `personal.zip_code` SEM hífen → `Continuar`.\n"
             "  2. `resume-selection`: `cdp('DOM.setFileInputFiles', backendNodeId=<file_id>, files=[abs_pdf])` → confirme o rádio do novo `.pdf` → `Continuar`.\n"
             "  3. `questions`: campos numéricos/salário (`#number-input-*`) exigem INTEIRO sem vírgula nem ponto (ex.: `3500`, nunca `3500,00`); "
+            "campo `'Documento'` (CPF para candidatos brasileiros): preencha com `personal.cpf` se estiver definido no perfil (ou acione `request_human_review` se `personal.cpf` for `null`); "
             "comboboxes customizados renderizam opções em portal como **`[role=\"menuitemcheckbox\"]`** (NÃO `[role=\"option\"]`).\n"
             "  4. `review-module`: aguarde `wait_for_network_idle()` pois `'Enviar sua candidatura'` inicia `disabled` por 1-2s. "
             "Ignore rodapé passivo reCAPTCHA e, com `auto_submit=True`, ignore o aviso padrão de Termos/Privacidade/transmissão do Indeed/Glassdoor acima do botão de envio."
@@ -274,8 +275,9 @@ ATS_PLAYBOOKS: dict[str, ATSPlaybook] = {
             "confirme `#district` (`Cidade *`) habilitado → abra, digite a cidade em `input[placeholder=\"Pesquisar\"]` e clique "
             "`span[title=\"<Cidade> - <UF>\"]`.\n"
             "- Upload PDF: `cdp('DOM.setFileInputFiles', backendNodeId=<resume_id>, files=[abs_pdf])`.\n"
-            "- Há 2 botões `'Continuar inscrição'` (um oculto/disabled): use apenas o com `disabled === false && offsetWidth > 0`. "
-            "Se exigir CPF obrigatório ausente do perfil, chame `request_human_review` imediatamente (nunca invente CPF)."
+            "- Em `auto_submit=True`, responda quizzes técnicos básicos no `form-app.inhire.app` (sem HITL) e priorize `'Consigo aplicar de forma autônoma'` se o perfil dominar ao menos 1 tech listada.\n"
+            "- Há 2 botões `'Continuar inscrição'` (um oculto/disabled): use o com `disabled === false && offsetWidth > 0`. "
+            "Se exigir CPF obrigatório, use `personal.cpf` quando definido; se `personal.cpf` for `null` → `request_human_review`."
         ),
         already_applied_markers=(
             "você já se candidatou",
@@ -334,10 +336,14 @@ ATS_PLAYBOOKS: dict[str, ATSPlaybook] = {
         confirmation_markers=(
             "candidatura finalizada!",
             "candidatura finalizada",
+            "/curriculum/reproved",
+            "já tem uma atualização para a sua candidatura",
         ),
         fresh_submission_markers=(
             "candidatura finalizada!",
             "candidatura finalizada",
+            "/curriculum/reproved",
+            "já tem uma atualização para a sua candidatura",
         ),
         session_cookies_hint=("candidate_secure_token", "candidate_logged_in"),
     ),
@@ -436,7 +442,7 @@ ATS_PLAYBOOKS: dict[str, ATSPlaybook] = {
             "— `?view=true` oculta todo o formulário!\n"
             "- Não tente editar `input[name=\"email\"]` (`disabled`). Confira `name`, `phone` (`+55`), `linkedin`.\n"
             "- Sobrescreva o currículo do perfil anexando o PDF adaptado em `input[name=\"resume\"]` via `cdp('DOM.setFileInputFiles', ...)`.\n"
-            "- Preencha `salaryExpectation.CLT` e `salaryExpectation.PJ` conforme `salary` no `perfil.json`.\n"
+            "- Preencha `salaryExpectation.CLT` com `salary.target` (CLT) e `salaryExpectation.PJ` com `salary.pj_target` (PJ, ou `salary.target` se `pj_target` for null).\n"
             "- Checkbox de termos (`input.chakra-checkbox__input`, `1x1px`, dá `Target hidden`): clique no `<label>` pai via "
             "`js(\"document.querySelector('input.chakra-checkbox__input')?.closest('label')?.click()\")` e confirme `checked === true`.\n"
             "- Com `auto_submit=False`, chame `request_human_review` ANTES de clicar em `'Candidatar para a vaga'`."
@@ -454,11 +460,15 @@ ATS_PLAYBOOKS: dict[str, ATSPlaybook] = {
         confirmation_markers=(
             "candidatura enviada com sucesso",
             "sua candidatura foi enviada",
+            "obrigado pela sua candidatura",
+            "você acabou de se candidatar",
             "flow=applyconfirmation",
         ),
         fresh_submission_markers=(
             "candidatura enviada com sucesso",
             "sua candidatura foi enviada",
+            "obrigado pela sua candidatura",
+            "você acabou de se candidatar",
             "flow=applyconfirmation",
         ),
         url_normalizer=_normalize_geekhunter_url,
@@ -570,6 +580,41 @@ ATS_PLAYBOOKS: dict[str, ATSPlaybook] = {
             "candidatura enviada",
         ),
     ),
+    "ashby": ATSPlaybook(
+        family="ashby",
+        display_name="Ashby",
+        host_patterns=("jobs.ashbyhq.com", ".ashbyhq.com", "ashbyhq.com"),
+        uses_saved_profile=False,
+        supports_pdf_upload=True,
+        one_click_submit_risk=False,
+        playbook_text=(
+            "- Abra a aba `'Application'` se ainda estiver em `'Overview'` e rode `bu.state(max=30000)`.\n"
+            "- Upload PDF: use `cdp('DOM.setFileInputFiles', backendNodeId=<resume_id>, files=[abs_pdf])` no input de currículo e aguarde o autofill/upload concluir.\n"
+            "- Rádios customizados (ex.: Yes/No): se `bu.click` retornar `Target hidden`, clique no `<label>` ou botão pai via `js(...)` e confirme `checked`.\n"
+            "- Em `auto_submit=True`, clique em `'Submit Application'` e aguarde a mensagem `'Your application was successfully submitted'`."
+        ),
+        already_applied_markers=(
+            "already applied",
+            "you have already applied",
+        ),
+        expired_markers=(
+            "job not found",
+            "this job posting is no longer active",
+            "no longer accepting applications",
+        ),
+        confirmation_markers=(
+            "your application was successfully submitted",
+            "application was successfully submitted",
+            "application submitted",
+            "thank you for applying",
+        ),
+        fresh_submission_markers=(
+            "your application was successfully submitted",
+            "application was successfully submitted",
+            "application submitted",
+            "thank you for applying",
+        ),
+    ),
 }
 
 _FAMILY_ALIASES: dict[str, str] = {
@@ -594,6 +639,8 @@ _FAMILY_ALIASES: dict[str, str] = {
     "workatastartup": "workatastartup",
     "work_at_a_startup": "workatastartup",
     "catho": "catho",
+    "ashby": "ashby",
+    "ashbyhq": "ashby",
 }
 
 

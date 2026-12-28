@@ -180,6 +180,28 @@ class TestFormQuestionsRepositoryAndApi(unittest.TestCase):
             missing = client.delete(f"/api/questions/{qid}")
             self.assertEqual(missing.status_code, 404)
 
+    def test_list_answered_questions_prioritizes_company(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with JobRepository(Path(tmp) / "jobs.db") as repo:
+                q_global_1 = repo.record_form_question("Global Q1?", company="Acme")
+                repo.record_form_question("Global Q1?", company="Acme")
+                repo.record_form_question("Global Q1?", company="Acme")
+                repo.update_form_question(q_global_1["id"], answer="Ans1", update_answer=True, status="ANSWERED")
+
+                q_global_2 = repo.record_form_question("Global Q2?", company="Acme")
+                repo.record_form_question("Global Q2?", company="Acme")
+                repo.update_form_question(q_global_2["id"], answer="Ans2", update_answer=True, status="ANSWERED")
+
+                q_neo = repo.record_form_question("BrightHire consent?", company="Neo4j")
+                repo.update_form_question(q_neo["id"], answer="Yes", update_answer=True, status="ANSWERED")
+
+                without_company = repo.list_answered_questions(limit=2)
+                self.assertEqual([q["id"] for q in without_company], [q_global_1["id"], q_global_2["id"]])
+
+                with_company = repo.list_answered_questions(limit=2, company="neo4j")
+                self.assertEqual(with_company[0]["id"], q_neo["id"])
+                self.assertEqual(with_company[1]["id"], q_global_1["id"])
+
 
 if __name__ == "__main__":
     unittest.main()

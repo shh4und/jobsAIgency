@@ -332,6 +332,8 @@ export interface PersonalInfo {
   date_of_birth?: string | null;
   nationality?: string | null;
   pronouns?: string | null;
+  cpf?: string | null;
+  national_id?: string | null;
   city: string;
   state: string;
   country: string;
@@ -407,11 +409,23 @@ export interface SalaryExpectation {
   contract_types: ContractType[];
   minimum?: number | null;
   target?: number | null;
+  pj_minimum?: number | null;
+  pj_target?: number | null;
+  has_active_cnpj?: boolean | null;
+  has_pj_experience?: boolean | null;
   negotiable: boolean;
   usd_minimum?: number | null;
   usd_target?: number | null;
   usd_period?: SalaryPeriod;
   usd_brl_rate?: number | null;
+  eur_minimum?: number | null;
+  eur_target?: number | null;
+  eur_period?: SalaryPeriod;
+  eur_brl_rate?: number | null;
+  accept_min_offer_above?: number | null;
+  last_remuneration?: number | null;
+  last_benefits?: string | null;
+  prefer_not_disclose_last_salary?: boolean;
   max_salary_multiplier_hitl?: number | null;
 }
 

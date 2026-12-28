@@ -157,6 +157,30 @@ class TestDiversitySchema(unittest.TestCase):
         with self.assertRaises(ValidationError):
             CandidateProfile.model_validate(bad_multiplier)
 
+    def test_personal_cpf_and_national_id_validation(self) -> None:
+        legacy = CandidateProfile.model_validate(_minimal_profile_payload())
+        self.assertIsNone(legacy.personal.cpf)
+        self.assertIsNone(legacy.personal.national_id)
+
+        with_ids = _minimal_profile_payload()
+        with_ids["personal"]["cpf"] = "12345678900"
+        with_ids["personal"]["national_id"] = "  RG 1234567 SSP/SE  "
+        parsed = CandidateProfile.model_validate(with_ids)
+        self.assertEqual(parsed.personal.cpf, "123.456.789-00")
+        self.assertEqual(parsed.personal.national_id, "RG 1234567 SSP/SE")
+
+        blank_ids = _minimal_profile_payload()
+        blank_ids["personal"]["cpf"] = "   "
+        blank_ids["personal"]["national_id"] = ""
+        parsed_blank = CandidateProfile.model_validate(blank_ids)
+        self.assertIsNone(parsed_blank.personal.cpf)
+        self.assertIsNone(parsed_blank.personal.national_id)
+
+        bad_cpf = _minimal_profile_payload()
+        bad_cpf["personal"]["cpf"] = "12345"
+        with self.assertRaises(ValidationError):
+            CandidateProfile.model_validate(bad_cpf)
+
 
 class TestJobDatesAndMigration(unittest.TestCase):
     def test_legacy_db_migration_adds_date_columns_and_preserves_rows(self) -> None:
