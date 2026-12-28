@@ -20,8 +20,18 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from src.config import Settings, get_settings
 from src.db import JobRepository
+from src.resume.engine.ingestion import MAX_RESUME_UPLOAD_BYTES, ResumeIngestionError
 from src.resume.matcher_bridge import ResumeMatcherError
 from src.server.events import EventHub
+from src.server.master_resumes import (
+    MasterResumeConflictError,
+    clear_master_resume_slot,
+    get_master_resume_slot,
+    ingest_master_resume_paste,
+    ingest_master_resume_upload,
+    list_master_resume_slots,
+    translate_master_resume_slot,
+)
 from src.server.runner import PipelineConflictError, PipelineRunner
 from src.server.services import (
     DuplicateJobError,
@@ -670,6 +680,149 @@ def create_app(
         except (ValueError, json.JSONDecodeError) as exc:
             return _json_error(str(exc), status_code=400)
 
+    # ------------------------------------------------------------------ #
+    # Master CVs (FUT-2 — Slots PT-BR e EN)
+    # ------------------------------------------------------------------ #
+    async def master_resumes_list(_request: Request) -> JSONResponse:
+        settings = settings_provider()
+        with JobRepository(settings.DB_PATH) as repo:
+            payload = list_master_resume_slots(repo, settings)
+        return JSONResponse(payload)
+
+    async def master_resume_detail(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        slot = request.path_params["slot"]
+        try:
+            with JobRepository(settings.DB_PATH) as repo:
+                payload = get_master_resume_slot(repo, slot)
+            return JSONResponse(payload)
+        except ValueError as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def master_resume_upload(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        slot = request.path_params["slot"]
+        try:
+            form = await request.form()
+        except Exception as exc:
+            return _json_error(
+                f"Falha ao processar formulário multipart: {exc}",
+                status_code=400,
+            )
+
+        try:
+            upload = form.get("file")
+            if upload is None or not hasattr(upload, "read"):
+                return _json_error(
+                    "Campo 'file' obrigatório no upload multipart.",
+                    status_code=400,
+                )
+            filename = str(getattr(upload, "filename", "") or "")
+            raw_title = form.get("title")
+            title = (
+                str(raw_title).strip()
+                if isinstance(raw_title, str) and raw_title.strip()
+                else None
+            )
+
+            data = await upload.read(MAX_RESUME_UPLOAD_BYTES + 1)
+            if len(data) > MAX_RESUME_UPLOAD_BYTES:
+                max_mb = MAX_RESUME_UPLOAD_BYTES // (1024 * 1024)
+                return _json_error(
+                    f"O arquivo excede o tamanho máximo permitido de {max_mb} MB.",
+                    status_code=413,
+                    details={"code": "file_too_large"},
+                )
+            with JobRepository(settings.DB_PATH) as repo:
+                result = ingest_master_resume_upload(
+                    repo,
+                    slot=slot,
+                    filename=filename,
+                    data=data,
+                    title=title,
+                )
+            return JSONResponse(result, status_code=200)
+        except ResumeIngestionError as exc:
+            status = 413 if exc.code == "file_too_large" else 400
+            return _json_error(str(exc), status_code=status, details={"code": exc.code})
+        except ValueError as exc:
+            return _json_error(str(exc), status_code=400)
+        finally:
+            await form.close()
+
+    async def master_resume_paste(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        slot = request.path_params["slot"]
+        try:
+            body = await _read_json_body(request)
+            text = body.get("text")
+            if not isinstance(text, str):
+                return _json_error("Campo 'text' (string) é obrigatório.", status_code=400)
+            raw_title = body.get("title")
+            title = str(raw_title).strip() if isinstance(raw_title, str) and raw_title.strip() else None
+            raw_fname = body.get("source_filename")
+            source_filename = (
+                str(raw_fname).strip() if isinstance(raw_fname, str) and raw_fname.strip() else None
+            )
+            with JobRepository(settings.DB_PATH) as repo:
+                result = ingest_master_resume_paste(
+                    repo,
+                    slot=slot,
+                    text=text,
+                    title=title,
+                    source_filename=source_filename,
+                )
+            return JSONResponse(result, status_code=200)
+        except ResumeIngestionError as exc:
+            return _json_error(str(exc), status_code=400, details={"code": exc.code})
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def master_resume_translate(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        slot = request.path_params["slot"]
+        try:
+            body = await _read_json_body(request)
+            raw_model = body.get("model")
+            model = str(raw_model).strip() if isinstance(raw_model, str) and raw_model.strip() else None
+            raw_reasoning = body.get("reasoning_mode")
+            reasoning_mode = (
+                str(raw_reasoning).strip()
+                if isinstance(raw_reasoning, str) and raw_reasoning.strip()
+                else None
+            )
+            injected_client = getattr(request.app.state, "master_resume_openai_client", None)
+            with JobRepository(settings.DB_PATH) as repo:
+                result = await translate_master_resume_slot(
+                    repo,
+                    settings,
+                    target_slot=slot,
+                    model=model,
+                    reasoning_mode=reasoning_mode,
+                    openai_client=injected_client,
+                )
+            return JSONResponse(result, status_code=200)
+        except MasterResumeConflictError as exc:
+            return _json_error(str(exc), status_code=409)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+        except Exception as exc:
+            logger.exception("falha ao traduzir Master CV para slot=%s", slot)
+            return _json_error(
+                f"Falha ao traduzir Master CV: {exc}",
+                status_code=502,
+            )
+
+    async def master_resume_delete(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        slot = request.path_params["slot"]
+        try:
+            with JobRepository(settings.DB_PATH) as repo:
+                result = clear_master_resume_slot(repo, slot)
+            return JSONResponse(result, status_code=200)
+        except ValueError as exc:
+            return _json_error(str(exc), status_code=400)
+
     async def ws_events(websocket: WebSocket) -> None:
         await websocket.accept()
         queue = event_hub.subscribe()
@@ -756,6 +909,12 @@ def create_app(
         ),
         Route("/api/config/profile", get_profile, methods=["GET"]),
         Route("/api/config/profile", put_profile, methods=["PUT"]),
+        Route("/api/master-resumes", master_resumes_list, methods=["GET"]),
+        Route("/api/master-resumes/{slot:str}", master_resume_detail, methods=["GET"]),
+        Route("/api/master-resumes/{slot:str}", master_resume_delete, methods=["DELETE"]),
+        Route("/api/master-resumes/{slot:str}/upload", master_resume_upload, methods=["POST"]),
+        Route("/api/master-resumes/{slot:str}/paste", master_resume_paste, methods=["POST"]),
+        Route("/api/master-resumes/{slot:str}/translate", master_resume_translate, methods=["POST"]),
         Route("/api/config/settings", get_settings_endpoint, methods=["GET"]),
         Route("/api/config/settings", patch_settings_endpoint, methods=["PATCH"]),
         Route("/api/accounts/status", accounts_status, methods=["GET"]),

@@ -1224,8 +1224,14 @@ async def check_services_health(settings: Settings) -> dict[str, Any]:
     tailored_count = 0
     if settings.DB_PATH.exists():
         try:
+            from src.resume.engine.schemas import has_meaningful_resume_content
+
             with JobRepository(settings.DB_PATH) as repo:
-                master_slots = [m["slot"] for m in repo.list_master_resumes()]
+                master_slots = [
+                    m["slot"]
+                    for m in repo.list_master_resumes()
+                    if has_meaningful_resume_content(m.get("structured_data") or {})
+                ]
                 tailored_count = len(repo.list_tailored_resumes(limit=10_000))
         except Exception as exc:
             logger.debug("falha ao inspecionar motor nativo em jobs.db: %s", exc)
