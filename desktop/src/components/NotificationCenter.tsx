@@ -106,7 +106,7 @@ export function NotificationCenter({
         {unreadCount > 0 && (
           <span
             data-testid="notification-unread-badge"
-            className="tabular-nums-mono absolute -right-1 -top-1 flex min-w-[16px] items-center justify-center rounded-full bg-status-err px-1 text-[10px] font-semibold leading-4 text-white shadow"
+            className="tabular-nums-mono absolute -right-1 -top-1 flex min-w-[16px] items-center justify-center rounded-full bg-status-err px-1 text-[0.625rem] font-semibold leading-4 text-white shadow"
           >
             {unreadCount > 99 ? "99+" : unreadCount}
           </span>
@@ -126,7 +126,7 @@ export function NotificationCenter({
                 Central de alertas
               </span>
               {unreadCount > 0 && (
-                <span className="tabular-nums-mono rounded-full bg-accent-subtle px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+                <span className="tabular-nums-mono rounded-full bg-accent-subtle px-1.5 py-0.5 text-[0.625rem] font-semibold text-accent">
                   {unreadCount} nova(s)
                 </span>
               )}
@@ -138,7 +138,7 @@ export function NotificationCenter({
                   onClick={() => markAllNotificationsRead()}
                   title="Marcar todas como lidas"
                   aria-label="Marcar todas como lidas"
-                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 text-[11px] text-ink-secondary transition-colors hover:bg-surface-3 hover:text-ink-primary"
+                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 text-[0.6875rem] text-ink-secondary transition-colors hover:bg-surface-3 hover:text-ink-primary"
                 >
                   <CheckCheck className="h-3.5 w-3.5" />
                 </button>
@@ -149,7 +149,7 @@ export function NotificationCenter({
                   onClick={() => clearNotificationHistory()}
                   title="Limpar histórico"
                   aria-label="Limpar histórico"
-                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 text-[11px] text-ink-secondary transition-colors hover:bg-surface-3 hover:text-status-err"
+                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 text-[0.6875rem] text-ink-secondary transition-colors hover:bg-surface-3 hover:text-status-err"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -163,7 +163,7 @@ export function NotificationCenter({
                   }}
                   title="Preferências de notificações"
                   aria-label="Preferências de notificações"
-                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 text-[11px] text-ink-secondary transition-colors hover:bg-surface-3 hover:text-ink-primary"
+                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 text-[0.6875rem] text-ink-secondary transition-colors hover:bg-surface-3 hover:text-ink-primary"
                 >
                   <Settings className="h-3.5 w-3.5" />
                 </button>
@@ -179,7 +179,7 @@ export function NotificationCenter({
                 <p className="mt-2 text-xs font-medium text-ink-secondary">
                   Nenhum alerta recente
                 </p>
-                <p className="mt-1 text-[11px] text-ink-muted">
+                <p className="mt-1 text-[0.6875rem] text-ink-muted">
                   Eventos de HITL, pipeline, perguntas pendentes e prazos aparecerão aqui.
                 </p>
               </div>
@@ -202,12 +202,12 @@ export function NotificationCenter({
                       >
                         {item.title}
                       </span>
-                      <span className="tabular-nums-mono shrink-0 text-[10px] text-ink-muted">
+                      <span className="tabular-nums-mono shrink-0 text-[0.625rem] text-ink-muted">
                         {formatAlertTime(item.createdAt)}
                       </span>
                     </div>
                     {item.body && (
-                      <p className="mt-0.5 line-clamp-2 text-[11px] text-ink-secondary">
+                      <p className="mt-0.5 line-clamp-2 text-[0.6875rem] text-ink-secondary">
                         {item.body}
                       </p>
                     )}
@@ -220,7 +220,7 @@ export function NotificationCenter({
                           setOpen(false);
                           onNavigateAction(item.action!);
                         }}
-                        className="mt-1.5 inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2 py-0.5 text-[11px] font-medium text-accent transition-colors hover:border-accent/45 hover:bg-accent-subtle"
+                        className="mt-1.5 inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2 py-0.5 text-[0.6875rem] font-medium text-accent transition-colors hover:border-accent/45 hover:bg-accent-subtle"
                       >
                         <span>{item.action.label}</span>
                         <ExternalLink className="h-2.5 w-2.5" />

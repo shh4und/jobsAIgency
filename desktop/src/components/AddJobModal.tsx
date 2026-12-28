@@ -390,7 +390,7 @@ export function AddJobModal({
                   URL da vaga <span className="text-status-err">*</span>
                 </label>
                 {detectedPlatform && (
-                  <span className="inline-flex items-center gap-1.5 text-[11px] text-ink-muted">
+                  <span className="inline-flex items-center gap-1.5 text-[0.6875rem] text-ink-muted">
                     <Globe className="h-3 w-3" />
                     <span>Plataforma detectada:</span>
                     <PlatformBadge platform={detectedPlatform} />
@@ -466,7 +466,7 @@ export function AddJobModal({
                       Descrição da vaga (JD){" "}
                       <span className="text-status-err">*</span>
                     </label>
-                    <span className="tabular-nums-mono text-[11px] text-ink-muted">
+                    <span className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
                       {trimmedJd.length.toLocaleString("pt-BR")} caracteres
                     </span>
                   </div>
@@ -601,7 +601,7 @@ export function AddJobModal({
                         {conflictJob.title || conflictJob.canonical_url}
                       </p>
                       {conflictJob.company && (
-                        <p className="truncate text-[11px] text-ink-secondary">
+                        <p className="truncate text-[0.6875rem] text-ink-secondary">
                           {conflictJob.company}
                         </p>
                       )}

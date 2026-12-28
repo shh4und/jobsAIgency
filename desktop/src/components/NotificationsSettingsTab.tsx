@@ -60,7 +60,7 @@ export function NotificationsSettingsTab() {
             <p className="text-xs font-medium text-ink-primary">
               Toasts empilháveis na interface (In-App)
             </p>
-            <p className="text-[11px] text-ink-secondary">
+            <p className="text-[0.6875rem] text-ink-secondary">
               Exibe até 3 avisos simultâneos no canto inferior direito enquanto o app está aberto.
             </p>
           </div>
@@ -85,7 +85,7 @@ export function NotificationsSettingsTab() {
               >
                 Notificações nativas do sistema (Desktop / Tauri)
               </label>
-              <p className="text-[11px] text-ink-secondary">
+              <p className="text-[0.6875rem] text-ink-secondary">
                 Escolha quando disparar alertas nativos do SO para eventos críticos.
               </p>
             </div>
@@ -116,7 +116,7 @@ export function NotificationsSettingsTab() {
               <p className="text-xs font-medium text-ink-primary">
                 Som sutil de alerta (Web Audio)
               </p>
-              <p className="text-[11px] text-ink-secondary">
+              <p className="text-[0.6875rem] text-ink-secondary">
                 Reproduz um toque discreto ao receber novos alertas habilitados.
               </p>
             </div>
@@ -139,7 +139,7 @@ export function NotificationsSettingsTab() {
           <h3 className="text-sm font-semibold text-ink-primary">
             Tipos de eventos monitorados
           </h3>
-          <p className="mt-0.5 text-[11px] text-ink-secondary">
+          <p className="mt-0.5 text-[0.6875rem] text-ink-secondary">
             Desative categorias que você prefere acompanhar apenas nos painéis.
           </p>
         </div>
@@ -154,7 +154,7 @@ export function NotificationsSettingsTab() {
                 <p className="text-xs font-medium text-ink-primary">
                   {cat.label}
                 </p>
-                <p className="text-[11px] text-ink-secondary">
+                <p className="text-[0.6875rem] text-ink-secondary">
                   {cat.description}
                 </p>
               </div>

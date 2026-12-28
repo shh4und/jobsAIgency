@@ -1347,7 +1347,7 @@ export function JobsPage({
                     <button
                       type="button"
                       onClick={clearBulkSelection}
-                      className="text-[11px] text-ink-muted underline-offset-2 hover:text-ink-primary hover:underline"
+                      className="text-[0.6875rem] text-ink-muted underline-offset-2 hover:text-ink-primary hover:underline"
                     >
                       Limpar
                     </button>
@@ -1356,7 +1356,7 @@ export function JobsPage({
               </div>
 
               {allLoadedChecked && total > jobs.length && !selectAllMatching && (
-                <div className="mt-1.5 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent/35 bg-accent-subtle px-2.5 py-1.5 text-[11px] text-ink-primary">
+                <div className="mt-1.5 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent/35 bg-accent-subtle px-2.5 py-1.5 text-[0.6875rem] text-ink-primary">
                   <span>Todas as {jobs.length} carregadas selecionadas.</span>
                   <button
                     type="button"
@@ -1372,7 +1372,7 @@ export function JobsPage({
               )}
 
               {selectAllMatching && (
-                <div className="mt-1.5 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2.5 py-1.5 text-[11px] text-ink-primary">
+                <div className="mt-1.5 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2.5 py-1.5 text-[0.6875rem] text-ink-primary">
                   <span>
                     Todas as {effectiveSelectedCount} vagas deste filtro
                     selecionadas.
@@ -2269,7 +2269,7 @@ export function JobsPage({
                     .
                   </p>
                   {bulkSummary.failed.length > 0 && (
-                    <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-ink-secondary">
+                    <ul className="list-disc space-y-0.5 pl-4 text-[0.6875rem] text-ink-secondary">
                       {bulkSummary.failed.slice(0, 5).map((f) => (
                         <li key={f.id}>
                           <span className="font-medium text-ink-primary">
