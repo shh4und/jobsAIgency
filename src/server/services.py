@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 import unicodedata
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -26,12 +27,14 @@ from src.config import (
     JobStatus,
     Settings,
     SourcePlatform,
+    compute_job_id,
     get_settings,
     load_candidate_profile,
     normalize_platform,
     utcnow,
 )
 from src.db import _COLUMNS, JobRepository, _extract_tokens_and_cost, _row_to_job
+from src.ingestion.link_resolver import LinkResolver, canonicalize_url, detect_platform
 
 _SAFE_SESSION_ID_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 _ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
@@ -262,16 +265,105 @@ def serialize_job(
     return data
 
 
-def list_jobs_filtered(
-    repo: JobRepository,
+_ALLOWED_SORT_BY: frozenset[str] = frozenset(
+    {
+        "updated_at",
+        "created_at",
+        "title",
+        "source_platform",
+        "match_score",
+        "ats_score",
+    }
+)
+_ALLOWED_SORT_DIR: frozenset[str] = frozenset({"desc", "asc"})
+_ALLOWED_HAS_PDF: frozenset[str] = frozenset({"all", "true", "false"})
+_ALLOWED_JOB_TAGS: frozenset[str] = frozenset({"all", "possible_duplicate"})
+
+
+def _build_jobs_order_by(sort_by: str | None, sort_dir: str | None) -> tuple[str, str, str]:
+    clean_sort = (sort_by or "updated_at").strip().lower()
+    if clean_sort not in _ALLOWED_SORT_BY:
+        raise ValueError(
+            f"Parâmetro 'sort_by' inválido: {sort_by!r}. "
+            f"Use um de: {', '.join(sorted(_ALLOWED_SORT_BY))}."
+        )
+    clean_dir = (sort_dir or "desc").strip().lower()
+    if clean_dir not in _ALLOWED_SORT_DIR:
+        raise ValueError(
+            f"Parâmetro 'sort_dir' inválido: {sort_dir!r}. Use 'asc' ou 'desc'."
+        )
+    dir_sql = "ASC" if clean_dir == "asc" else "DESC"
+    if clean_sort == "updated_at":
+        order_sql = (
+            f"CASE WHEN updated_at IS NULL THEN 1 ELSE 0 END ASC, "
+            f"updated_at {dir_sql}, created_at {dir_sql}"
+        )
+    elif clean_sort == "created_at":
+        order_sql = (
+            f"CASE WHEN created_at IS NULL THEN 1 ELSE 0 END ASC, "
+            f"created_at {dir_sql}, updated_at {dir_sql}"
+        )
+    elif clean_sort == "title":
+        order_sql = (
+            f"CASE WHEN title IS NULL OR TRIM(title) = '' THEN 1 ELSE 0 END ASC, "
+            f"LOWER(title) {dir_sql}, updated_at DESC, created_at DESC"
+        )
+    elif clean_sort == "source_platform":
+        order_sql = (
+            f"CASE WHEN source_platform IS NULL OR TRIM(source_platform) = '' THEN 1 ELSE 0 END ASC, "
+            f"LOWER(source_platform) {dir_sql}, updated_at DESC, created_at DESC"
+        )
+    elif clean_sort == "match_score":
+        order_sql = (
+            f"CASE WHEN match_score IS NULL THEN 1 ELSE 0 END ASC, "
+            f"match_score {dir_sql}, updated_at DESC, created_at DESC"
+        )
+    else:  # ats_score
+        order_sql = (
+            f"CASE WHEN ats_score IS NULL THEN 1 ELSE 0 END ASC, "
+            f"ats_score {dir_sql}, updated_at DESC, created_at DESC"
+        )
+    return clean_sort, clean_dir, order_sql
+
+
+def _normalize_has_pdf_filter(has_pdf: str | bool | None) -> str:
+    if has_pdf is None:
+        return "all"
+    if isinstance(has_pdf, bool):
+        return "true" if has_pdf else "false"
+    cleaned = str(has_pdf).strip().lower()
+    if not cleaned:
+        return "all"
+    if cleaned not in _ALLOWED_HAS_PDF:
+        raise ValueError(
+            f"Parâmetro 'has_pdf' inválido: {has_pdf!r}. Use 'all', 'true' ou 'false'."
+        )
+    return cleaned
+
+
+def _normalize_tag_filter(tag: str | None) -> str:
+    if tag is None:
+        return "all"
+    cleaned = str(tag).strip().lower()
+    if not cleaned:
+        return "all"
+    if cleaned not in _ALLOWED_JOB_TAGS:
+        raise ValueError(
+            f"Parâmetro 'tag' inválido: {tag!r}. Use 'all' ou 'possible_duplicate'."
+        )
+    return cleaned
+
+
+def _query_filtered_jobs_sql(
     *,
     status: str | None = None,
     platform: str | None = None,
     query: str | None = None,
-    limit: int = 50,
-    offset: int = 0,
-) -> dict[str, Any]:
-    """Lista vagas com filtros de status, plataforma, busca textual e paginação."""
+    has_pdf: str | bool | None = None,
+    tag: str | None = None,
+    sort_by: str | None = None,
+    sort_dir: str | None = None,
+) -> tuple[str, list[Any], str, str, str]:
     clauses: list[str] = []
     params: list[Any] = []
 
@@ -290,22 +382,94 @@ def list_jobs_filtered(
         clauses.append("(title LIKE ? OR company LIKE ? OR canonical_url LIKE ?)")
         params.extend([needle, needle, needle])
 
-    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    total_row = repo.conn.execute(
-        f"SELECT COUNT(*) AS n FROM jobs {where_sql}",
-        params,
-    ).fetchone()
-    total = int(total_row["n"]) if total_row else 0
+    pdf_filter = _normalize_has_pdf_filter(has_pdf)
+    tag_filter = _normalize_tag_filter(tag)
+    _, _, order_sql = _build_jobs_order_by(sort_by, sort_dir)
 
-    rows = repo.conn.execute(
-        f"SELECT {_COLUMNS} FROM jobs {where_sql} "
-        "ORDER BY updated_at DESC, created_at DESC LIMIT ? OFFSET ?",
-        [*params, max(1, min(limit, 500)), max(0, offset)],
+    if pdf_filter == "true":
+        clauses.append("pdf_path IS NOT NULL AND TRIM(pdf_path) != ''")
+    if tag_filter == "possible_duplicate":
+        clauses.append("COALESCE(duplicate_dismissed, 0) = 0")
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return where_sql, params, order_sql, pdf_filter, tag_filter
+
+
+def list_jobs_filtered(
+    repo: JobRepository,
+    *,
+    status: str | None = None,
+    platform: str | None = None,
+    query: str | None = None,
+    has_pdf: str | bool | None = None,
+    tag: str | None = None,
+    sort_by: str | None = None,
+    sort_dir: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Lista vagas com filtros avançados, ordenação por allowlist (NULLS LAST) e paginação."""
+    where_sql, params, order_sql, pdf_filter, tag_filter = _query_filtered_jobs_sql(
+        status=status,
+        platform=platform,
+        query=query,
+        has_pdf=has_pdf,
+        tag=tag,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+    )
+    clamped_limit = max(1, min(limit, 500))
+    clamped_offset = max(0, offset)
+    needs_python_filter = pdf_filter != "all" or tag_filter != "all"
+
+    if not needs_python_filter:
+        total_row = repo.conn.execute(
+            f"SELECT COUNT(*) AS n FROM jobs {where_sql}",
+            params,
+        ).fetchone()
+        total = int(total_row["n"]) if total_row else 0
+
+        rows = repo.conn.execute(
+            f"SELECT {_COLUMNS} FROM jobs {where_sql} "
+            f"ORDER BY {order_sql} LIMIT ? OFFSET ?",
+            [*params, clamped_limit, clamped_offset],
+        ).fetchall()
+        dup_index = _build_duplicate_index(repo) if rows else {}
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            job = _row_to_job(row)
+            if job.duplicate_dismissed:
+                dup_ref = None
+            else:
+                dup_key = _duplicate_key(job.company, job.title)
+                dup_ref = (
+                    _pick_best_duplicate(job.id, dup_index[dup_key])
+                    if dup_key is not None and dup_key in dup_index
+                    else None
+                )
+            items.append(serialize_job(job, possible_duplicate_of=dup_ref))
+        return {
+            "items": items,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        }
+
+    # Filtragem em Python antes da paginação para consistência exata com has_pdf em disco e F2
+    all_rows = repo.conn.execute(
+        f"SELECT {_COLUMNS} FROM jobs {where_sql} ORDER BY {order_sql}",
+        params,
     ).fetchall()
-    dup_index = _build_duplicate_index(repo) if rows else {}
-    items: list[dict[str, Any]] = []
-    for row in rows:
+    dup_index = _build_duplicate_index(repo) if all_rows else {}
+    matched_serialized: list[dict[str, Any]] = []
+    for row in all_rows:
         job = _row_to_job(row)
+        pdf_exists = bool(job.pdf_path and job.pdf_path.is_file())
+        if pdf_filter == "true" and not pdf_exists:
+            continue
+        if pdf_filter == "false" and pdf_exists:
+            continue
+
         if job.duplicate_dismissed:
             dup_ref = None
         else:
@@ -315,12 +479,226 @@ def list_jobs_filtered(
                 if dup_key is not None and dup_key in dup_index
                 else None
             )
-        items.append(serialize_job(job, possible_duplicate_of=dup_ref))
+        if tag_filter == "possible_duplicate" and dup_ref is None:
+            continue
+        matched_serialized.append(serialize_job(job, possible_duplicate_of=dup_ref))
+
+    total = len(matched_serialized)
+    page_items = matched_serialized[clamped_offset : clamped_offset + clamped_limit]
     return {
-        "items": items,
+        "items": page_items,
         "total": total,
         "limit": limit,
         "offset": offset,
+    }
+
+
+class DuplicateJobError(ValueError):
+    """Levantada ao tentar cadastrar manualmente uma vaga cuja URL canônica já existe."""
+
+    def __init__(self, message: str, *, existing_job: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.existing_job = existing_job
+
+
+_MANUAL_ALLOWED_STATUSES = frozenset(
+    {JobStatus.NEW, JobStatus.JD_FETCHED, JobStatus.TRIAGED_IN}
+)
+_MANUAL_AUTO_RUN_ORDER: tuple[str, ...] = ("fetch-jd", "triage", "build-cv")
+_MANUAL_AUTO_RUN_SET = frozenset(_MANUAL_AUTO_RUN_ORDER)
+
+
+def _validate_manual_url(raw_url: Any) -> str:
+    cleaned = str(raw_url or "").strip()
+    if not cleaned:
+        raise ValueError("Campo 'url' é obrigatório.")
+    parts = urlsplit(cleaned)
+    if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+        raise ValueError("Informe uma URL válida iniciando com http:// ou https://.")
+    return cleaned
+
+
+def _validate_expires_at(raw_value: Any) -> str | None:
+    if raw_value is None:
+        return None
+    cleaned = str(raw_value).strip()
+    if not cleaned:
+        return None
+    try:
+        if len(cleaned) == 10:
+            date.fromisoformat(cleaned)
+        else:
+            datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(
+            "Campo 'expires_at' inválido; utilize formato ISO YYYY-MM-DD ou ISO-8601."
+        ) from exc
+    return cleaned
+
+
+def normalize_manual_auto_run_steps(raw_steps: Any) -> list[str]:
+    """Valida e ordena etapas opcionais de execução imediata pós-cadastro manual."""
+    if raw_steps is None:
+        return []
+    if not isinstance(raw_steps, list):
+        raise ValueError("Campo 'auto_run_steps' deve ser uma lista de etapas.")
+    selected: set[str] = set()
+    for item in raw_steps:
+        step = str(item or "").strip().lower()
+        if not step:
+            continue
+        if step not in _MANUAL_AUTO_RUN_SET:
+            raise ValueError(
+                f"Etapa não permitida em 'auto_run_steps': {step!r}. "
+                f"Use apenas: {', '.join(_MANUAL_AUTO_RUN_ORDER)}."
+            )
+        selected.add(step)
+    return [step for step in _MANUAL_AUTO_RUN_ORDER if step in selected]
+
+
+async def resolve_manual_job_url(url: str, settings: Settings) -> str:
+    """Resolve redirecionamentos opcionais sem descartar links colados manualmente."""
+    cleaned = _validate_manual_url(url)
+    try:
+        async with LinkResolver.from_settings(settings) as resolver:
+            resolved = await resolver.resolve(cleaned)
+            if resolved and resolved.canonical_url:
+                return resolved.canonical_url
+    except Exception:
+        pass
+    return canonicalize_url(cleaned)
+
+
+def create_manual_job(
+    repo: JobRepository,
+    *,
+    url: str,
+    raw_jd: str | None = None,
+    title: str | None = None,
+    company: str | None = None,
+    initial_status: str | None = None,
+    expires_at: str | None = None,
+    overwrite_existing: bool = False,
+) -> dict[str, Any]:
+    """Cadastra (ou atualiza com overwrite) uma vaga manualmente via API."""
+    cleaned_url = _validate_manual_url(url)
+    canonical_url = canonicalize_url(cleaned_url)
+    platform = detect_platform(canonical_url)
+    job_id = compute_job_id(canonical_url)
+
+    clean_jd = str(raw_jd).strip() if raw_jd is not None and str(raw_jd).strip() else None
+    clean_title = (
+        " ".join(str(title).split()).strip()
+        if title is not None and str(title).strip()
+        else None
+    )
+    if clean_title and len(clean_title) > 240:
+        raise ValueError("Campo 'title' deve ter no máximo 240 caracteres.")
+
+    clean_company = (
+        " ".join(str(company).split()).strip()
+        if company is not None and str(company).strip()
+        else None
+    )
+    if clean_company and len(clean_company) > 240:
+        clean_company = clean_company[:240]
+
+    clean_expires_at = _validate_expires_at(expires_at)
+
+    if initial_status is None or not str(initial_status).strip():
+        target_status = JobStatus.JD_FETCHED if clean_jd else JobStatus.NEW
+    else:
+        try:
+            target_status = JobStatus(str(initial_status).strip().upper())
+        except ValueError as exc:
+            raise ValueError(
+                f"Status inicial inválido: {initial_status!r}. "
+                "Use 'NEW', 'JD_FETCHED' ou 'TRIAGED_IN'."
+            ) from exc
+        if target_status not in _MANUAL_ALLOWED_STATUSES:
+            raise ValueError(
+                f"Status inicial não permitido para cadastro manual: {target_status.value}. "
+                "Use 'NEW', 'JD_FETCHED' ou 'TRIAGED_IN'."
+            )
+
+    if clean_jd is None and target_status != JobStatus.NEW:
+        raise ValueError(
+            "Para cadastrar diretamente em JD_FETCHED ou TRIAGED_IN, informe a descrição ('raw_jd')."
+        )
+    if target_status == JobStatus.TRIAGED_IN and not clean_title:
+        raise ValueError(
+            "Campo 'title' é obrigatório ao cadastrar diretamente como TRIAGED_IN."
+        )
+
+    existing = repo.get_job(job_id)
+    if existing is not None and not overwrite_existing:
+        dup_ref = find_possible_duplicate(repo, existing)
+        raise DuplicateJobError(
+            "Já existe uma vaga cadastrada com esta URL canônica.",
+            existing_job=serialize_job(
+                existing,
+                include_raw_jd=True,
+                possible_duplicate_of=dup_ref,
+            ),
+        )
+
+    now_iso = utcnow().isoformat()
+    if existing is None:
+        job = JobPosting(
+            id=job_id,
+            canonical_url=canonical_url,
+            source_platform=platform,
+            title=clean_title,
+            company=clean_company,
+            raw_jd=clean_jd,
+            status=target_status,
+            expires_at=clean_expires_at,
+        )
+        repo.insert_job(job)
+        created = True
+        overwritten = False
+    else:
+        next_title = clean_title if clean_title is not None else existing.title
+        next_company = clean_company if clean_company is not None else existing.company
+        next_jd = clean_jd if clean_jd is not None else existing.raw_jd
+        next_expires = (
+            clean_expires_at if clean_expires_at is not None else existing.expires_at
+        )
+        with repo._transaction() as conn:
+            conn.execute(
+                """
+                UPDATE jobs
+                   SET source_platform = ?,
+                       title           = ?,
+                       company         = ?,
+                       raw_jd          = ?,
+                       status          = ?,
+                       expires_at      = ?,
+                       last_error      = NULL,
+                       updated_at      = ?
+                 WHERE id = ?
+                """,
+                (
+                    str(platform),
+                    next_title,
+                    next_company,
+                    next_jd,
+                    target_status.value,
+                    next_expires,
+                    now_iso,
+                    job_id,
+                ),
+            )
+        created = False
+        overwritten = True
+
+    saved = repo.get_job(job_id)
+    assert saved is not None
+    dup_ref = find_possible_duplicate(repo, saved)
+    return {
+        "created": created,
+        "overwritten": overwritten,
+        "job": serialize_job(saved, include_raw_jd=True, possible_duplicate_of=dup_ref),
     }
 
 
@@ -367,6 +745,199 @@ def update_job_status(
             else None
         ),
     }
+
+
+def _resolve_matching_job_ids(
+    repo: JobRepository,
+    *,
+    filters: dict[str, Any] | None = None,
+    exclude_ids: list[str] | None = None,
+) -> list[str]:
+    flt = filters or {}
+    where_sql, params, order_sql, pdf_filter, tag_filter = _query_filtered_jobs_sql(
+        status=flt.get("status"),
+        platform=flt.get("platform"),
+        query=flt.get("q") or flt.get("query"),
+        has_pdf=flt.get("has_pdf"),
+        tag=flt.get("tag"),
+        sort_by=flt.get("sort_by"),
+        sort_dir=flt.get("sort_dir"),
+    )
+    excluded = {str(x).strip() for x in (exclude_ids or []) if str(x).strip()}
+    rows = repo.conn.execute(
+        f"SELECT {_COLUMNS} FROM jobs {where_sql} ORDER BY {order_sql}",
+        params,
+    ).fetchall()
+    dup_index = (
+        _build_duplicate_index(repo)
+        if tag_filter == "possible_duplicate" and rows
+        else {}
+    )
+    ids: list[str] = []
+    for row in rows:
+        job = _row_to_job(row)
+        if job.id in excluded:
+            continue
+        if pdf_filter != "all":
+            pdf_exists = bool(job.pdf_path and job.pdf_path.is_file())
+            if pdf_filter == "true" and not pdf_exists:
+                continue
+            if pdf_filter == "false" and pdf_exists:
+                continue
+        if tag_filter == "possible_duplicate":
+            if job.duplicate_dismissed:
+                continue
+            dup_key = _duplicate_key(job.company, job.title)
+            dup_ref = (
+                _pick_best_duplicate(job.id, dup_index[dup_key])
+                if dup_key is not None and dup_key in dup_index
+                else None
+            )
+            if dup_ref is None:
+                continue
+        ids.append(job.id)
+    return ids
+
+
+def bulk_update_job_status(
+    repo: JobRepository,
+    *,
+    status: str,
+    job_ids: list[str] | None = None,
+    select_all_matching: bool = False,
+    filters: dict[str, Any] | None = None,
+    exclude_ids: list[str] | None = None,
+    notes: str = "",
+) -> dict[str, Any]:
+    """Atualiza status de múltiplas vagas respeitando guardrails item a item."""
+    if not status or not str(status).strip():
+        raise ValueError("Campo 'status' é obrigatório.")
+    target_status = JobStatus(str(status).strip().upper())
+
+    if select_all_matching:
+        if filters is not None and not isinstance(filters, dict):
+            raise ValueError("Campo 'filters' deve ser um objeto JSON.")
+        if exclude_ids is not None and not isinstance(exclude_ids, list):
+            raise ValueError("Campo 'exclude_ids' deve ser uma lista.")
+        target_ids = _resolve_matching_job_ids(
+            repo,
+            filters=filters,
+            exclude_ids=exclude_ids,
+        )
+    else:
+        if not isinstance(job_ids, list):
+            raise ValueError(
+                "Informe 'job_ids' (lista) ou 'select_all_matching: true'."
+            )
+        seen: set[str] = set()
+        target_ids = []
+        for raw_id in job_ids:
+            clean_id = str(raw_id or "").strip()
+            if clean_id and clean_id not in seen:
+                seen.add(clean_id)
+                target_ids.append(clean_id)
+
+    if not target_ids:
+        raise ValueError("Nenhuma vaga selecionada para atualização em massa.")
+
+    updated_ids: list[str] = []
+    failed: list[dict[str, Any]] = []
+    for job_id in target_ids:
+        existing = repo.get_job(job_id)
+        if existing is None:
+            failed.append(
+                {
+                    "id": job_id,
+                    "title": None,
+                    "reason": f"Vaga não encontrada: {job_id}",
+                }
+            )
+            continue
+        try:
+            update_job_status(repo, job_id, target_status.value, notes=notes)
+            updated_ids.append(job_id)
+        except ValueError as exc:
+            failed.append(
+                {
+                    "id": job_id,
+                    "title": existing.title,
+                    "reason": str(exc),
+                }
+            )
+
+    return {
+        "status": target_status.value,
+        "requested_count": len(target_ids),
+        "updated_count": len(updated_ids),
+        "failed_count": len(failed),
+        "updated_ids": updated_ids,
+        "failed": failed,
+    }
+
+
+def _parse_expires_at_utc(raw: str | None) -> datetime | None:
+    if not raw or not raw.strip():
+        return None
+    cleaned = raw.strip()
+    try:
+        if len(cleaned) == 10 and cleaned[4] == "-" and cleaned[7] == "-":
+            parsed_date = date.fromisoformat(cleaned)
+            return datetime(
+                parsed_date.year,
+                parsed_date.month,
+                parsed_date.day,
+                23,
+                59,
+                59,
+                tzinfo=UTC,
+            )
+        dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC)
+    except ValueError:
+        return None
+
+
+def list_expiring_jobs(
+    repo: JobRepository,
+    *,
+    within_hours: int = 48,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Lista vagas em CV_READY/HITL_PENDING com ``expires_at`` dentro das próximas ``within_hours`` horas."""
+    ref_now = (now or utcnow()).astimezone(UTC)
+    horizon = ref_now + timedelta(hours=max(1, within_hours))
+    rows = repo.conn.execute(
+        f"SELECT {_COLUMNS} FROM jobs "
+        "WHERE status IN (?, ?) AND expires_at IS NOT NULL AND TRIM(expires_at) != ''",
+        (JobStatus.CV_READY.value, JobStatus.HITL_PENDING.value),
+    ).fetchall()
+
+    expiring: list[tuple[datetime, dict[str, Any]]] = []
+    for row in rows:
+        job = _row_to_job(row)
+        expires_dt = _parse_expires_at_utc(job.expires_at)
+        if expires_dt is None:
+            continue
+        if ref_now <= expires_dt <= horizon:
+            hours_remaining = max(0.0, (expires_dt - ref_now).total_seconds() / 3600.0)
+            expiring.append(
+                (
+                    expires_dt,
+                    {
+                        "id": job.id,
+                        "title": job.title,
+                        "company": job.company,
+                        "status": job.status.value,
+                        "source_platform": str(job.source_platform),
+                        "expires_at": job.expires_at,
+                        "hours_remaining": round(hours_remaining, 1),
+                    },
+                )
+            )
+    expiring.sort(key=lambda pair: pair[0])
+    return [item for _, item in expiring]
 
 
 def update_job_metadata(

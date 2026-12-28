@@ -1,6 +1,8 @@
 import { Loader2, Play, Square, TerminalSquare } from "lucide-react";
+import type { NotificationActionTarget } from "../lib/notifications";
 import type { PipelineStatusResponse } from "../lib/types";
 import type { WsConnectionState } from "../lib/ws";
+import { NotificationCenter } from "./NotificationCenter";
 import type { NavView } from "./Sidebar";
 
 const VIEW_META: Record<NavView, { title: string; subtitle: string }> = {
@@ -49,6 +51,8 @@ export interface TopBarProps {
   onCancelPipeline: () => void;
   onLaunchChromium: () => void;
   onOpenSession?: (sessionId: string) => void;
+  onNavigateNotificationAction?: (action: NotificationActionTarget) => void;
+  onOpenNotificationSettings?: () => void;
 }
 
 export function TopBar({
@@ -60,6 +64,8 @@ export function TopBar({
   onRunPipeline,
   onCancelPipeline,
   onOpenSession,
+  onNavigateNotificationAction,
+  onOpenNotificationSettings,
 }: TopBarProps) {
   const viewInfo = VIEW_META[activeView];
   const isRunning = Boolean(pipeline?.running && pipeline.active);
@@ -81,7 +87,7 @@ export function TopBar({
         </p>
       </div>
 
-      {/* Right: Active run indicator or contextual action */}
+      {/* Right: Active run indicator or contextual action + Alert Center */}
       <div className="flex shrink-0 items-center gap-2">
         {isRunning && activeTask ? (
           <div className="flex items-center gap-2.5 rounded-[var(--radius-control)] border border-accent/35 bg-accent-subtle px-2.5 py-1.5">
@@ -130,6 +136,11 @@ export function TopBar({
             <span>Rodar Pipeline</span>
           </button>
         ) : null}
+
+        <NotificationCenter
+          onNavigateAction={onNavigateNotificationAction}
+          onOpenSettings={onOpenNotificationSettings}
+        />
       </div>
     </header>
   );

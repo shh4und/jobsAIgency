@@ -24,14 +24,19 @@ from src.resume.matcher_bridge import ResumeMatcherError
 from src.server.events import EventHub
 from src.server.runner import PipelineConflictError, PipelineRunner
 from src.server.services import (
+    DuplicateJobError,
+    bulk_update_job_status,
     check_services_health,
+    create_manual_job,
     dismiss_job_duplicate,
     fetch_openrouter_credits,
     find_possible_duplicate,
     get_accounts_status,
     launch_browser_session,
+    list_expiring_jobs,
     list_jobs_filtered,
     list_sessions,
+    normalize_manual_auto_run_steps,
     patch_env_settings,
     read_candidate_profile,
     read_public_settings,
@@ -39,6 +44,7 @@ from src.server.services import (
     read_session_detail,
     reexport_job_pdf_service,
     resolve_job_pdf_path,
+    resolve_manual_job_url,
     restart_local_service,
     save_candidate_profile,
     serialize_job,
@@ -114,12 +120,79 @@ def create_app(
                     status=qp.get("status"),
                     platform=qp.get("platform"),
                     query=qp.get("q"),
+                    has_pdf=qp.get("has_pdf"),
+                    tag=qp.get("tag"),
+                    sort_by=qp.get("sort_by"),
+                    sort_dir=qp.get("sort_dir"),
                     limit=limit,
                     offset=offset,
                 )
             return JSONResponse(result)
         except ValueError as exc:
             return _json_error(str(exc), status_code=400)
+
+    async def post_create_job(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        try:
+            body = await _read_json_body(request)
+            raw_url = body.get("url")
+            resolve_redirects = bool(body.get("resolve_redirects", False))
+            overwrite_existing = bool(body.get("overwrite_existing", False))
+            auto_run_steps = normalize_manual_auto_run_steps(body.get("auto_run_steps"))
+
+            target_url = (
+                await resolve_manual_job_url(str(raw_url or ""), settings)
+                if resolve_redirects
+                else str(raw_url or "")
+            )
+
+            with JobRepository(settings.DB_PATH) as repo:
+                result = create_manual_job(
+                    repo,
+                    url=target_url,
+                    raw_jd=body.get("raw_jd"),
+                    title=body.get("title"),
+                    company=body.get("company"),
+                    initial_status=body.get("initial_status"),
+                    expires_at=body.get("expires_at"),
+                    overwrite_existing=overwrite_existing,
+                )
+                db_summary = repo.get_pipeline_summary()
+        except DuplicateJobError as exc:
+            return JSONResponse(
+                {
+                    "error": str(exc),
+                    "existing_job": exc.existing_job,
+                },
+                status_code=409,
+            )
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+        job_id = str(result["job"]["id"])
+        event_hub.publish(
+            "db_updated",
+            {
+                "job_id": job_id,
+                "action": "manual_created" if result["created"] else "manual_overwritten",
+                "status": result["job"]["status"],
+                "summary": db_summary,
+            },
+        )
+
+        if auto_run_steps:
+            try:
+                task_state = await task_runner.start_steps(
+                    auto_run_steps,
+                    {"job_id": job_id},
+                )
+                result["task"] = task_state.to_dict()
+            except PipelineConflictError as exc:
+                result["task"] = None
+                result["pipeline_warning"] = str(exc)
+
+        status_code = 201 if result["created"] else 200
+        return JSONResponse(result, status_code=status_code)
 
     async def get_job_detail(request: Request) -> JSONResponse:
         settings = settings_provider()
@@ -179,6 +252,41 @@ def create_app(
         event_hub.publish(
             "db_updated",
             {"job_id": job_id, "status": status.upper(), "summary": db_summary},
+        )
+        return JSONResponse(result)
+
+    async def post_bulk_job_status(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        try:
+            body = await _read_json_body(request)
+            status = str(body.get("status", "")).strip()
+            if not status:
+                return _json_error("Campo 'status' é obrigatório.", status_code=400)
+            notes = str(body.get("notes", ""))
+            select_all_matching = bool(body.get("select_all_matching", False))
+            with JobRepository(settings.DB_PATH) as repo:
+                result = bulk_update_job_status(
+                    repo,
+                    status=status,
+                    job_ids=body.get("job_ids"),
+                    select_all_matching=select_all_matching,
+                    filters=body.get("filters"),
+                    exclude_ids=body.get("exclude_ids"),
+                    notes=notes,
+                )
+                db_summary = repo.get_pipeline_summary()
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+        event_hub.publish(
+            "db_updated",
+            {
+                "action": "bulk_status",
+                "status": result["status"],
+                "updated_count": result["updated_count"],
+                "failed_count": result["failed_count"],
+                "summary": db_summary,
+            },
         )
         return JSONResponse(result)
 
@@ -575,6 +683,7 @@ def create_app(
             settings = settings_provider()
             with JobRepository(settings.DB_PATH) as repo:
                 db_summary = repo.get_pipeline_summary()
+                expiring_jobs = list_expiring_jobs(repo, within_hours=48)
 
             await websocket.send_json(
                 {
@@ -583,6 +692,7 @@ def create_app(
                         "summary": db_summary,
                         "pipeline": task_runner.get_status(),
                         "recent_events": event_hub.recent_events(history_limit),
+                        "expiring_jobs": expiring_jobs[:10],
                     },
                 }
             )
@@ -622,6 +732,8 @@ def create_app(
         Route("/api/summary", summary, methods=["GET"]),
         Route("/api/platforms", list_platforms, methods=["GET"]),
         Route("/api/jobs", list_jobs, methods=["GET"]),
+        Route("/api/jobs", post_create_job, methods=["POST"]),
+        Route("/api/jobs/bulk-status", post_bulk_job_status, methods=["POST"]),
         Route("/api/jobs/{job_id:str}", get_job_detail, methods=["GET"]),
         Route("/api/jobs/{job_id:str}", patch_job_detail, methods=["PATCH"]),
         Route("/api/jobs/{job_id:str}/status", post_job_status, methods=["POST"]),

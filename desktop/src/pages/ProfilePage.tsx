@@ -1026,7 +1026,6 @@ export function ProfilePage() {
                         </label>
                         <input
                           type="text"
-                          inputMode="numeric"
                           value={profile.personal.cpf ?? ""}
                           onChange={(e) =>
                             updateProfile((p) => ({

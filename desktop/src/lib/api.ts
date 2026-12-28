@@ -3,10 +3,14 @@ import type {
   ApiErrorBody,
   BrowserLaunchRequest,
   BrowserLaunchResponse,
+  BulkUpdateJobStatusRequest,
+  BulkUpdateJobStatusResponse,
   CandidateProfile,
   CostGroupBy,
   CostsSummaryResponse,
   CreateFormQuestionRequest,
+  CreateManualJobRequest,
+  CreateManualJobResponse,
   DismissDuplicateResponse,
   EditableSettingsPatch,
   FormQuestionListQuery,
@@ -175,6 +179,11 @@ export function listJobs(
       status: query.status,
       platform: query.platform,
       q: query.q,
+      has_pdf:
+        query.has_pdf && query.has_pdf !== "all" ? query.has_pdf : undefined,
+      tag: query.tag && query.tag !== "all" ? query.tag : undefined,
+      sort_by: query.sort_by,
+      sort_dir: query.sort_dir,
       limit: query.limit,
       offset: query.offset,
     },
@@ -186,6 +195,17 @@ export function getJobDetail(
   signal?: AbortSignal,
 ): Promise<JobDetail> {
   return apiRequest<JobDetail>(`/api/jobs/${encodeURIComponent(jobId)}`, {
+    signal,
+  });
+}
+
+export function createManualJob(
+  payload: CreateManualJobRequest,
+  signal?: AbortSignal,
+): Promise<CreateManualJobResponse> {
+  return apiRequest<CreateManualJobResponse>("/api/jobs", {
+    method: "POST",
+    body: payload,
     signal,
   });
 }
@@ -203,6 +223,17 @@ export function updateJobStatus(
       signal,
     },
   );
+}
+
+export function bulkUpdateJobStatus(
+  payload: BulkUpdateJobStatusRequest,
+  signal?: AbortSignal,
+): Promise<BulkUpdateJobStatusResponse> {
+  return apiRequest<BulkUpdateJobStatusResponse>("/api/jobs/bulk-status", {
+    method: "POST",
+    body: payload,
+    signal,
+  });
 }
 
 export function updateJobDetails(
@@ -613,8 +644,10 @@ export const api = {
   getPlatforms,
   listJobs,
   getJobDetail,
+  createManualJob,
   updateJobDetails,
   updateJobStatus,
+  bulkUpdateJobStatus,
   dismissJobDuplicate,
   getJobPdfUrl,
   fetchJobPdfBlob,

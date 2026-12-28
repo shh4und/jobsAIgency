@@ -169,6 +169,12 @@ class TestDiversitySchema(unittest.TestCase):
         self.assertEqual(parsed.personal.cpf, "123.456.789-00")
         self.assertEqual(parsed.personal.national_id, "RG 1234567 SSP/SE")
 
+        # Suporte a CPF alfanumérico (11 caracteres [A-Z0-9])
+        alnum_cpf = _minimal_profile_payload()
+        alnum_cpf["personal"]["cpf"] = "12a.456.b89-00"
+        parsed_alnum = CandidateProfile.model_validate(alnum_cpf)
+        self.assertEqual(parsed_alnum.personal.cpf, "12A.456.B89-00")
+
         blank_ids = _minimal_profile_payload()
         blank_ids["personal"]["cpf"] = "   "
         blank_ids["personal"]["national_id"] = ""
@@ -180,6 +186,11 @@ class TestDiversitySchema(unittest.TestCase):
         bad_cpf["personal"]["cpf"] = "12345"
         with self.assertRaises(ValidationError):
             CandidateProfile.model_validate(bad_cpf)
+
+        invalid_chars_cpf = _minimal_profile_payload()
+        invalid_chars_cpf["personal"]["cpf"] = "123@456#789-00"
+        with self.assertRaises(ValidationError):
+            CandidateProfile.model_validate(invalid_chars_cpf)
 
 
 class TestJobDatesAndMigration(unittest.TestCase):

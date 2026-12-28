@@ -17,6 +17,7 @@ from src.logging_utils import close_session_logging, start_session_logging
 from src.resume.matcher_bridge import build_resumes_for_triaged_jobs
 from src.scraper.jd_extractor import fetch_pending_jds
 from src.server.events import EventHub, capture_logs_to_hub
+from src.server.services import list_expiring_jobs
 from src.triage.classifier import triage_fetched_jobs
 
 logger = logging.getLogger("job_agent.server.runner")
@@ -203,9 +204,17 @@ class PipelineRunner:
         settings = self._settings_provider()
         session_ctx = None
         hitl_before: set[str] = set()
+        pending_q_before: set[str] = set()
+        applied_before = 0
+        started_monotonic = datetime.now(UTC)
 
         with JobRepository(settings.DB_PATH) as repo:
             hitl_before = {j.id for j in repo.list_by_status(JobStatus.HITL_PENDING)}
+            pending_q_before = {
+                str(q["id"])
+                for q in repo.list_form_questions(status="PENDING", limit=500)["items"]
+            }
+            applied_before = repo.count_applied_today()
 
         if settings.SESSION_LOGS_ENABLED:
             session_cmd = (
@@ -257,12 +266,26 @@ class PipelineRunner:
             state.status = "failed"
             state.finished_at = datetime.now(UTC).isoformat(timespec="milliseconds")
             state.error = str(exc)
+            duration_s = round(max(0.0, (datetime.now(UTC) - started_monotonic).total_seconds()), 2)
             logger.exception("falha ao executar etapa", extra={"step": state.step, "steps": state.steps})
-            self._hub.publish("task_failed", state.to_dict())
+            self._hub.publish(
+                "task_failed",
+                {
+                    **state.to_dict(),
+                    "duration_seconds": duration_s,
+                },
+            )
         finally:
+            duration_s = round(max(0.0, (datetime.now(UTC) - started_monotonic).total_seconds()), 2)
             with JobRepository(settings.DB_PATH) as repo:
                 hitl_after = repo.list_by_status(JobStatus.HITL_PENDING)
                 new_hitl = [job for job in hitl_after if job.id not in hitl_before]
+                pending_q_after = repo.list_form_questions(status="PENDING", limit=500)["items"]
+                new_questions = [
+                    q for q in pending_q_after if str(q["id"]) not in pending_q_before
+                ]
+                applied_after = repo.count_applied_today()
+                expiring_jobs = list_expiring_jobs(repo, within_hours=48)
                 summary = repo.get_pipeline_summary()
 
             for job in new_hitl:
@@ -272,13 +295,60 @@ class PipelineRunner:
                         "job_id": job.id,
                         "title": job.title,
                         "company": job.company,
+                        "source_platform": str(job.source_platform),
                         "hitl_reason": job.hitl_reason,
                         "hitl_url": job.hitl_url or job.canonical_url,
                     },
                 )
 
+            if new_questions:
+                latest = new_questions[0]
+                self._hub.publish(
+                    "question_pending",
+                    {
+                        "count": len(new_questions),
+                        "question_ids": [str(q["id"]) for q in new_questions],
+                        "latest_question": latest.get("question_text"),
+                        "last_company": latest.get("last_company"),
+                        "job_id": latest.get("last_job_id"),
+                    },
+                )
+
+            max_daily = int(settings.MAX_DAILY_APPLICATIONS)
+            if (
+                max_daily > 0
+                and applied_after >= max_daily
+                and (applied_before < max_daily or "apply" in state.steps)
+            ):
+                self._hub.publish(
+                    "daily_limit_reached",
+                    {
+                        "applied_today": applied_after,
+                        "max_daily_applications": max_daily,
+                    },
+                )
+
+            if state.status == "completed" and expiring_jobs:
+                self._hub.publish(
+                    "expiring_jobs_alert",
+                    {
+                        "count": len(expiring_jobs),
+                        "within_hours": 48,
+                        "jobs": expiring_jobs[:10],
+                    },
+                )
+
             if state.status == "completed":
-                self._hub.publish("task_finished", {**state.to_dict(), "summary": summary})
+                self._hub.publish(
+                    "task_finished",
+                    {
+                        **state.to_dict(),
+                        "duration_seconds": duration_s,
+                        "new_hitl_count": len(new_hitl),
+                        "new_questions_count": len(new_questions),
+                        "summary": summary,
+                    },
+                )
             else:
                 self._hub.publish("db_updated", {"summary": summary})
 

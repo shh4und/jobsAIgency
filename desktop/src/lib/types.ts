@@ -65,6 +65,7 @@ export type TaskRunStatus = "running" | "completed" | "failed" | "cancelled";
 export interface ApiErrorBody {
   error: string;
   details?: unknown;
+  existing_job?: JobDetail;
 }
 
 // ---------------------------------------------------------------------------
@@ -137,10 +138,26 @@ export interface JobDetail extends JobRecord {
   raw_jd: string | null;
 }
 
+export type JobSortBy =
+  | "updated_at"
+  | "created_at"
+  | "title"
+  | "source_platform"
+  | "match_score"
+  | "ats_score";
+
+export type SortDir = "desc" | "asc";
+export type HasPdfFilter = "all" | "true" | "false";
+export type JobTagFilter = "all" | "possible_duplicate";
+
 export interface JobListQuery {
   status?: JobStatus | "ALL";
   platform?: SourcePlatform | "all";
   q?: string;
+  has_pdf?: HasPdfFilter;
+  tag?: JobTagFilter;
+  sort_by?: JobSortBy;
+  sort_dir?: SortDir;
   limit?: number;
   offset?: number;
 }
@@ -162,6 +179,38 @@ export interface UpdateJobStatusResponse {
   job: JobDetail | null;
 }
 
+export interface BulkJobStatusFilters {
+  status?: JobStatus | "ALL";
+  platform?: SourcePlatform | "all";
+  q?: string;
+  has_pdf?: HasPdfFilter;
+  tag?: JobTagFilter;
+}
+
+export interface BulkUpdateJobStatusRequest {
+  status: JobStatus;
+  notes?: string;
+  job_ids?: string[];
+  select_all_matching?: boolean;
+  filters?: BulkJobStatusFilters;
+  exclude_ids?: string[];
+}
+
+export interface BulkStatusFailure {
+  id: string;
+  title: string | null;
+  reason: string;
+}
+
+export interface BulkUpdateJobStatusResponse {
+  status: JobStatus;
+  requested_count: number;
+  updated_count: number;
+  failed_count: number;
+  updated_ids: string[];
+  failed: BulkStatusFailure[];
+}
+
 export interface UpdateJobDetailsRequest {
   title?: string;
   company?: string | null;
@@ -175,6 +224,29 @@ export interface UpdateJobDetailsResponse {
 export interface DismissDuplicateResponse {
   job: JobDetail;
   cleared_job_ids: string[];
+}
+
+export type ManualJobInitialStatus = "NEW" | "JD_FETCHED" | "TRIAGED_IN";
+export type ManualAutoRunStep = "fetch-jd" | "triage" | "build-cv";
+
+export interface CreateManualJobRequest {
+  url: string;
+  raw_jd?: string | null;
+  title?: string | null;
+  company?: string | null;
+  initial_status?: ManualJobInitialStatus;
+  expires_at?: string | null;
+  resolve_redirects?: boolean;
+  overwrite_existing?: boolean;
+  auto_run_steps?: ManualAutoRunStep[];
+}
+
+export interface CreateManualJobResponse {
+  created: boolean;
+  overwritten: boolean;
+  job: JobDetail;
+  task?: TaskRunState | null;
+  pipeline_warning?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -802,8 +874,38 @@ export interface HitlPendingPayload {
   job_id: string;
   title: string | null;
   company: string | null;
+  source_platform?: SourcePlatform;
   hitl_reason: string | null;
   hitl_url: string;
+}
+
+export interface QuestionPendingPayload {
+  count: number;
+  question_ids: string[];
+  latest_question?: string | null;
+  last_company?: string | null;
+  job_id?: string | null;
+}
+
+export interface DailyLimitReachedPayload {
+  applied_today: number;
+  max_daily_applications: number;
+}
+
+export interface ExpiringJobItem {
+  id: string;
+  title: string | null;
+  company: string | null;
+  status: JobStatus;
+  source_platform: SourcePlatform;
+  expires_at: string;
+  hours_remaining: number;
+}
+
+export interface ExpiringJobsAlertPayload {
+  count: number;
+  within_hours: number;
+  jobs: ExpiringJobItem[];
 }
 
 export interface DbUpdatedPayload {
@@ -814,21 +916,32 @@ export interface DbUpdatedPayload {
 
 export interface TaskFinishedPayload extends TaskRunState {
   summary: PipelineSummary;
+  duration_seconds?: number;
+  new_hitl_count?: number;
+  new_questions_count?: number;
+}
+
+export interface TaskFailedPayload extends TaskRunState {
+  duration_seconds?: number;
 }
 
 export type ServerEvent =
   | { type: "log"; ts: string; payload: LogEventPayload }
   | { type: "task_started"; ts: string; payload: TaskRunState }
   | { type: "task_finished"; ts: string; payload: TaskFinishedPayload }
-  | { type: "task_failed"; ts: string; payload: TaskRunState }
+  | { type: "task_failed"; ts: string; payload: TaskFailedPayload }
   | { type: "task_cancelled"; ts: string; payload: TaskRunState }
   | { type: "hitl_pending"; ts: string; payload: HitlPendingPayload }
+  | { type: "question_pending"; ts: string; payload: QuestionPendingPayload }
+  | { type: "daily_limit_reached"; ts: string; payload: DailyLimitReachedPayload }
+  | { type: "expiring_jobs_alert"; ts: string; payload: ExpiringJobsAlertPayload }
   | { type: "db_updated"; ts: string; payload: DbUpdatedPayload };
 
 export interface HelloPayload {
   summary: PipelineSummary;
   pipeline: PipelineStatusResponse;
   recent_events: ServerEvent[];
+  expiring_jobs?: ExpiringJobItem[];
 }
 
 export type WsIncomingMessage =
