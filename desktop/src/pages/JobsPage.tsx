@@ -464,7 +464,8 @@ export function JobsPage({
   const rowVirtualizer = useVirtualizer({
     count: jobs.length,
     getScrollElement: () => listScrollRef.current,
-    estimateSize: () => 108,
+    getItemKey: (index) => jobs[index]?.id ?? index,
+    estimateSize: () => 112,
     overscan: 8,
     initialRect: { width: 380, height: 640 },
     observeElementRect: (instance, cb) => {
@@ -484,6 +485,10 @@ export function JobsPage({
       return () => ro.disconnect();
     },
   });
+
+  useEffect(() => {
+    rowVirtualizer.measure();
+  }, [jobs, rowVirtualizer]);
 
   const virtualItems = rowVirtualizer.getVirtualItems();
 
@@ -600,7 +605,7 @@ export function JobsPage({
 
       if (e.key === "o") {
         if (!detail) return;
-        const targetUrl = detail.hitl_url || detail.canonical_url;
+        const targetUrl = detail.canonical_url || detail.hitl_url;
         if (!targetUrl) return;
         e.preventDefault();
         void onLaunchBrowser(targetUrl);
@@ -1022,7 +1027,7 @@ export function JobsPage({
                       <button
                         type="button"
                         onClick={() => setSelectedJobId(job.id)}
-                        className={`w-full border-l-2 px-4 py-3 text-left transition-colors ${
+                        className={`block w-full border-l-2 px-4 py-3 text-left transition-colors ${
                           selected
                             ? "border-accent bg-surface-2"
                             : "border-transparent hover:bg-surface-2/50"
@@ -1274,19 +1279,32 @@ export function JobsPage({
                   </div>
                 )}
 
-                {/* Clear action hierarchy: single solid primary CTA + PdfSplitButton */}
+                {/* Clear action hierarchy: single solid primary CTA + optional HITL URL + PdfSplitButton */}
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    title="Abre a vaga no Chromium persistente (atalho: o)"
+                    title="Abre a URL original da vaga no Chromium persistente (atalho: o)"
                     onClick={() =>
-                      void onLaunchBrowser(detail.hitl_url || detail.canonical_url)
+                      void onLaunchBrowser(detail.canonical_url || detail.hitl_url || "")
                     }
                     className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3.5 py-1.5 text-xs font-semibold text-canvas transition-opacity hover:opacity-90"
                   >
                     <Globe className="h-3.5 w-3.5" />
                     <span>Abrir Link da Vaga</span>
                   </button>
+
+                  {detail.hitl_url &&
+                    detail.hitl_url !== detail.canonical_url && (
+                      <button
+                        type="button"
+                        title={`Abre a URL onde o HITL pausou: ${detail.hitl_url}`}
+                        onClick={() => void onLaunchBrowser(detail.hitl_url!)}
+                        className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-3 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-accent/50 hover:bg-surface-3"
+                      >
+                        <Globe className="h-3.5 w-3.5 text-status-warn" />
+                        <span>Abrir URL HITL</span>
+                      </button>
+                    )}
 
                   <PdfSplitButton
                     hasPdf={detail.has_pdf}
@@ -1376,6 +1394,9 @@ export function JobsPage({
 
                 <div className="flex flex-col gap-1.5">
                   <CopyableText label="URL" value={detail.canonical_url} />
+                  {detail.hitl_url && detail.hitl_url !== detail.canonical_url && (
+                    <CopyableText label="URL HITL" value={detail.hitl_url} />
+                  )}
                   <CopyableText label="ID" value={detail.id} />
                 </div>
               </section>

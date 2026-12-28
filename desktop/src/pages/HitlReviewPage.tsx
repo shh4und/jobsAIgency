@@ -234,12 +234,13 @@ export function HitlReviewPage({
     };
   }, [isDraggingSplit]);
 
-  async function handleOpenChromium() {
+  async function handleOpenChromium(urlOverride?: string) {
     if (!detail) return;
+    const targetUrl = urlOverride || detail.hitl_url || detail.canonical_url;
     setBusyAction("browser");
     setFeedback(null);
     try {
-      await onLaunchBrowser(detail.hitl_url || detail.canonical_url);
+      await onLaunchBrowser(targetUrl);
       setFeedback({
         kind: "ok",
         text: "Vaga aberta no Chromium.",
@@ -562,6 +563,11 @@ export function HitlReviewPage({
                     type="button"
                     disabled={busyAction !== null}
                     onClick={() => void handleOpenChromium()}
+                    title={
+                      detail.hitl_url && detail.hitl_url !== detail.canonical_url
+                        ? `Abre URL HITL: ${detail.hitl_url}`
+                        : `Abre vaga: ${detail.canonical_url}`
+                    }
                     className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3 py-1.5 text-xs font-medium text-canvas transition-opacity hover:opacity-90 disabled:opacity-50"
                   >
                     {busyAction === "browser" ? (
@@ -571,6 +577,22 @@ export function HitlReviewPage({
                     )}
                     <span>Abrir Chromium</span>
                   </button>
+
+                  {detail.hitl_url &&
+                    detail.hitl_url !== detail.canonical_url && (
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() =>
+                          void handleOpenChromium(detail.canonical_url)
+                        }
+                        title={`Abre link original da vaga: ${detail.canonical_url}`}
+                        className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-accent/50 disabled:opacity-50"
+                      >
+                        <Globe className="h-3.5 w-3.5 text-ink-secondary" />
+                        <span>Link da vaga</span>
+                      </button>
+                    )}
 
                   <button
                     type="button"
