@@ -35,6 +35,7 @@ import contextlib
 import hashlib
 import json
 import math
+import os
 import random
 import re
 import sqlite3
@@ -47,6 +48,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
+
+os.environ.setdefault("ANONYMIZED_TELEMETRY", "false")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -1716,7 +1719,7 @@ async def execute_single_run(
 
         job = JobPosting(
             canonical_url=target_url,
-            source_platform=SourcePlatform(spec.source_platform),
+            source_platform=spec.source_platform,
             title=spec.title,
             company=spec.company,
             status=JobStatus.CV_READY,

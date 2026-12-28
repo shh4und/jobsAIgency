@@ -7,6 +7,7 @@ import type {
   CostGroupBy,
   CostsSummaryResponse,
   CreateFormQuestionRequest,
+  DismissDuplicateResponse,
   EditableSettingsPatch,
   FormQuestionListQuery,
   FormQuestionListResponse,
@@ -20,6 +21,7 @@ import type {
   PipelineCancelResponse,
   PipelineRunRequest,
   PipelineStatusResponse,
+  PlatformsResponse,
   PublicSettings,
   ReexportJobPdfResponse,
   RestartServiceResponse,
@@ -152,6 +154,12 @@ export function getSummary(signal?: AbortSignal): Promise<SummaryResponse> {
   return apiRequest<SummaryResponse>("/api/summary", { signal });
 }
 
+export function getPlatforms(
+  signal?: AbortSignal,
+): Promise<PlatformsResponse> {
+  return apiRequest<PlatformsResponse>("/api/platforms", { signal });
+}
+
 // ---------------------------------------------------------------------------
 // Jobs
 // ---------------------------------------------------------------------------
@@ -207,6 +215,21 @@ export function updateJobDetails(
     {
       method: "PATCH",
       body: payload,
+      signal,
+    },
+  );
+}
+
+export function dismissJobDuplicate(
+  jobId: string,
+  dismissed = true,
+  signal?: AbortSignal,
+): Promise<DismissDuplicateResponse> {
+  return apiRequest<DismissDuplicateResponse>(
+    `/api/jobs/${encodeURIComponent(jobId)}/dismiss-duplicate`,
+    {
+      method: "POST",
+      body: { dismissed },
       signal,
     },
   );
@@ -587,10 +610,12 @@ export const api = {
   baseUrl: API_BASE_URL,
   getHealth,
   getSummary,
+  getPlatforms,
   listJobs,
   getJobDetail,
   updateJobDetails,
   updateJobStatus,
+  dismissJobDuplicate,
   getJobPdfUrl,
   fetchJobPdfBlob,
   reexportJobPdf,

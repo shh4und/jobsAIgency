@@ -757,7 +757,7 @@ def clean_jd_text(text: str) -> str:
 def extract_job_content_from_html(
     html: str,
     *,
-    platform: SourcePlatform = SourcePlatform.OTHER,
+    platform: str = SourcePlatform.OTHER,
 ) -> tuple[str, str | None, str | None]:
     """Extrai ``(raw_jd, title, company)`` de um documento HTML estático."""
     soup = BeautifulSoup(html, "lxml")
@@ -780,18 +780,18 @@ def extract_job_content_from_html(
     gd_title: str | None = None
     gd_company: str | None = None
     gd_location: str | None = None
-    if platform is SourcePlatform.GLASSDOOR:
+    if platform == SourcePlatform.GLASSDOOR:
         gd_title, gd_company, gd_location = _parse_glassdoor_page_title(raw_page_title)
         if not gd_location:
             gd_location = _extract_glassdoor_header_location(soup)
 
     li_title: str | None = None
     li_company: str | None = None
-    if platform is SourcePlatform.LINKEDIN:
+    if platform == SourcePlatform.LINKEDIN:
         li_title, li_company = _parse_linkedin_page_title(raw_page_title)
 
     # Resolve título/empresa antes de descartar <header> e banners.
-    if platform is SourcePlatform.GLASSDOOR:
+    if platform == SourcePlatform.GLASSDOOR:
         title, company = _resolve_glassdoor_title_company(
             dom_title=dom_title,
             dom_company=dom_company,
@@ -801,7 +801,7 @@ def extract_job_content_from_html(
             gd_company=gd_company,
             fallback_title=_fallback_page_title(soup),
         )
-    elif platform is SourcePlatform.LINKEDIN:
+    elif platform == SourcePlatform.LINKEDIN:
         title = dom_title or ld_title or li_title or _fallback_page_title(soup)
         company = dom_company or ld_company or li_company
     else:
@@ -809,7 +809,7 @@ def extract_job_content_from_html(
         company = dom_company or ld_company
 
     linkedin_top_card_lines: list[str] = []
-    if platform is SourcePlatform.LINKEDIN:
+    if platform == SourcePlatform.LINKEDIN:
         linkedin_top_card_lines = _extract_linkedin_top_card_metadata(
             soup,
             ld_meta_lines=ld_meta_lines,
@@ -829,7 +829,7 @@ def extract_job_content_from_html(
 
     # Procura container específico da descrição da vaga antes de JSON-LD ou fallbacks amplos.
     jd_text = ""
-    if platform is SourcePlatform.GUPY:
+    if platform == SourcePlatform.GUPY:
         sections = soup.select("[data-testid='text-section']")
         if sections:
             jd_text = "\n\n".join(s.get_text("\n", strip=True) for s in sections)
@@ -861,11 +861,11 @@ def extract_job_content_from_html(
         jd_text = clean_jd_text(body.get_text("\n", strip=True))
 
     cleaned_jd = clean_jd_text(jd_text)
-    if platform is SourcePlatform.LINKEDIN:
+    if platform == SourcePlatform.LINKEDIN:
         cleaned_jd = clean_linkedin_jd_text(cleaned_jd)
         if cleaned_jd and linkedin_top_card_lines:
             cleaned_jd = _prepend_missing_lines(cleaned_jd, linkedin_top_card_lines)
-    elif platform is SourcePlatform.GLASSDOOR and gd_location and cleaned_jd:
+    elif platform == SourcePlatform.GLASSDOOR and gd_location and cleaned_jd:
         loc_norm = _norm_simple(gd_location)
         if loc_norm and loc_norm not in _norm_simple(cleaned_jd):
             cleaned_jd = clean_jd_text(f"Localidade: {gd_location}\n\n{cleaned_jd}")
@@ -1464,7 +1464,7 @@ def _extract_linkedin_relative_date(
 def extract_job_dates_from_html(
     html: str,
     *,
-    platform: SourcePlatform = SourcePlatform.OTHER,
+    platform: str = SourcePlatform.OTHER,
     banner_text: str = "",
     visible_text: str = "",
     reference_dt: datetime | None = None,
@@ -1499,7 +1499,7 @@ def extract_job_dates_from_html(
     combined_text = "\n".join(part for part in (banner_text, visible_text, dom_text) if part)
 
     # 2) Gupy (datas exatas no DOM)
-    if platform is SourcePlatform.GUPY or (posted_at is None or expires_at is None):
+    if platform == SourcePlatform.GUPY or (posted_at is None or expires_at is None):
         gupy_posted, gupy_expires = _extract_gupy_dates(combined_text)
         if posted_at is None and gupy_posted:
             posted_at = gupy_posted
@@ -1514,14 +1514,14 @@ def extract_job_dates_from_html(
             posted_at = gd_expired
             posted_at_source = "dom_exact"
 
-    if posted_at is None and platform is SourcePlatform.GLASSDOOR:
+    if posted_at is None and platform == SourcePlatform.GLASSDOOR:
         gd_rel = _extract_glassdoor_relative_date(soup, ref_dt)
         if gd_rel:
             posted_at = gd_rel
             posted_at_source = "dom_relative"
 
     # 4) LinkedIn: idade relativa no Top Card ou <main> antes de "Sobre a vaga" / "About the job"
-    if posted_at is None and platform is SourcePlatform.LINKEDIN:
+    if posted_at is None and platform == SourcePlatform.LINKEDIN:
         li_rel = _extract_linkedin_relative_date(soup, ref_dt)
         if li_rel:
             posted_at = li_rel
@@ -1605,9 +1605,9 @@ def _prepend_missing_lines(cleaned_jd: str, extra_lines: list[str]) -> str:
 
 
 def _extract_title_company_dom(
-    soup: BeautifulSoup, platform: SourcePlatform
+    soup: BeautifulSoup, platform: str
 ) -> tuple[str | None, str | None]:
-    if platform is SourcePlatform.GLASSDOOR:
+    if platform == SourcePlatform.GLASSDOOR:
         gd_title_selectors: tuple[str, ...] = (
             "h1[id^='jd-job-title']",
             "h1[data-test='job-title']",
@@ -2039,7 +2039,7 @@ class JDExtractor:
                     "vaga descartada preventivamente pelo título (TRIAGED_OUT)",
                     extra={
                         "job_id": job.id,
-                        "platform": job.source_platform.value,
+                        "platform": str(job.source_platform),
                         "title": effective_title,
                         "company": extracted.company,
                         "matched_term": matched_term,
@@ -2096,7 +2096,7 @@ class JDExtractor:
                 "JD extraída com sucesso",
                 extra={
                     "job_id": job.id,
-                    "platform": job.source_platform.value,
+                    "platform": str(job.source_platform),
                     "title": extracted.title,
                     "company": extracted.company,
                     "jd_chars": len(extracted.raw_jd),

@@ -16,6 +16,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DuplicateBadge } from "../components/DuplicateBadge";
 import { PdfViewer } from "../components/PdfViewer";
 import { PlatformBadge, StatusBadge } from "../components/StatusBadge";
 import { ApiError, api, getJobPdfUrl } from "../lib/api";
@@ -85,6 +86,9 @@ export function HitlReviewPage({
   const [pdfRefreshNonce, setPdfRefreshNonce] = useState(0);
   const [reexportingPdf, setReexportingPdf] = useState(false);
   const [reasonExpanded, setReasonExpanded] = useState(false);
+  const [dismissingDuplicateIds, setDismissingDuplicateIds] = useState<
+    Record<string, boolean>
+  >({});
 
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(
     getInitialWorkspaceMode,
@@ -327,6 +331,77 @@ export function HitlReviewPage({
     }
   }
 
+  async function handleDismissDuplicate(jobId: string) {
+    if (dismissingDuplicateIds[jobId]) return;
+    setDismissingDuplicateIds((prev) => ({ ...prev, [jobId]: true }));
+    const previousQueue = queue;
+    const previousDetail = detail;
+
+    setQueue((prev) =>
+      prev.map((j) =>
+        j.id === jobId
+          ? { ...j, duplicate_dismissed: true, possible_duplicate_of: null }
+          : j,
+      ),
+    );
+    setDetail((prev) =>
+      prev && prev.id === jobId
+        ? { ...prev, duplicate_dismissed: true, possible_duplicate_of: null }
+        : prev,
+    );
+
+    try {
+      const res = await api.dismissJobDuplicate(jobId, true);
+      const clearedSet = new Set(res.cleared_job_ids);
+      setQueue((prev) =>
+        prev.map((j) =>
+          clearedSet.has(j.id)
+            ? {
+                ...j,
+                duplicate_dismissed:
+                  j.id === jobId ? true : j.duplicate_dismissed,
+                possible_duplicate_of: null,
+              }
+            : j,
+        ),
+      );
+      setDetail((prev) => {
+        if (!prev) return prev;
+        if (prev.id === jobId) return res.job;
+        if (clearedSet.has(prev.id)) {
+          return { ...prev, possible_duplicate_of: null };
+        }
+        return prev;
+      });
+      const needsResync = previousQueue.some(
+        (j) =>
+          !clearedSet.has(j.id) && j.possible_duplicate_of?.id === jobId,
+      );
+      if (needsResync) {
+        void fetchQueue();
+        if (selectedJobId && !clearedSet.has(selectedJobId)) {
+          void fetchDetail(selectedJobId);
+        }
+      }
+    } catch (err) {
+      setQueue(previousQueue);
+      setDetail(previousDetail);
+      setFeedback({
+        kind: "err",
+        text:
+          err instanceof ApiError
+            ? err.message
+            : "Não foi possível dispensar o alerta de duplicata.",
+      });
+    } finally {
+      setDismissingDuplicateIds((prev) => {
+        const next = { ...prev };
+        delete next[jobId];
+        return next;
+      });
+    }
+  }
+
   async function handleReexportPdf() {
     if (!detail) return;
     setReexportingPdf(true);
@@ -455,11 +530,18 @@ export function HitlReviewPage({
               {queue.map((job) => {
                 const selected = job.id === selectedJobId;
                 return (
-                  <button
+                  <div
                     key={job.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => setSelectedJobId(job.id)}
-                    className={`w-full border-l-2 px-3.5 py-3 text-left transition-colors ${
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setSelectedJobId(job.id);
+                      }
+                    }}
+                    className={`w-full cursor-pointer border-l-2 px-3.5 py-3 text-left transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
                       selected
                         ? "border-l-accent bg-surface-2"
                         : "border-l-transparent bg-transparent hover:bg-surface-2/50"
@@ -482,6 +564,16 @@ export function HitlReviewPage({
                         {job.hitl_reason}
                       </p>
                     )}
+                    {job.possible_duplicate_of && (
+                      <div className="mt-1.5">
+                        <DuplicateBadge
+                          duplicate={job.possible_duplicate_of}
+                          size="xs"
+                          dismissing={Boolean(dismissingDuplicateIds[job.id])}
+                          onDismiss={() => void handleDismissDuplicate(job.id)}
+                        />
+                      </div>
+                    )}
                     <div className="mt-2 flex items-center justify-between gap-2">
                       <PlatformBadge platform={job.source_platform} />
                       <div className="tabular-nums-mono flex items-center gap-2 text-[0.6875rem] text-ink-muted">
@@ -500,7 +592,7 @@ export function HitlReviewPage({
                         )}
                       </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -538,6 +630,14 @@ export function HitlReviewPage({
                   <div className="flex flex-wrap items-center gap-2">
                     <StatusBadge status={detail.status} size="xs" />
                     <PlatformBadge platform={detail.source_platform} />
+                    {detail.possible_duplicate_of && (
+                      <DuplicateBadge
+                        duplicate={detail.possible_duplicate_of}
+                        size="xs"
+                        dismissing={Boolean(dismissingDuplicateIds[detail.id])}
+                        onDismiss={() => void handleDismissDuplicate(detail.id)}
+                      />
+                    )}
                     {detail.match_score !== null && (
                       <span className="tabular-nums-mono whitespace-nowrap text-xs text-ink-secondary">
                         Match {detail.match_score}

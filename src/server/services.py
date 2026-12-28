@@ -28,6 +28,7 @@ from src.config import (
     SourcePlatform,
     get_settings,
     load_candidate_profile,
+    normalize_platform,
     utcnow,
 )
 from src.db import _COLUMNS, JobRepository, _extract_tokens_and_cost, _row_to_job
@@ -138,7 +139,8 @@ def _pick_best_duplicate(
 def _build_duplicate_index(repo: JobRepository) -> dict[tuple[str, str], list[dict[str, Any]]]:
     rows = repo.conn.execute(
         "SELECT id, title, company, status, updated_at FROM jobs "
-        "WHERE title IS NOT NULL AND trim(title) != '' "
+        "WHERE COALESCE(duplicate_dismissed, 0) = 0 "
+        "  AND title IS NOT NULL AND trim(title) != '' "
         "  AND company IS NOT NULL AND trim(company) != ''"
     ).fetchall()
     index: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -159,7 +161,13 @@ def _build_duplicate_index(repo: JobRepository) -> dict[tuple[str, str], list[di
 
 
 def find_possible_duplicate(repo: JobRepository, job: JobPosting) -> dict[str, Any] | None:
-    """Retorna referência leve a possível vaga duplicada (mesma empresa + título normalizados)."""
+    """Retorna referência leve a possível vaga duplicada (mesma empresa + título normalizados).
+
+    Vagas com ``duplicate_dismissed=True`` não recebem o selo e não participam do grupo;
+    se o grupo ativo ficar com menos de 2 vagas, nenhuma delas recebe o selo.
+    """
+    if job.duplicate_dismissed:
+        return None
     key = _duplicate_key(job.company, job.title)
     if key is None:
         return None
@@ -168,6 +176,50 @@ def find_possible_duplicate(repo: JobRepository, job: JobPosting) -> dict[str, A
     if not candidates:
         return None
     return _pick_best_duplicate(job.id, candidates)
+
+
+def dismiss_job_duplicate(
+    repo: JobRepository,
+    job_id: str,
+    *,
+    dismissed: bool = True,
+) -> dict[str, Any]:
+    """Dispensar (ou restaurar) o selo de possível duplicata para ``job_id``.
+
+    Quando um grupo tinha apenas 2 vagas ativas e uma é dispensada, a vaga remanescente
+    também deixa de possuir duplicata ativa (pois são necessárias >= 2 vagas ativas no grupo)
+    e ambos os IDs são retornados em ``cleared_job_ids``.
+    """
+    job = repo.get_job(job_id)
+    if job is None:
+        raise KeyError(job_id)
+
+    repo.set_duplicate_dismissed(job_id, dismissed=dismissed)
+    refreshed = repo.get_job(job_id)
+    assert refreshed is not None
+
+    dup_index = _build_duplicate_index(repo)
+    key = _duplicate_key(refreshed.company, refreshed.title)
+
+    cleared_job_ids: list[str] = []
+    if dismissed:
+        cleared_job_ids.append(job_id)
+        if key is not None:
+            active_in_group = dup_index.get(key, [])
+            if len(active_in_group) == 1:
+                remaining_id = str(active_in_group[0]["id"])
+                if remaining_id != job_id:
+                    cleared_job_ids.append(remaining_id)
+
+    dup_ref = (
+        None
+        if refreshed.duplicate_dismissed or key is None or key not in dup_index
+        else _pick_best_duplicate(refreshed.id, dup_index[key])
+    )
+    return {
+        "job": serialize_job(refreshed, include_raw_jd=True, possible_duplicate_of=dup_ref),
+        "cleared_job_ids": cleared_job_ids,
+    }
 
 
 def serialize_job(
@@ -181,7 +233,7 @@ def serialize_job(
     data: dict[str, Any] = {
         "id": job.id,
         "canonical_url": job.canonical_url,
-        "source_platform": job.source_platform.value,
+        "source_platform": str(job.source_platform),
         "title": job.title,
         "company": job.company,
         "status": job.status.value,
@@ -198,6 +250,7 @@ def serialize_job(
         "posted_at": job.posted_at,
         "posted_at_source": job.posted_at_source,
         "expires_at": job.expires_at,
+        "duplicate_dismissed": bool(job.duplicate_dismissed),
         "possible_duplicate_of": possible_duplicate_of,
         "last_error": job.last_error,
         "created_at": job.created_at.isoformat(),
@@ -228,9 +281,9 @@ def list_jobs_filtered(
         params.append(parsed_status.value)
 
     if platform and platform.strip().lower() != "all":
-        parsed_platform = SourcePlatform(platform.strip().lower())
+        parsed_platform = str(normalize_platform(platform))
         clauses.append("source_platform = ?")
-        params.append(parsed_platform.value)
+        params.append(parsed_platform)
 
     if query and query.strip():
         needle = f"%{query.strip()}%"
@@ -253,12 +306,15 @@ def list_jobs_filtered(
     items: list[dict[str, Any]] = []
     for row in rows:
         job = _row_to_job(row)
-        dup_key = _duplicate_key(job.company, job.title)
-        dup_ref = (
-            _pick_best_duplicate(job.id, dup_index[dup_key])
-            if dup_key is not None and dup_key in dup_index
-            else None
-        )
+        if job.duplicate_dismissed:
+            dup_ref = None
+        else:
+            dup_key = _duplicate_key(job.company, job.title)
+            dup_ref = (
+                _pick_best_duplicate(job.id, dup_index[dup_key])
+                if dup_key is not None and dup_key in dup_index
+                else None
+            )
         items.append(serialize_job(job, possible_duplicate_of=dup_ref))
     return {
         "items": items,

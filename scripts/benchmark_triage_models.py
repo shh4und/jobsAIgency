@@ -333,7 +333,7 @@ def load_audited_30_jobs(db_path: Path) -> list[tuple[AuditGroundTruth, JobPosti
         job = JobPosting(
             id=str(row["id"]),
             canonical_url=str(row["canonical_url"]),
-            source_platform=SourcePlatform(str(row["source_platform"])),
+            source_platform=str(row["source_platform"]),
             title=row["title"],
             company=row["company"],
             raw_jd=row["raw_jd"],
@@ -362,7 +362,7 @@ async def _evaluate_one_job(
         f"{profile_json}\n\n"
         f"target_seniority: {target_seniority_json}\n\n"
         "### METADADOS INICIAIS DA VAGA\n"
-        f"- Plataforma: {job.source_platform.value}\n"
+        f"- Plataforma: {job.source_platform}\n"
         f"- URL: {job.canonical_url}\n"
         f"- Título prévio: {job.title or 'desconhecido'}\n"
         f"- Empresa prévia: {job.company or 'desconhecida'}\n\n"

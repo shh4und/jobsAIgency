@@ -31,7 +31,17 @@ export const SOURCE_PLATFORMS = [
   "other",
 ] as const;
 
-export type SourcePlatform = (typeof SOURCE_PLATFORMS)[number];
+export type SourcePlatform = string;
+
+export interface PlatformCount {
+  id: SourcePlatform;
+  label: string;
+  count: number;
+}
+
+export interface PlatformsResponse {
+  items: PlatformCount[];
+}
 
 export const PIPELINE_STEPS = [
   "ingest",
@@ -73,6 +83,7 @@ export interface PipelineSummary {
   avg_match_score: number | null;
   avg_ats_score: number | null;
   pending_questions?: number;
+  platforms?: PlatformCount[];
   max_daily_applications?: number;
 }
 
@@ -111,6 +122,7 @@ export interface JobRecord {
   posted_at?: string | null;
   posted_at_source?: string | null;
   expires_at?: string | null;
+  duplicate_dismissed?: boolean;
   possible_duplicate_of?: PossibleDuplicateRef | null;
   last_error: string | null;
   created_at: string;
@@ -158,6 +170,11 @@ export interface UpdateJobDetailsRequest {
 export interface UpdateJobDetailsResponse {
   updated: boolean;
   job: JobDetail | null;
+}
+
+export interface DismissDuplicateResponse {
+  job: JobDetail;
+  cleared_job_ids: string[];
 }
 
 // ---------------------------------------------------------------------------

@@ -1884,7 +1884,7 @@ def _build_jev_triage_state(
         f"CANDIDATO: {profile_json}\n"
         f"VAGA: title={job.title or 'desconhecido'} | "
         f"company={job.company or 'desconhecida'} | "
-        f"platform={job.source_platform.value}\n"
+        f"platform={job.source_platform}\n"
         f"JD_TRECHO:\n{jd_snippet}"
     )
 
@@ -2239,7 +2239,7 @@ class JobTriageClassifier:
             f"{json.dumps(_profile_for_prompt(self._profile), ensure_ascii=False, indent=2)}\n\n"
             f'target_seniority: {json.dumps(self._profile.target_seniority, ensure_ascii=False)}\n\n'
             "### METADADOS INICIAIS DA VAGA\n"
-            f"- Plataforma: {job.source_platform.value}\n"
+            f"- Plataforma: {job.source_platform}\n"
             f"- URL: {job.canonical_url}\n"
             f"- Título prévio: {job.title or 'desconhecido'}\n"
             f"- Empresa prévia: {job.company or 'desconhecida'}\n\n"

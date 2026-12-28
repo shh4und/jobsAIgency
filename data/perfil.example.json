@@ -1,0 +1,233 @@
+{
+  "schema_version": 2,
+  "target_seniority": [
+    "Junior",
+    "Pleno",
+    "Mid-Level"
+  ],
+  "personal": {
+    "full_name": "Mariana Costa Ferreira",
+    "preferred_name": "Mariana Ferreira",
+    "email": "mariana.ferreira@example.test",
+    "phone": "+5511999990000",
+    "date_of_birth": "1996-08-14",
+    "nationality": "Brasileira",
+    "pronouns": "ela/dela",
+    "cpf": null,
+    "national_id": null,
+    "city": "Campinas",
+    "state": "SP",
+    "country": "Brasil",
+    "zip_code": "13010-001"
+  },
+  "links": {
+    "github": "https://github.com/exemplo-dev",
+    "linkedin": "https://www.linkedin.com/in/exemplo-dev",
+    "portfolio": "https://exemplo-dev.example.test",
+    "other": {}
+  },
+  "tech_stack": {
+    "primary_role": "Desenvolvedora Backend",
+    "seniority": "mid",
+    "total_years_of_experience": 3.5,
+    "skills": [
+      {
+        "name": "Python",
+        "years_of_experience": 3.5,
+        "level": "advanced",
+        "last_used_year": 2026,
+        "professional": true
+      },
+      {
+        "name": "FastAPI",
+        "years_of_experience": 3.0,
+        "level": "advanced",
+        "last_used_year": 2026,
+        "professional": true
+      },
+      {
+        "name": "PostgreSQL",
+        "years_of_experience": 3.0,
+        "level": "intermediate",
+        "last_used_year": 2026,
+        "professional": true
+      },
+      {
+        "name": "Docker",
+        "years_of_experience": 2.5,
+        "level": "intermediate",
+        "last_used_year": 2026,
+        "professional": true
+      },
+      {
+        "name": "TypeScript",
+        "years_of_experience": 2.0,
+        "level": "intermediate",
+        "last_used_year": 2026,
+        "professional": true
+      }
+    ],
+    "familiar_concepts": [
+      "Kafka",
+      "Kubernetes",
+      "Observabilidade OpenTelemetry"
+    ],
+    "certifications": []
+  },
+  "experience": [
+    {
+      "role": "Desenvolvedora Backend Pleno",
+      "company": "Empresa Exemplo Ltda",
+      "employment_type": "CLT",
+      "location": "Remoto - Brasil",
+      "start_date": "2024-02",
+      "end_date": null,
+      "current": true,
+      "highlights": [
+        "Desenvolvimento e manutenção de APIs REST em Python/FastAPI com PostgreSQL e Redis.",
+        "Redução de 35% na latência p95 de consultas críticas por meio de indexação e cache."
+      ]
+    },
+    {
+      "role": "Desenvolvedora Backend Júnior",
+      "company": "Startup Exemplo S.A.",
+      "employment_type": "CLT",
+      "location": "Campinas, SP",
+      "start_date": "2022-07",
+      "end_date": "2024-01",
+      "current": false,
+      "highlights": [
+        "Construção de integrações assíncronas e testes automatizados em CI/CD."
+      ]
+    }
+  ],
+  "education": [
+    {
+      "institution": "Universidade Estadual Exemplo",
+      "degree": "Bacharelado",
+      "field_of_study": "Ciência da Computação",
+      "start_date": "2018-03",
+      "end_date": "2022-12",
+      "status": "Concluído",
+      "focus_areas": [
+        "Engenharia de Software",
+        "Sistemas Distribuídos"
+      ],
+      "gpa_local": 8.4,
+      "gpa_local_scale": 10.0,
+      "gpa_us": null
+    }
+  ],
+  "projects": [
+    {
+      "name": "API de Monitoramento Financeiro",
+      "role": "Autora",
+      "url": "https://github.com/exemplo-dev/monitor-api",
+      "start_date": "2025-01",
+      "end_date": "2025-04",
+      "current": false,
+      "highlights": [
+        "Serviço assíncrono em FastAPI com alertas via webhook e cobertura de testes unitários."
+      ]
+    }
+  ],
+  "languages": [
+    {
+      "language": "Português",
+      "proficiency": "native"
+    },
+    {
+      "language": "Inglês",
+      "proficiency": "advanced"
+    }
+  ],
+  "salary": {
+    "currency": "BRL",
+    "period": "monthly",
+    "contract_types": [
+      "CLT",
+      "PJ"
+    ],
+    "minimum": 7000.0,
+    "target": 9000.0,
+    "pj_minimum": 10000.0,
+    "pj_target": 12500.0,
+    "has_active_cnpj": false,
+    "has_pj_experience": false,
+    "negotiable": true,
+    "usd_minimum": 2500.0,
+    "usd_target": 3200.0,
+    "usd_period": "monthly",
+    "usd_brl_rate": null,
+    "eur_minimum": 2300.0,
+    "eur_target": 3000.0,
+    "eur_period": "monthly",
+    "eur_brl_rate": null,
+    "accept_min_offer_above": null,
+    "last_remuneration": null,
+    "last_benefits": null,
+    "prefer_not_disclose_last_salary": true,
+    "max_salary_multiplier_hitl": 1.8
+  },
+  "location": {
+    "current_location": "Campinas, SP, Brasil",
+    "work_models": [
+      "remote",
+      "hybrid"
+    ],
+    "hybrid_cities": [
+      "Campinas",
+      "São Paulo"
+    ],
+    "onsite_cities": [],
+    "willing_to_relocate": false,
+    "willing_to_travel": "occasional",
+    "require_explicit_work_model_for_remote": false,
+    "relocation_targets": [],
+    "accepted_timezones": [
+      "America/Sao_Paulo",
+      "UTC-5..UTC-2"
+    ],
+    "work_authorization": [
+      {
+        "country": "Brasil",
+        "authorized": true,
+        "requires_sponsorship": false
+      }
+    ],
+    "notice_period_days": 30,
+    "available_from": null
+  },
+  "diversity": {
+    "is_pcd": false,
+    "pcd_types": [],
+    "pcd_has_medical_report": null,
+    "biological_sex": "prefer_not_to_say",
+    "gender_identity": "prefer_not_to_say",
+    "sexual_orientation": "prefer_not_to_say",
+    "race_ethnicity": "prefer_not_to_say"
+  },
+  "summary": "Desenvolvedora Backend com 3,5 anos de experiência em Python, APIs de alta disponibilidade, bancos relacionais e boas práticas de testes.",
+  "open_questions": {
+    "motivacao_mudanca": "Busco desafios técnicos em arquitetura backend e produtos escaláveis com boa cultura de engenharia."
+  },
+  "strict_constraints": {
+    "unknown_answer_policy": "leave_blank_and_flag_hitl",
+    "never_claim_skills": [
+      "SAP",
+      "COBOL",
+      "Salesforce Apex"
+    ],
+    "require_human_review_for": [
+      "Testes técnicos externos",
+      "Perguntas jurídicas ou sobre vínculo anterior"
+    ],
+    "forbidden_actions": [
+      "Mentir sobre tempo de experiência ou formação"
+    ],
+    "fixed_answers": {},
+    "rules": [
+      "Nunca inventar métricas ou projetos fora do perfil declarado."
+    ]
+  }
+}

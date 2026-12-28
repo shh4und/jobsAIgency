@@ -1033,7 +1033,7 @@ class TestResumeMatcherBridgeAndCLI(unittest.IsolatedAsyncioTestCase):
                 (
                     legacy_job.id,
                     legacy_job.canonical_url,
-                    legacy_job.source_platform.value,
+                    str(legacy_job.source_platform),
                     legacy_job.title,
                     legacy_job.status.value,
                     legacy_job.created_at.isoformat(),

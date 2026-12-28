@@ -429,7 +429,7 @@ def load_benchmark_jobs(
         job = JobPosting(
             id=str(row["id"]),
             canonical_url=str(row["canonical_url"]),
-            source_platform=SourcePlatform(str(row["source_platform"])),
+            source_platform=str(row["source_platform"]),
             title=row["title"],
             company=row["company"],
             raw_jd=row["raw_jd"],

@@ -94,14 +94,60 @@ export const JOB_STATUS_META: Record<JobStatus, JobStatusMeta> = {
   },
 };
 
-export const PLATFORM_LABELS: Record<SourcePlatform, string> = {
+export const KNOWN_PLATFORM_LABELS: Record<string, string> = {
   linkedin: "LinkedIn",
   glassdoor: "Glassdoor",
   indeed: "Indeed",
   gupy: "Gupy",
   nerdin: "Nerdin",
+  greenhouse: "Greenhouse",
+  workable: "Workable",
+  ashby: "Ashby",
+  lever: "Lever",
+  workday: "Workday",
+  bamboohr: "BambooHR",
+  smartrecruiters: "SmartRecruiters",
+  recruitee: "Recruitee",
+  breezy: "Breezy HR",
+  geekhunter: "GeekHunter",
+  inhire: "InHire",
+  solides: "Sólides",
+  catho: "Catho",
+  infojobs: "InfoJobs",
+  jobbol: "Jobbol",
+  pandape: "Pandapé",
+  workatastartup: "Work at a Startup",
+  vagas: "Vagas.com",
+  programathor: "ProgramaThor",
+  trampos: "Trampos",
+  coodesh: "Coodesh",
+  revelo: "Revelo",
+  remotar: "Remotar",
+  kenoby: "Kenoby",
+  compleo: "Compleo",
+  abler: "Abler",
+  quickin: "Quickin",
+  empregos: "Empregos.com.br",
+  bairesdev: "BairesDev",
+  wellfound: "Wellfound",
+  github: "GitHub",
+  zendesk: "Zendesk",
+  starred: "Starred",
   other: "Outro",
 };
+
+export const PLATFORM_LABELS = KNOWN_PLATFORM_LABELS;
+
+export function getPlatformLabel(platform: SourcePlatform): string {
+  const key = (platform ?? "").trim().toLowerCase();
+  if (!key) return "Outro";
+  if (KNOWN_PLATFORM_LABELS[key]) return KNOWN_PLATFORM_LABELS[key];
+  return key
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
 
 interface StatusBadgeProps {
   status: JobStatus;
@@ -149,7 +195,7 @@ export function PlatformBadge({ platform, className = "" }: PlatformBadgeProps) 
     <span
       className={`inline-flex items-center rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[0.6875rem] font-medium uppercase tracking-wider text-ink-secondary ${className}`}
     >
-      {PLATFORM_LABELS[platform] ?? platform}
+      {getPlatformLabel(platform)}
     </span>
   );
 }

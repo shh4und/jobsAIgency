@@ -123,7 +123,7 @@ class TestPhase3DatabaseMigrationAndMethods(unittest.TestCase):
                 (
                     j1.id,
                     j1.canonical_url,
-                    j1.source_platform.value,
+                    str(j1.source_platform),
                     j1.title,
                     j1.company,
                     j1.status.value,

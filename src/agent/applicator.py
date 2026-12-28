@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
+os.environ.setdefault("ANONYMIZED_TELEMETRY", "false")
 os.environ.setdefault("BROWSER_USE_SETUP_LOGGING", "false")
 
 from src.agent.ats_playbooks import (
@@ -2543,7 +2544,7 @@ def build_application_prompt(
     saved_answers_section = f"{saved_answers_block}\n\n" if saved_answers_block else ""
 
     ats_playbook = lookup_ats_playbook(effective_url)
-    if ats_playbook is None and job.source_platform.value == "gupy":
+    if ats_playbook is None and str(job.source_platform) == "gupy":
         ats_playbook = lookup_ats_playbook("gupy")
     playbook_section = (
         f"\n\n{format_ats_playbook_block(ats_playbook, auto_submit=auto_submit)}"
@@ -2603,7 +2604,7 @@ def build_application_prompt(
         f"- ID: {job.id}\n"
         f"- Título: {job.title or '(não informado)'}\n"
         f"- Empresa: {job.company or '(não informada)'}\n"
-        f"- Plataforma: {job.source_platform.value}\n"
+        f"- Plataforma: {job.source_platform}\n"
         f"- URL de candidatura: {effective_url}\n"
         f"- Caminho absoluto do currículo PDF adaptado (para upload): {abs_pdf}\n\n"
         f"REGRAS DE SEGURANÇA E HITL:\n"
@@ -3331,7 +3332,7 @@ class JobApplicator:
                 form_state=form_state,
             )
             initial_ats_pb = lookup_ats_playbook(effective_url)
-            if initial_ats_pb is None and job.source_platform.value == "gupy":
+            if initial_ats_pb is None and str(job.source_platform) == "gupy":
                 initial_ats_pb = lookup_ats_playbook("gupy")
             initial_families = {initial_ats_pb.family} if initial_ats_pb is not None else set()
             playbook_guard = _ATSPlaybookGuard(
@@ -3852,7 +3853,7 @@ class JobApplicator:
         state_text = (
             f"Job Title: {job.title or ''}\n"
             f"Company: {job.company or ''}\n"
-            f"Platform: {job.source_platform.value}\n"
+            f"Platform: {job.source_platform}\n"
             f"Target URL: {job.canonical_url}\n"
             f"Current URL: {snapshot.get('url') or job.canonical_url}\n"
             f"Page Title: {snapshot.get('title') or ''}"

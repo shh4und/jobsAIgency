@@ -24,7 +24,14 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, Self
 
-from src.config import JobPosting, JobStatus, SourcePlatform, utcnow
+from src.config import (
+    JobPosting,
+    JobStatus,
+    SourcePlatform,
+    format_platform_label,
+    normalize_platform,
+    utcnow,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +57,7 @@ _TABLE_BODY = f"""(
     posted_at            TEXT,
     posted_at_source     TEXT,
     expires_at           TEXT,
+    duplicate_dismissed  INTEGER NOT NULL DEFAULT 0,
     last_error           TEXT,
     created_at           TEXT NOT NULL,
     updated_at           TEXT NOT NULL
@@ -375,6 +383,7 @@ _COLUMN_LIST: tuple[str, ...] = (
     "posted_at",
     "posted_at_source",
     "expires_at",
+    "duplicate_dismissed",
     "last_error",
     "created_at",
     "updated_at",
@@ -424,6 +433,44 @@ def _migrate_jobs_table(conn: sqlite3.Connection) -> None:
         raise
 
 
+def _backfill_other_platforms(conn: sqlite3.Connection) -> int:
+    """Recalcula ``source_platform`` para vagas marcadas como ``'other'`` usando a URL canônica."""
+    rows = conn.execute(
+        "SELECT id, canonical_url FROM jobs "
+        "WHERE source_platform IS NULL OR trim(source_platform) = '' OR lower(source_platform) = 'other'"
+    ).fetchall()
+    if not rows:
+        return 0
+
+    from src.ingestion.link_resolver import detect_platform
+
+    updates: list[tuple[str, str]] = []
+    for row in rows:
+        detected = str(detect_platform(str(row["canonical_url"] or "")))
+        if detected and detected != SourcePlatform.OTHER.value:
+            updates.append((detected, str(row["id"])))
+
+    if not updates:
+        return 0
+
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.executemany(
+            "UPDATE jobs SET source_platform = ? WHERE id = ?",
+            updates,
+        )
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+    logger.info(
+        "backfill de source_platform concluído",
+        extra={"updated_count": len(updates), "checked_other_count": len(rows)},
+    )
+    return len(updates)
+
+
 class JobRepository:
     """Repositório de vagas sobre ``sqlite3`` nativo.
 
@@ -453,6 +500,7 @@ class JobRepository:
             _migrate_jobs_table(conn)
         else:
             conn.executescript(_SCHEMA)
+        _backfill_other_platforms(conn)
         self._fts5_enabled = _ensure_form_questions_schema(conn)
         _ensure_llm_usage_schema(conn)
         self._conn = conn
@@ -969,12 +1017,83 @@ class JobRepository:
             logger.warning("mark_already_applied: vaga inexistente", extra={"job_id": job_id})
         return updated
 
+    def update_pdf_path(
+        self,
+        job_id: str,
+        pdf_path: Path | None,
+        *,
+        touch_updated_at: bool = True,
+    ) -> bool:
+        """Atualiza ``pdf_path`` da vaga sem alterar status ou pendências HITL."""
+        path_val = str(pdf_path) if pdf_path is not None else None
+        with self._transaction() as conn:
+            if touch_updated_at:
+                cur = conn.execute(
+                    "UPDATE jobs SET pdf_path = ?, updated_at = ? WHERE id = ?",
+                    (path_val, utcnow().isoformat(), job_id),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE jobs SET pdf_path = ? WHERE id = ?",
+                    (path_val, job_id),
+                )
+        return cur.rowcount == 1
+
+    def set_duplicate_dismissed(self, job_id: str, dismissed: bool = True) -> bool:
+        """Persiste se o alerta de possível duplicata foi dispensado para a vaga."""
+        with self._transaction() as conn:
+            cur = conn.execute(
+                "UPDATE jobs SET duplicate_dismissed = ?, updated_at = ? WHERE id = ?",
+                (1 if dismissed else 0, utcnow().isoformat(), job_id),
+            )
+        return cur.rowcount == 1
+
     # ------------------------------------------------------------------ #
     # Leitura
     # ------------------------------------------------------------------ #
     def get_job(self, job_id: str) -> JobPosting | None:
         row = self.conn.execute(f"SELECT {_COLUMNS} FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return _row_to_job(row) if row else None
+
+    def list_jobs_with_pdf(self) -> list[JobPosting]:
+        """Retorna todas as vagas que possuem ``pdf_path`` preenchido."""
+        rows = self.conn.execute(
+            f"SELECT {_COLUMNS} FROM jobs "
+            "WHERE pdf_path IS NOT NULL AND trim(pdf_path) != '' "
+            "ORDER BY created_at ASC"
+        ).fetchall()
+        return [_row_to_job(r) for r in rows]
+
+    def get_pdf_path_owners(self) -> dict[str, str]:
+        """Mapa ``filename.lower() -> job_id`` para PDFs atualmente referenciados no banco."""
+        rows = self.conn.execute(
+            "SELECT id, pdf_path FROM jobs "
+            "WHERE pdf_path IS NOT NULL AND trim(pdf_path) != ''"
+        ).fetchall()
+        owners: dict[str, str] = {}
+        for row in rows:
+            name = Path(str(row["pdf_path"])).name.lower()
+            if name:
+                owners[name] = str(row["id"])
+        return owners
+
+    def is_pdf_path_referenced_by_other(self, pdf_path: Path, exclude_job_id: str | None) -> bool:
+        """Indica se outra vaga diferente de ``exclude_job_id`` aponta para ``pdf_path``."""
+        target_resolved = pdf_path.expanduser().resolve()
+        rows = self.conn.execute(
+            "SELECT id, pdf_path FROM jobs "
+            "WHERE pdf_path IS NOT NULL AND trim(pdf_path) != ''"
+        ).fetchall()
+        for row in rows:
+            if exclude_job_id and str(row["id"]) == exclude_job_id:
+                continue
+            try:
+                other_resolved = Path(str(row["pdf_path"])).expanduser().resolve()
+            except OSError:
+                continue
+            if other_resolved == target_resolved:
+                return True
+        return False
 
     def get_by_url(self, canonical_url: str) -> JobPosting | None:
         row = self.conn.execute(
@@ -1100,7 +1219,32 @@ class JobRepository:
             "avg_match_score": avg_match,
             "avg_ats_score": avg_ats,
             "pending_questions": q_counts.get("PENDING", 0),
+            "platforms": self.list_platforms(),
         }
+
+    def list_platforms(self) -> list[dict[str, Any]]:
+        """Retorna plataformas presentes no banco com contagem decrescente e rótulo amigável."""
+        rows = self.conn.execute(
+            """
+            SELECT source_platform, COUNT(*) AS n
+              FROM jobs
+             GROUP BY source_platform
+             ORDER BY n DESC, source_platform ASC
+            """
+        ).fetchall()
+        merged: dict[str, int] = {}
+        for row in rows:
+            slug = str(normalize_platform(row["source_platform"]))
+            merged[slug] = merged.get(slug, 0) + int(row["n"])
+        items = [
+            {
+                "id": slug,
+                "label": format_platform_label(slug),
+                "count": count,
+            }
+            for slug, count in sorted(merged.items(), key=lambda kv: (-kv[1], kv[0]))
+        ]
+        return items
 
     # ------------------------------------------------------------------ #
     # Memória de perguntas abertas (form_questions)
@@ -2129,7 +2273,7 @@ def _job_to_row(job: JobPosting) -> tuple[object, ...]:
     return (
         job.id,
         job.canonical_url,
-        job.source_platform.value,
+        str(normalize_platform(job.source_platform)),
         job.title,
         job.company,
         job.raw_jd,
@@ -2146,6 +2290,7 @@ def _job_to_row(job: JobPosting) -> tuple[object, ...]:
         _clean_opt(job.posted_at),
         _clean_opt(job.posted_at_source),
         _clean_opt(job.expires_at),
+        1 if job.duplicate_dismissed else 0,
         job.last_error,
         job.created_at.isoformat(),
         updated_at.isoformat(),
@@ -2174,7 +2319,7 @@ def _row_to_job(row: sqlite3.Row) -> JobPosting:
     return JobPosting(
         id=row["id"],
         canonical_url=row["canonical_url"],
-        source_platform=SourcePlatform(row["source_platform"]),
+        source_platform=normalize_platform(row["source_platform"]),
         title=row["title"],
         company=row["company"],
         raw_jd=row["raw_jd"],
@@ -2191,6 +2336,9 @@ def _row_to_job(row: sqlite3.Row) -> JobPosting:
         posted_at=row["posted_at"] if "posted_at" in row.keys() else None,
         posted_at_source=row["posted_at_source"] if "posted_at_source" in row.keys() else None,
         expires_at=row["expires_at"] if "expires_at" in row.keys() else None,
+        duplicate_dismissed=bool(row["duplicate_dismissed"])
+        if "duplicate_dismissed" in row.keys() and row["duplicate_dismissed"] is not None
+        else False,
         last_error=row["last_error"],
         created_at=datetime.fromisoformat(row["created_at"]),
         updated_at=datetime.fromisoformat(row["updated_at"]),

@@ -30,7 +30,14 @@ from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlun
 import httpx
 from bs4 import BeautifulSoup
 
-from src.config import Settings, SourcePlatform, match_excluded_title, matches_included_title
+from src.agent.ats_playbooks import match_ats_family
+from src.config import (
+    Settings,
+    SourcePlatform,
+    match_excluded_title,
+    matches_included_title,
+    normalize_platform,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -110,12 +117,113 @@ _TRACKING_PREFIXES: tuple[str, ...] = (
 )
 
 # Parâmetros que identificam a vaga e são os ÚNICOS mantidos por plataforma.
-_PLATFORM_QUERY_ALLOWLIST: dict[SourcePlatform, frozenset[str]] = {
+_PLATFORM_QUERY_ALLOWLIST: dict[str, frozenset[str]] = {
     SourcePlatform.LINKEDIN: frozenset(),
     SourcePlatform.INDEED: frozenset({"jk"}),
     SourcePlatform.GLASSDOOR: frozenset({"jl", "joblistingid"}),
     SourcePlatform.GUPY: frozenset(),
 }
+
+# Plataformas com heurística estrita em is_job_url (seguras para atalho local sem rede)
+_STRICT_JOB_URL_PLATFORMS: frozenset[str] = frozenset(
+    {
+        SourcePlatform.LINKEDIN,
+        SourcePlatform.GLASSDOOR,
+        SourcePlatform.INDEED,
+        SourcePlatform.GUPY,
+        SourcePlatform.NERDIN,
+    }
+)
+
+# Camada 2: dicionário curado de job boards e ATS populares (mais específicos primeiro)
+_CURATED_PLATFORM_DOMAINS: tuple[tuple[str, str], ...] = (
+    ("pandape.infojobs.com.br", "pandape"),
+    ("pandape.com", "pandape"),
+    ("lever.co", "lever"),
+    ("myworkdayjobs.com", "workday"),
+    ("workday.com", "workday"),
+    ("bamboohr.com", "bamboohr"),
+    ("smartrecruiters.com", "smartrecruiters"),
+    ("recruitee.com", "recruitee"),
+    ("breezy.hr", "breezy"),
+    ("vagas.com.br", "vagas"),
+    ("programathor.com.br", "programathor"),
+    ("trampos.co", "trampos"),
+    ("coodesh.com", "coodesh"),
+    ("revelo.com.br", "revelo"),
+    ("revelo.com", "revelo"),
+    ("remotar.com.br", "remotar"),
+    ("kenoby.com", "kenoby"),
+    ("compleo.com.br", "compleo"),
+    ("abler.com.br", "abler"),
+    ("abler.in", "abler"),
+    ("quickin.io", "quickin"),
+    ("empregos.com.br", "empregos"),
+    ("bairesdev.com", "bairesdev"),
+    ("wellfound.com", "wellfound"),
+    ("angel.co", "wellfound"),
+    ("workatastartup.com", "workatastartup"),
+    ("catho.com.br", "catho"),
+    ("jobbol.com.br", "jobbol"),
+    ("infojobs.com.br", "infojobs"),
+    ("infojobs.net", "infojobs"),
+    ("geekhunter.com.br", "geekhunter"),
+    ("geekhunter.com", "geekhunter"),
+    ("inhire.com.br", "inhire"),
+    ("inhire.app", "inhire"),
+    ("solides.com.br", "solides"),
+    ("github.com", "github"),
+    ("zendesk.com", "zendesk"),
+    ("starred.com", "starred"),
+)
+
+_MULTI_PART_PUBLIC_SUFFIXES: tuple[str, ...] = (
+    ".com.br",
+    ".org.br",
+    ".net.br",
+    ".gov.br",
+    ".edu.br",
+    ".co.uk",
+    ".org.uk",
+    ".com.au",
+    ".co.nz",
+    ".com.ar",
+    ".com.mx",
+    ".com.co",
+    ".com.pt",
+    ".co.jp",
+    ".co.in",
+)
+
+_GENERIC_SUBDOMAINS: frozenset[str] = frozenset(
+    {
+        "www",
+        "jobs",
+        "careers",
+        "carreiras",
+        "apply",
+        "boards",
+        "job-boards",
+        "portal",
+        "vagas",
+        "candidate",
+        "candidato",
+        "app",
+        "m",
+        "br",
+        "en",
+        "pt",
+        "go",
+        "hire",
+        "hiring",
+        "join",
+        "talent",
+        "talentos",
+        "recruiting",
+        "trabalheconosco",
+    }
+)
+_IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 
 _LINKEDIN_JOB_ID_RE = re.compile(r"/jobs/view/(?:[^/?#]*?-)?(\d{6,})(?=/|$)")
 _GUPY_JOB_RE = re.compile(r"^/jobs?/[^/]+")
@@ -155,7 +263,7 @@ class ResolvedLink:
     original_url: str
     final_url: str | None
     canonical_url: str | None
-    platform: SourcePlatform
+    platform: str
     hops: int = 0
     status_code: int | None = None
     is_job: bool = False
@@ -205,8 +313,42 @@ def _host_is(host: str, domain: str) -> bool:
     return host == domain or host.endswith("." + domain)
 
 
-def detect_platform(url: str) -> SourcePlatform:
+def _extract_domain_platform(host: str) -> str:
+    """Camada 3: extrai slug de plataforma a partir do domínio registrável."""
+    cleaned = host.strip().lower().rstrip(".")
+    if not cleaned or cleaned == "localhost" or "." not in cleaned or ":" in cleaned:
+        return SourcePlatform.OTHER
+    if _IPV4_RE.fullmatch(cleaned):
+        return SourcePlatform.OTHER
+
+    base = cleaned
+    stripped_suffix = False
+    for suffix in _MULTI_PART_PUBLIC_SUFFIXES:
+        if base.endswith(suffix) and len(base) > len(suffix):
+            base = base[: -len(suffix)]
+            stripped_suffix = True
+            break
+    if not stripped_suffix:
+        parts = base.split(".")
+        if len(parts) < 2:
+            return SourcePlatform.OTHER
+        base = ".".join(parts[:-1])
+
+    labels = [lbl for lbl in base.split(".") if lbl]
+    if not labels:
+        return SourcePlatform.OTHER
+    # O último rótulo antes do sufixo público é o domínio registrável (ex.: acme em jobs.acme.com.br)
+    candidate = labels[-1]
+    if candidate in _GENERIC_SUBDOMAINS and len(labels) >= 2:
+        candidate = labels[-2]
+    normalized = normalize_platform(candidate)
+    return normalized if normalized else SourcePlatform.OTHER
+
+
+def detect_platform(url: str) -> str:
+    """Detecta a plataforma em 3 camadas: core/ATS_PLAYBOOKS -> dicionário curado -> domínio."""
     host = _hostname(url)
+    # Camada 1a: plataformas core
     if _host_is(host, "linkedin.com") or host == "lnkd.in":
         return SourcePlatform.LINKEDIN
     if re.search(r"(^|\.)glassdoor\.[a-z.]+$", host):
@@ -217,7 +359,21 @@ def detect_platform(url: str) -> SourcePlatform:
         return SourcePlatform.GUPY
     if _host_is(host, "nerdin.com.br"):
         return SourcePlatform.NERDIN
-    return SourcePlatform.OTHER
+
+    # Camada 2 (curada, checada antes do playbook genérico para subdomínios como pandape.infojobs.com.br)
+    for domain, slug in _CURATED_PLATFORM_DOMAINS:
+        if _host_is(host, domain):
+            return normalize_platform(slug)
+
+    # Camada 1b: famílias ATS conhecidas (inclui embeds ?gh_jid= da Greenhouse)
+    ats_family = match_ats_family(url)
+    if ats_family:
+        if ats_family == "smartapply":
+            return SourcePlatform.INDEED
+        return normalize_platform(ats_family)
+
+    # Camada 3: extração automática pelo domínio registrável
+    return _extract_domain_platform(host)
 
 
 def _is_valid_glassdoor_job_url(url: str) -> bool:
@@ -249,7 +405,7 @@ def should_discard_url(url: str) -> bool:
         return True
 
     platform = detect_platform(target)
-    if platform is SourcePlatform.GLASSDOOR:
+    if platform == SourcePlatform.GLASSDOOR:
         return not _is_valid_glassdoor_job_url(target)
 
     # No LinkedIn (exceto encurtador lnkd.in) só interessa /jobs/view/...
@@ -257,7 +413,7 @@ def should_discard_url(url: str) -> bool:
         return True
 
     # No Indeed, descarta raiz vazia (ex.: https://www.indeed.com sem query).
-    if platform is SourcePlatform.INDEED and path in ("", "/") and not parts.query:
+    if platform == SourcePlatform.INDEED and path in ("", "/") and not parts.query:
         return True
 
     # No apply.workable.com, exige caminho de vaga específica (/j/<shortcode>).
@@ -292,11 +448,11 @@ def canonicalize_url(url: str) -> str:
     platform = detect_platform(url)
     query_pairs = parse_qsl(parts.query, keep_blank_values=False)
 
-    if platform is SourcePlatform.LINKEDIN:
+    if platform == SourcePlatform.LINKEDIN:
         job_id = _linkedin_job_id(path)
         if job_id:
             return f"https://www.linkedin.com/jobs/view/{job_id}"
-    if platform is SourcePlatform.INDEED:
+    if platform == SourcePlatform.INDEED:
         jk = next((v for k, v in query_pairs if k.lower() in {"jk", "vjk"}), None)
         if jk:
             return urlunsplit(("https", netloc, "/viewjob", urlencode({"jk": jk}), ""))
@@ -316,7 +472,7 @@ def _linkedin_job_id(path: str) -> str | None:
     return None
 
 
-def is_job_url(canonical_url: str, platform: SourcePlatform | None = None) -> bool:
+def is_job_url(canonical_url: str, platform: str | None = None) -> bool:
     """Heurística: a URL canônica aponta para uma vaga específica?"""
     parts = urlsplit(canonical_url)
     if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
@@ -549,7 +705,7 @@ class LinkResolver:
             return None
         target = _unwrap_redirect_wrapper(url) or url
         platform = detect_platform(target)
-        if platform is SourcePlatform.OTHER:
+        if platform not in _STRICT_JOB_URL_PLATFORMS:
             return None  # não dá para saber se é rastreador/redirecionador
         canonical = canonicalize_url(target)
         if not is_job_url(canonical, platform):
@@ -593,7 +749,7 @@ class LinkResolver:
         em plataforma conhecida (ex.: LinkedIn respondendo 999/403 para bots)."""
         platform = detect_platform(exc.last_url)
         canonical = canonicalize_url(exc.last_url)
-        if platform is not SourcePlatform.OTHER and is_job_url(canonical, platform):
+        if platform in _STRICT_JOB_URL_PLATFORMS and is_job_url(canonical, platform):
             logger.info(
                 "link aceito via fallback",
                 extra={"url": original, "canonical_url": canonical, "reason": str(exc)},
