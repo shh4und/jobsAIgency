@@ -898,6 +898,107 @@ export interface ExpiringJobItem {
   hours_remaining: number;
 }
 
+// ---------------------------------------------------------------------------
+// Master Resumes (FUT-2 — Slots PT-BR e EN)
+// ---------------------------------------------------------------------------
+
+export type MasterResumeSlotId = "pt" | "en";
+export type MasterResumeSlotStatus = "empty" | "raw_only" | "ready";
+export type MasterResumeDetectedLanguage = "pt" | "en" | "unknown";
+
+export interface MasterResumeStructuredSummary {
+  name: string | null;
+  headline: string | null;
+  experience_count: number;
+  education_count: number;
+  projects_count: number;
+  skills_count: number;
+}
+
+export interface MasterResumeSlot {
+  slot: MasterResumeSlotId;
+  language: string;
+  label: string;
+  description: string;
+  status: MasterResumeSlotStatus;
+  title: string | null;
+  source_filename: string | null;
+  has_raw_text: boolean;
+  raw_text_length: number;
+  raw_text_preview: string;
+  has_structured_data: boolean;
+  structured_summary: MasterResumeStructuredSummary | null;
+  content_hash: string | null;
+  legacy_resume_id: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  can_translate_from_other: boolean;
+  other_slot: MasterResumeSlotId;
+  raw_text?: string;
+  structured_data?: Record<string, unknown> | null;
+  template_settings?: Record<string, unknown> | null;
+}
+
+export interface MasterResumesLimits {
+  allowed_extensions: string[];
+  max_upload_bytes: number;
+  max_text_chars: number;
+  min_text_chars: number;
+}
+
+export interface MasterResumesListResponse {
+  slots: MasterResumeSlot[];
+  ready_count: number;
+  limits: MasterResumesLimits;
+  default_translation_model: string;
+}
+
+export interface MasterResumeIngestionMeta {
+  raw_text: string;
+  source_type: "upload" | "paste";
+  source_filename: string | null;
+  file_extension: string | null;
+  byte_size: number;
+  char_count: number;
+  word_count: number;
+  page_count: number | null;
+  detected_language: MasterResumeDetectedLanguage;
+  content_hash: string;
+  warnings: string[];
+}
+
+export interface MasterResumeIngestResponse {
+  slot: MasterResumeSlot;
+  ingestion: MasterResumeIngestionMeta;
+}
+
+export interface MasterResumePasteRequest {
+  text: string;
+  title?: string;
+  source_filename?: string;
+}
+
+export interface MasterResumeTranslateRequest {
+  model?: string;
+  reasoning_mode?: OpenRouterReasoningMode;
+}
+
+export interface MasterResumeTranslateResponse {
+  slot: MasterResumeSlot;
+  translation: {
+    source_slot: MasterResumeSlotId;
+    target_slot: MasterResumeSlotId;
+    model: string;
+    warnings: string[];
+    llm_usage: Array<Record<string, unknown>>;
+  };
+}
+
+export interface MasterResumeDeleteResponse {
+  deleted: boolean;
+  slot: MasterResumeSlot;
+}
+
 export interface ExpiringJobsAlertPayload {
   count: number;
   within_hours: number;

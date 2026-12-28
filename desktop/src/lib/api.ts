@@ -21,6 +21,14 @@ import type {
   JobListQuery,
   JobListResponse,
   LlmUsageEventsResponse,
+  MasterResumeDeleteResponse,
+  MasterResumeIngestResponse,
+  MasterResumePasteRequest,
+  MasterResumeSlot,
+  MasterResumeSlotId,
+  MasterResumeTranslateRequest,
+  MasterResumeTranslateResponse,
+  MasterResumesListResponse,
   OpenRouterCreditsResponse,
   PipelineCancelResponse,
   PipelineRunRequest,
@@ -418,6 +426,95 @@ export function saveProfile(
   });
 }
 
+// ---------------------------------------------------------------------------
+// Master Resumes (FUT-2 — Slots PT-BR e EN)
+// ---------------------------------------------------------------------------
+
+export function listMasterResumes(
+  signal?: AbortSignal,
+): Promise<MasterResumesListResponse> {
+  return apiRequest<MasterResumesListResponse>("/api/master-resumes", {
+    signal,
+  });
+}
+
+export function getMasterResume(
+  slot: MasterResumeSlotId,
+  signal?: AbortSignal,
+): Promise<MasterResumeSlot> {
+  return apiRequest<MasterResumeSlot>(
+    `/api/master-resumes/${encodeURIComponent(slot)}`,
+    { signal },
+  );
+}
+
+export async function uploadMasterResume(
+  slot: MasterResumeSlotId,
+  file: File,
+  options: { title?: string; signal?: AbortSignal } = {},
+): Promise<MasterResumeIngestResponse> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  if (options.title && options.title.trim()) {
+    form.append("title", options.title.trim());
+  }
+  const response = await fetch(
+    buildUrl(`/api/master-resumes/${encodeURIComponent(slot)}/upload`),
+    {
+      method: "POST",
+      body: form,
+      signal: options.signal,
+    },
+  );
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  return (await response.json()) as MasterResumeIngestResponse;
+}
+
+export function pasteMasterResume(
+  slot: MasterResumeSlotId,
+  payload: MasterResumePasteRequest,
+  signal?: AbortSignal,
+): Promise<MasterResumeIngestResponse> {
+  return apiRequest<MasterResumeIngestResponse>(
+    `/api/master-resumes/${encodeURIComponent(slot)}/paste`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export function translateMasterResume(
+  slot: MasterResumeSlotId,
+  payload: MasterResumeTranslateRequest = {},
+  signal?: AbortSignal,
+): Promise<MasterResumeTranslateResponse> {
+  return apiRequest<MasterResumeTranslateResponse>(
+    `/api/master-resumes/${encodeURIComponent(slot)}/translate`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export function deleteMasterResume(
+  slot: MasterResumeSlotId,
+  signal?: AbortSignal,
+): Promise<MasterResumeDeleteResponse> {
+  return apiRequest<MasterResumeDeleteResponse>(
+    `/api/master-resumes/${encodeURIComponent(slot)}`,
+    {
+      method: "DELETE",
+      signal,
+    },
+  );
+}
+
 export function getSettings(signal?: AbortSignal): Promise<PublicSettings> {
   return apiRequest<PublicSettings>("/api/config/settings", { signal });
 }
@@ -660,6 +757,12 @@ export const api = {
   getSessionArtifact,
   getProfile,
   saveProfile,
+  listMasterResumes,
+  getMasterResume,
+  uploadMasterResume,
+  pasteMasterResume,
+  translateMasterResume,
+  deleteMasterResume,
   getSettings,
   patchSettings,
   getAccountsStatus,

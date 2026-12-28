@@ -30,6 +30,10 @@ const VIEW_META: Record<NavView, { title: string; subtitle: string }> = {
     title: "Custos & Créditos",
     subtitle: "Consumo de LLM por etapa, modelo e período + saldo OpenRouter",
   },
+  "master-resumes": {
+    title: "Currículos Master",
+    subtitle: "Slots base PT-BR e EN — upload, colagem ou tradução entre idiomas",
+  },
   profile: {
     title: "Perfil",
     subtitle: "Dados do candidato, stack, experiências, diversidade e regras (data/perfil.json)",

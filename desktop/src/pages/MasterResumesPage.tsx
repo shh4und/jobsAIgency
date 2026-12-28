@@ -1,0 +1,869 @@
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  ClipboardPaste,
+  Eye,
+  EyeOff,
+  FileText,
+  FileUp,
+  Languages,
+  Loader2,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiError, api } from "../lib/api";
+import type {
+  MasterResumeIngestResponse,
+  MasterResumeSlot,
+  MasterResumeTranslateResponse,
+  MasterResumesLimits,
+} from "../lib/types";
+
+type SlotInputMode = "upload" | "paste" | "translate";
+
+interface SlotFeedback {
+  kind: "ok" | "error";
+  text: string;
+  warnings?: string[];
+}
+
+const DEFAULT_LIMITS: MasterResumesLimits = {
+  allowed_extensions: [".docx", ".md", ".pdf", ".txt"],
+  max_upload_bytes: 5 * 1024 * 1024,
+  max_text_chars: 120_000,
+  min_text_chars: 30,
+};
+
+function formatDateTime(iso: string | null): string {
+  if (!iso) return "—";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return dt.toLocaleString("pt-BR", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  return `${(kb / 1024).toFixed(2)} MB`;
+}
+
+function getFileExtension(name: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot >= 0 ? name.slice(dot).toLowerCase() : "";
+}
+
+function statusPillMeta(status: MasterResumeSlot["status"]): {
+  label: string;
+  cls: string;
+} {
+  switch (status) {
+    case "ready":
+      return {
+        label: "Pronto",
+        cls: "border-status-ok/35 bg-status-ok/12 text-status-ok",
+      };
+    case "raw_only":
+      return {
+        label: "Entrada carregada",
+        cls: "border-status-warn/35 bg-status-warn/12 text-status-warn",
+      };
+    default:
+      return {
+        label: "Vazio",
+        cls: "border-hairline-strong bg-surface-2 text-ink-muted",
+      };
+  }
+}
+
+interface MasterSlotCardProps {
+  slot: MasterResumeSlot;
+  limits: MasterResumesLimits;
+  defaultTranslationModel: string;
+  onRefreshAll: () => Promise<void>;
+}
+
+function MasterSlotCard({
+  slot,
+  limits,
+  defaultTranslationModel,
+  onRefreshAll,
+}: MasterSlotCardProps) {
+  const [mode, setMode] = useState<SlotInputMode>("upload");
+  const [titleInput, setTitleInput] = useState(slot.title ?? "");
+  const [pasteText, setPasteText] = useState("");
+  const [translateModel, setTranslateModel] = useState("");
+  const [dragging, setDragging] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<SlotFeedback | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [showRawPreview, setShowRawPreview] = useState(false);
+  const [fullRawText, setFullRawText] = useState<string | null>(null);
+  const [loadingRaw, setLoadingRaw] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const slotNumber = slot.slot === "pt" ? "Slot 1" : "Slot 2";
+  const otherLabel = slot.other_slot === "pt" ? "Master PT-BR" : "Master EN";
+  const pill = statusPillMeta(slot.status);
+
+  useEffect(() => {
+    setTitleInput(slot.title ?? "");
+    setFullRawText(null);
+  }, [slot.title, slot.updated_at, slot.content_hash]);
+
+  const handleFileUpload = useCallback(
+    async (file: File) => {
+      setFeedback(null);
+      const ext = getFileExtension(file.name);
+      if (!limits.allowed_extensions.includes(ext)) {
+        setFeedback({
+          kind: "error",
+          text: `Formato não suportado (${ext || "sem extensão"}). Use ${limits.allowed_extensions.join(", ")}.`,
+        });
+        return;
+      }
+      if (file.size === 0) {
+        setFeedback({
+          kind: "error",
+          text: "O arquivo selecionado está vazio (0 bytes).",
+        });
+        return;
+      }
+      if (file.size > limits.max_upload_bytes) {
+        setFeedback({
+          kind: "error",
+          text: `Arquivo acima do limite máximo de ${formatBytes(limits.max_upload_bytes)}.`,
+        });
+        return;
+      }
+
+      setBusy(true);
+      try {
+        const res: MasterResumeIngestResponse = await api.uploadMasterResume(
+          slot.slot,
+          file,
+          { title: titleInput.trim() || undefined },
+        );
+        const pagesNote =
+          res.ingestion.page_count !== null
+            ? ` · ${res.ingestion.page_count} pág.`
+            : "";
+        setFullRawText(res.slot.raw_text ?? res.ingestion.raw_text);
+        setFeedback({
+          kind: "ok",
+          text: `Arquivo "${res.ingestion.source_filename ?? file.name}" carregado (${res.ingestion.word_count} palavras${pagesNote}).`,
+          warnings: res.ingestion.warnings,
+        });
+        await onRefreshAll();
+      } catch (err) {
+        setFeedback({
+          kind: "error",
+          text:
+            err instanceof ApiError
+              ? err.message
+              : err instanceof Error
+                ? err.message
+                : "Falha ao enviar o arquivo do currículo.",
+        });
+      } finally {
+        setBusy(false);
+        if (fileInputRef.current) {
+          fileInputRef.current.value = "";
+        }
+      }
+    },
+    [limits, onRefreshAll, slot.slot, titleInput],
+  );
+
+  const handlePasteSubmit = useCallback(async () => {
+    setFeedback(null);
+    const trimmed = pasteText.trim();
+    if (trimmed.length < limits.min_text_chars) {
+      setFeedback({
+        kind: "error",
+        text: `Cole pelo menos ${limits.min_text_chars} caracteres do currículo (atual: ${trimmed.length}).`,
+      });
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const res = await api.pasteMasterResume(slot.slot, {
+        text: trimmed,
+        title: titleInput.trim() || undefined,
+      });
+      setFullRawText(res.slot.raw_text ?? res.ingestion.raw_text);
+      setPasteText("");
+      setFeedback({
+        kind: "ok",
+        text: `Conteúdo colado salvo no ${slot.label} (${res.ingestion.word_count} palavras).`,
+        warnings: res.ingestion.warnings,
+      });
+      await onRefreshAll();
+    } catch (err) {
+      setFeedback({
+        kind: "error",
+        text:
+          err instanceof ApiError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : "Falha ao salvar o conteúdo colado.",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }, [limits.min_text_chars, onRefreshAll, pasteText, slot.label, slot.slot, titleInput]);
+
+  const handleTranslate = useCallback(async () => {
+    setFeedback(null);
+    setBusy(true);
+    try {
+      const res: MasterResumeTranslateResponse =
+        await api.translateMasterResume(slot.slot, {
+          model: translateModel.trim() || undefined,
+        });
+      setFullRawText(res.slot.raw_text ?? null);
+      setFeedback({
+        kind: "ok",
+        text: `${slot.label} gerado a partir de ${otherLabel} com ${res.translation.model}.`,
+        warnings: res.translation.warnings,
+      });
+      await onRefreshAll();
+    } catch (err) {
+      setFeedback({
+        kind: "error",
+        text:
+          err instanceof ApiError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : "Falha ao gerar versão traduzida.",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }, [onRefreshAll, otherLabel, slot.label, slot.slot, translateModel]);
+
+  const handleClearSlot = useCallback(async () => {
+    setFeedback(null);
+    setBusy(true);
+    try {
+      await api.deleteMasterResume(slot.slot);
+      setConfirmClear(false);
+      setShowRawPreview(false);
+      setFullRawText(null);
+      setFeedback({
+        kind: "ok",
+        text: `${slot.label} removido.`,
+      });
+      await onRefreshAll();
+    } catch (err) {
+      setFeedback({
+        kind: "error",
+        text:
+          err instanceof ApiError
+            ? err.message
+            : "Não foi possível limpar este slot.",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }, [onRefreshAll, slot.label, slot.slot]);
+
+  const handleToggleRawPreview = useCallback(async () => {
+    if (showRawPreview) {
+      setShowRawPreview(false);
+      return;
+    }
+    setShowRawPreview(true);
+    if (fullRawText === null && slot.has_raw_text) {
+      setLoadingRaw(true);
+      try {
+        const detail = await api.getMasterResume(slot.slot);
+        setFullRawText(detail.raw_text ?? slot.raw_text_preview);
+      } catch {
+        setFullRawText(slot.raw_text_preview);
+      } finally {
+        setLoadingRaw(false);
+      }
+    }
+  }, [fullRawText, showRawPreview, slot.has_raw_text, slot.raw_text_preview, slot.slot]);
+
+  return (
+    <section
+      aria-label={slot.label}
+      data-slot={slot.slot}
+      className="flex flex-col rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-5"
+    >
+      {/* Header */}
+      <div className="flex items-start justify-between gap-3 border-b border-hairline pb-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-[0.6875rem] uppercase tracking-[0.12em] text-ink-muted">
+              {slotNumber} · {slot.language}
+            </span>
+            <span
+              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[0.6875rem] font-medium ${pill.cls}`}
+            >
+              {pill.label}
+            </span>
+          </div>
+          <h2 className="mt-1 text-base font-semibold text-ink-primary">
+            {slot.label}
+          </h2>
+          <p className="mt-0.5 text-xs text-ink-secondary">{slot.description}</p>
+        </div>
+
+        {slot.status !== "empty" && (
+          <div className="shrink-0">
+            {confirmClear ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleClearSlot()}
+                  className="rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/15 px-2.5 py-1 text-xs font-medium text-status-err-fg hover:bg-status-err/25 disabled:opacity-50"
+                >
+                  Confirmar
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmClear(false)}
+                  className="rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-xs text-ink-secondary hover:text-ink-primary"
+                >
+                  Cancelar
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmClear(true)}
+                title={`Limpar ${slot.label}`}
+                className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1 text-xs text-ink-secondary transition-colors hover:border-status-err/40 hover:text-status-err-fg disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Limpar</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Estado atual do slot */}
+      <div className="mt-4 rounded-[var(--radius-control)] border border-hairline bg-surface-2/60 p-3.5">
+        {slot.status === "empty" ? (
+          <p className="text-xs text-ink-muted">
+            Nenhum currículo carregado neste slot. Envie um arquivo, cole o texto ou{" "}
+            {slot.can_translate_from_other
+              ? `gere uma tradução automática a partir de ${otherLabel}.`
+              : `preencha primeiro ${otherLabel} para habilitar tradução direta.`}
+          </p>
+        ) : (
+          <div className="space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <FileText className="h-3.5 w-3.5 shrink-0 text-accent" />
+                <span className="truncate font-medium text-ink-primary">
+                  {slot.title || slot.label}
+                </span>
+                {slot.source_filename && (
+                  <span className="truncate font-mono text-[0.6875rem] text-ink-muted">
+                    ({slot.source_filename})
+                  </span>
+                )}
+              </div>
+              <span className="font-mono text-[0.6875rem] text-ink-muted">
+                Atualizado: {formatDateTime(slot.updated_at)}
+              </span>
+            </div>
+
+            {slot.structured_summary && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.75rem] text-ink-secondary">
+                {slot.structured_summary.name && (
+                  <span className="font-medium text-ink-primary">
+                    {slot.structured_summary.name}
+                  </span>
+                )}
+                {slot.structured_summary.headline && (
+                  <span className="truncate">{slot.structured_summary.headline}</span>
+                )}
+                <span className="font-mono text-[0.6875rem] text-ink-muted">
+                  {slot.structured_summary.experience_count} exp ·{" "}
+                  {slot.structured_summary.education_count} form ·{" "}
+                  {slot.structured_summary.projects_count} proj ·{" "}
+                  {slot.structured_summary.skills_count} skills
+                </span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <span className="font-mono text-[0.6875rem] text-ink-muted">
+                Texto fonte:{" "}
+                {slot.has_raw_text
+                  ? `${slot.raw_text_length.toLocaleString("pt-BR")} caracteres`
+                  : "somente dados estruturados"}
+              </span>
+
+              {slot.has_raw_text && (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleRawPreview()}
+                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
+                >
+                  {showRawPreview ? (
+                    <>
+                      <EyeOff className="h-3 w-3" />
+                      <span>Ocultar texto bruto</span>
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="h-3 w-3" />
+                      <span>Ver texto bruto</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+
+            {showRawPreview && (
+              <div className="mt-2 rounded-[var(--radius-control)] border border-hairline bg-canvas p-2.5">
+                {loadingRaw ? (
+                  <div className="flex items-center gap-2 text-xs text-ink-muted">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Carregando texto extraído...</span>
+                  </div>
+                ) : (
+                  <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[0.6875rem] leading-relaxed text-ink-secondary">
+                    {fullRawText ?? slot.raw_text_preview}
+                  </pre>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Seletor de modo de entrada (Fluxo 1) */}
+      <div className="mt-4">
+        <div
+          role="tablist"
+          aria-label={`Modo de entrada para ${slot.label}`}
+          className="grid grid-cols-3 gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "upload"}
+            onClick={() => {
+              setMode("upload");
+              setFeedback(null);
+            }}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              mode === "upload"
+                ? "bg-surface-1 text-ink-primary shadow-xs"
+                : "text-ink-secondary hover:text-ink-primary"
+            }`}
+          >
+            <FileUp className="h-3.5 w-3.5" />
+            <span>Upload</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "paste"}
+            onClick={() => {
+              setMode("paste");
+              setFeedback(null);
+            }}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              mode === "paste"
+                ? "bg-surface-1 text-ink-primary shadow-xs"
+                : "text-ink-secondary hover:text-ink-primary"
+            }`}
+          >
+            <ClipboardPaste className="h-3.5 w-3.5" />
+            <span>Colar texto</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "translate"}
+            disabled={!slot.can_translate_from_other}
+            title={
+              slot.can_translate_from_other
+                ? `Gerar ${slot.label} traduzindo ${otherLabel}`
+                : `Disponível quando ${otherLabel} estiver estruturado e pronto`
+            }
+            onClick={() => {
+              setMode("translate");
+              setFeedback(null);
+            }}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+              mode === "translate"
+                ? "bg-surface-1 text-ink-primary shadow-xs"
+                : "text-ink-secondary hover:text-ink-primary"
+            }`}
+          >
+            <Languages className="h-3.5 w-3.5" />
+            <span>Traduzir</span>
+          </button>
+        </div>
+
+        {/* Painel 1: Upload */}
+        {mode === "upload" && (
+          <div className="mt-3 space-y-3">
+            <div>
+              <label
+                htmlFor={`title-upload-${slot.slot}`}
+                className="block text-[0.75rem] font-medium text-ink-secondary"
+              >
+                Título do slot (opcional)
+              </label>
+              <input
+                id={`title-upload-${slot.slot}`}
+                type="text"
+                value={titleInput}
+                onChange={(e) => setTitleInput(e.target.value)}
+                placeholder={`Ex.: ${slot.label} — Backend`}
+                className="mt-1 w-full rounded-[var(--radius-control)] border border-hairline bg-canvas px-3 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+              />
+            </div>
+
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragging(false);
+                const dropped = e.dataTransfer.files?.[0];
+                if (dropped) {
+                  void handleFileUpload(dropped);
+                }
+              }}
+              className={`flex flex-col items-center justify-center rounded-[var(--radius-control)] border border-dashed px-4 py-6 text-center transition-colors ${
+                dragging
+                  ? "border-accent bg-accent-subtle/40"
+                  : "border-hairline-strong bg-canvas/60 hover:border-accent/50"
+              }`}
+            >
+              <input
+                ref={fileInputRef}
+                id={`file-input-${slot.slot}`}
+                type="file"
+                accept={limits.allowed_extensions.join(",")}
+                disabled={busy}
+                onChange={(e) => {
+                  const chosen = e.target.files?.[0];
+                  if (chosen) {
+                    void handleFileUpload(chosen);
+                  }
+                }}
+                className="sr-only"
+              />
+              {busy ? (
+                <Loader2 className="h-6 w-6 animate-spin text-accent" />
+              ) : (
+                <FileUp className="h-6 w-6 text-ink-muted" />
+              )}
+              <p className="mt-2 text-xs font-medium text-ink-primary">
+                Arraste um arquivo ou selecione do computador
+              </p>
+              <p className="mt-0.5 text-[0.6875rem] text-ink-muted">
+                Aceitos: {limits.allowed_extensions.join(", ")} · máx.{" "}
+                {formatBytes(limits.max_upload_bytes)}
+              </p>
+              <label
+                htmlFor={`file-input-${slot.slot}`}
+                className="mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-3 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-accent/50 hover:bg-surface-3"
+              >
+                <span>Selecionar arquivo</span>
+              </label>
+            </div>
+          </div>
+        )}
+
+        {/* Painel 2: Colar texto */}
+        {mode === "paste" && (
+          <div className="mt-3 space-y-3">
+            <div>
+              <label
+                htmlFor={`title-paste-${slot.slot}`}
+                className="block text-[0.75rem] font-medium text-ink-secondary"
+              >
+                Título do slot (opcional)
+              </label>
+              <input
+                id={`title-paste-${slot.slot}`}
+                type="text"
+                value={titleInput}
+                onChange={(e) => setTitleInput(e.target.value)}
+                placeholder={`Ex.: ${slot.label}`}
+                className="mt-1 w-full rounded-[var(--radius-control)] border border-hairline bg-canvas px-3 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor={`paste-text-${slot.slot}`}
+                  className="text-[0.75rem] font-medium text-ink-secondary"
+                >
+                  Conteúdo em Markdown ou texto livre
+                </label>
+                <span className="font-mono text-[0.6875rem] text-ink-muted">
+                  {pasteText.trim().length.toLocaleString("pt-BR")} /{" "}
+                  {limits.max_text_chars.toLocaleString("pt-BR")} chars
+                </span>
+              </div>
+              <textarea
+                id={`paste-text-${slot.slot}`}
+                rows={7}
+                value={pasteText}
+                onChange={(e) => setPasteText(e.target.value)}
+                placeholder={
+                  slot.slot === "pt"
+                    ? "Cole aqui seu currículo completo em Português (experiências, datas, formação, projetos e habilidades)..."
+                    : "Paste your full English resume here (experience, dates, education, projects, and skills)..."
+                }
+                className="mt-1 w-full resize-y rounded-[var(--radius-control)] border border-hairline bg-canvas px-3 py-2 font-mono text-xs leading-relaxed text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+              />
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={busy || pasteText.trim().length === 0}
+                onClick={() => void handlePasteSubmit()}
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-3.5 py-1.5 text-xs font-medium text-accent-contrast transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {busy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ClipboardPaste className="h-3.5 w-3.5" />
+                )}
+                <span>Salvar texto no slot</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Painel 3: Traduzir do outro slot */}
+        {mode === "translate" && (
+          <div className="mt-3 space-y-3 rounded-[var(--radius-control)] border border-hairline bg-canvas/60 p-3.5">
+            <div className="flex items-start gap-2.5">
+              <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+              <div className="space-y-1 text-xs">
+                <p className="font-medium text-ink-primary">
+                  Gerar {slot.label} a partir de {otherLabel}
+                </p>
+                <p className="text-ink-secondary">
+                  Traduz títulos, resumo e bullets mantendo estrutura, empresas,
+                  instituições, contatos, datas numéricas e nomes de tecnologias intactos.
+                </p>
+              </div>
+            </div>
+
+            {slot.status === "ready" && (
+              <div className="flex items-start gap-2 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/10 px-2.5 py-2 text-[0.75rem] text-status-warn">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Este slot já possui um currículo pronto. Gerar a tradução substituirá o
+                  conteúdo atual de {slot.label}.
+                </span>
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor={`translate-model-${slot.slot}`}
+                className="block text-[0.75rem] font-medium text-ink-secondary"
+              >
+                Modelo OpenRouter (opcional)
+              </label>
+              <input
+                id={`translate-model-${slot.slot}`}
+                type="text"
+                value={translateModel}
+                onChange={(e) => setTranslateModel(e.target.value)}
+                placeholder={`Padrão: ${defaultTranslationModel}`}
+                className="mt-1 w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 font-mono text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+              />
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={busy || !slot.can_translate_from_other}
+                onClick={() => void handleTranslate()}
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-3.5 py-1.5 text-xs font-medium text-accent-contrast transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {busy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Languages className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {busy
+                    ? "Traduzindo com IA..."
+                    : `Gerar versão traduzida (${slot.slot.toUpperCase()})`}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Feedback & warnings */}
+      {feedback && (
+        <div
+          role={feedback.kind === "error" ? "alert" : "status"}
+          className={`mt-3 rounded-[var(--radius-control)] border px-3 py-2 text-xs ${
+            feedback.kind === "ok"
+              ? "border-status-ok/35 bg-status-ok/10 text-status-ok"
+              : "border-status-err/35 bg-status-err/10 text-status-err-fg"
+          }`}
+        >
+          <div className="flex items-start gap-2">
+            {feedback.kind === "ok" ? (
+              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            )}
+            <div className="min-w-0 space-y-1">
+              <p className="font-medium">{feedback.text}</p>
+              {feedback.warnings && feedback.warnings.length > 0 && (
+                <ul className="list-disc space-y-0.5 pl-4 text-[0.75rem] text-status-warn">
+                  {feedback.warnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Aviso de transição para Fluxo 2 */}
+      {slot.status === "raw_only" && (
+        <p className="mt-3 border-t border-hairline pt-3 text-[0.75rem] text-ink-muted">
+          Texto salvo em <code className="font-mono">jobs.db</code>. Na próxima etapa
+          (Fluxo 2), este texto será estruturado em <code className="font-mono">ResumeData</code>{" "}
+          via LLM para renderização no template nativo.
+        </p>
+      )}
+    </section>
+  );
+}
+
+export function MasterResumesPage() {
+  const [slots, setSlots] = useState<MasterResumeSlot[]>([]);
+  const [readyCount, setReadyCount] = useState(0);
+  const [limits, setLimits] = useState<MasterResumesLimits>(DEFAULT_LIMITS);
+  const [defaultModel, setDefaultModel] = useState("google/gemini-2.5-flash");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadSlots = useCallback(async () => {
+    setError(null);
+    try {
+      const data = await api.listMasterResumes();
+      setSlots(data.slots);
+      setReadyCount(data.ready_count);
+      setLimits(data.limits);
+      setDefaultModel(data.default_translation_model);
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Não foi possível carregar os slots de Currículos Master.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSlots();
+  }, [loadSlots]);
+
+  return (
+    <div className="h-full overflow-y-auto px-6 py-5">
+      <div className="mx-auto max-w-6xl space-y-5">
+        {/* Resumo superior */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border border-hairline bg-surface-1 px-5 py-3.5">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-xs font-semibold text-ink-primary">
+                {readyCount}/2 slots prontos
+              </span>
+              <span className="text-ink-muted">·</span>
+              <span className="text-xs text-ink-secondary">
+                Roteamento automático por idioma da vaga (<code className="font-mono">build-cv</code>)
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-ink-muted">
+              Carregue seus currículos base em Português e Inglês via upload (.pdf, .docx,
+              .txt, .md), colagem direta ou tradução fiel entre slots.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void loadSlots()}
+            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-3 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-accent/50 hover:text-ink-primary disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>Atualizar</span>
+          </button>
+        </div>
+
+        {error && (
+          <div
+            role="alert"
+            className="flex items-center gap-2 rounded-[var(--radius-card)] border border-status-err/35 bg-status-err/10 px-4 py-3 text-xs text-status-err-fg"
+          >
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {loading && slots.length === 0 ? (
+          <div className="flex items-center justify-center gap-2 py-16 text-xs text-ink-muted">
+            <Loader2 className="h-4 w-4 animate-spin text-accent" />
+            <span>Carregando slots de Master CVs...</span>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+            {slots.map((slot) => (
+              <MasterSlotCard
+                key={slot.slot}
+                slot={slot}
+                limits={limits}
+                defaultTranslationModel={defaultModel}
+                onRefreshAll={loadSlots}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

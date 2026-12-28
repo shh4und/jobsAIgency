@@ -34,6 +34,7 @@ import { CostsPage } from "./pages/CostsPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { HitlReviewPage } from "./pages/HitlReviewPage";
 import { JobsPage } from "./pages/JobsPage";
+import { MasterResumesPage } from "./pages/MasterResumesPage";
 import { ProfilePage } from "./pages/ProfilePage";
 import { QuestionsPage } from "./pages/QuestionsPage";
 import { SessionsPage } from "./pages/SessionsPage";
@@ -814,6 +815,8 @@ export default function App() {
               onNavigateToSession={handleNavigateToSession}
             />
           )}
+
+          {activeView === "master-resumes" && <MasterResumesPage />}
 
           {activeView === "profile" && <ProfilePage />}
 

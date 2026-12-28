@@ -2,6 +2,7 @@ import {
   Briefcase,
   ChevronUp,
   Coins,
+  FileText,
   Globe,
   LayoutDashboard,
   Loader2,
@@ -33,6 +34,7 @@ export type NavView =
   | "questions"
   | "sessions"
   | "costs"
+  | "master-resumes"
   | "profile"
   | "settings";
 
@@ -50,8 +52,9 @@ const NAV_ITEMS: NavItem[] = [
   { id: "questions", folio: "04", label: "Perguntas / Q&A", icon: MessageSquareText },
   { id: "sessions", folio: "05", label: "Sessões & Logs", icon: ScrollText },
   { id: "costs", folio: "06", label: "Custos & Créditos", icon: Coins },
-  { id: "profile", folio: "07", label: "Perfil", icon: UserCheck },
-  { id: "settings", folio: "08", label: "Configurações", icon: Settings },
+  { id: "master-resumes", folio: "07", label: "Currículos Master", icon: FileText },
+  { id: "profile", folio: "08", label: "Perfil", icon: UserCheck },
+  { id: "settings", folio: "09", label: "Configurações", icon: Settings },
 ];
 
 export interface SidebarProps {
