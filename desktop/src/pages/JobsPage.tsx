@@ -505,7 +505,32 @@ export function JobsPage({
     count: jobs.length,
     getScrollElement: () => listScrollRef.current,
     getItemKey: (index) => jobs[index]?.id ?? index,
-    estimateSize: () => 112,
+    estimateSize: (index) => {
+      const job = jobs[index];
+      if (!job) return 112;
+      const hasMetaLine = Boolean(
+        job.posted_at || job.expires_at || job.possible_duplicate_of,
+      );
+      if (!hasMetaLine) return 96;
+      return job.possible_duplicate_of && (job.posted_at || job.expires_at)
+        ? 160
+        : 128;
+    },
+    measureElement: (element, entry, instance) => {
+      const boxHeight = entry?.borderBoxSize?.[0]?.blockSize;
+      if (boxHeight && boxHeight > 0) {
+        return Math.ceil(boxHeight);
+      }
+      const rectHeight = element.getBoundingClientRect().height;
+      if (rectHeight > 0) {
+        return Math.ceil(rectHeight);
+      }
+      if (element instanceof HTMLElement && element.offsetHeight > 0) {
+        return element.offsetHeight;
+      }
+      const idx = instance.indexFromElement(element);
+      return instance.options.estimateSize(idx);
+    },
     overscan: 8,
     initialRect: { width: 380, height: 640 },
     observeElementRect: (instance, cb) => {
@@ -525,10 +550,6 @@ export function JobsPage({
       return () => ro.disconnect();
     },
   });
-
-  useEffect(() => {
-    rowVirtualizer.measure();
-  }, [jobs, rowVirtualizer]);
 
   const virtualItems = rowVirtualizer.getVirtualItems();
 
