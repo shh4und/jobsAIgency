@@ -24,7 +24,9 @@ from src.resume.matcher_bridge import ResumeMatcherError
 from src.server.events import EventHub
 from src.server.runner import PipelineConflictError, PipelineRunner
 from src.server.services import (
+    DuplicateJobError,
     check_services_health,
+    create_manual_job,
     dismiss_job_duplicate,
     fetch_openrouter_credits,
     find_possible_duplicate,
@@ -32,6 +34,7 @@ from src.server.services import (
     launch_browser_session,
     list_jobs_filtered,
     list_sessions,
+    normalize_manual_auto_run_steps,
     patch_env_settings,
     read_candidate_profile,
     read_public_settings,
@@ -39,6 +42,7 @@ from src.server.services import (
     read_session_detail,
     reexport_job_pdf_service,
     resolve_job_pdf_path,
+    resolve_manual_job_url,
     restart_local_service,
     save_candidate_profile,
     serialize_job,
@@ -120,6 +124,69 @@ def create_app(
             return JSONResponse(result)
         except ValueError as exc:
             return _json_error(str(exc), status_code=400)
+
+    async def post_create_job(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        try:
+            body = await _read_json_body(request)
+            raw_url = body.get("url")
+            resolve_redirects = bool(body.get("resolve_redirects", False))
+            overwrite_existing = bool(body.get("overwrite_existing", False))
+            auto_run_steps = normalize_manual_auto_run_steps(body.get("auto_run_steps"))
+
+            target_url = (
+                await resolve_manual_job_url(str(raw_url or ""), settings)
+                if resolve_redirects
+                else str(raw_url or "")
+            )
+
+            with JobRepository(settings.DB_PATH) as repo:
+                result = create_manual_job(
+                    repo,
+                    url=target_url,
+                    raw_jd=body.get("raw_jd"),
+                    title=body.get("title"),
+                    company=body.get("company"),
+                    initial_status=body.get("initial_status"),
+                    expires_at=body.get("expires_at"),
+                    overwrite_existing=overwrite_existing,
+                )
+                db_summary = repo.get_pipeline_summary()
+        except DuplicateJobError as exc:
+            return JSONResponse(
+                {
+                    "error": str(exc),
+                    "existing_job": exc.existing_job,
+                },
+                status_code=409,
+            )
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+        job_id = str(result["job"]["id"])
+        event_hub.publish(
+            "db_updated",
+            {
+                "job_id": job_id,
+                "action": "manual_created" if result["created"] else "manual_overwritten",
+                "status": result["job"]["status"],
+                "summary": db_summary,
+            },
+        )
+
+        if auto_run_steps:
+            try:
+                task_state = await task_runner.start_steps(
+                    auto_run_steps,
+                    {"job_id": job_id},
+                )
+                result["task"] = task_state.to_dict()
+            except PipelineConflictError as exc:
+                result["task"] = None
+                result["pipeline_warning"] = str(exc)
+
+        status_code = 201 if result["created"] else 200
+        return JSONResponse(result, status_code=status_code)
 
     async def get_job_detail(request: Request) -> JSONResponse:
         settings = settings_provider()
@@ -622,6 +689,7 @@ def create_app(
         Route("/api/summary", summary, methods=["GET"]),
         Route("/api/platforms", list_platforms, methods=["GET"]),
         Route("/api/jobs", list_jobs, methods=["GET"]),
+        Route("/api/jobs", post_create_job, methods=["POST"]),
         Route("/api/jobs/{job_id:str}", get_job_detail, methods=["GET"]),
         Route("/api/jobs/{job_id:str}", patch_job_detail, methods=["PATCH"]),
         Route("/api/jobs/{job_id:str}/status", post_job_status, methods=["POST"]),

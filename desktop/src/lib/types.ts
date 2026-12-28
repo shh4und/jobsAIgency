@@ -65,6 +65,7 @@ export type TaskRunStatus = "running" | "completed" | "failed" | "cancelled";
 export interface ApiErrorBody {
   error: string;
   details?: unknown;
+  existing_job?: JobDetail;
 }
 
 // ---------------------------------------------------------------------------
@@ -175,6 +176,29 @@ export interface UpdateJobDetailsResponse {
 export interface DismissDuplicateResponse {
   job: JobDetail;
   cleared_job_ids: string[];
+}
+
+export type ManualJobInitialStatus = "NEW" | "JD_FETCHED" | "TRIAGED_IN";
+export type ManualAutoRunStep = "fetch-jd" | "triage" | "build-cv";
+
+export interface CreateManualJobRequest {
+  url: string;
+  raw_jd?: string | null;
+  title?: string | null;
+  company?: string | null;
+  initial_status?: ManualJobInitialStatus;
+  expires_at?: string | null;
+  resolve_redirects?: boolean;
+  overwrite_existing?: boolean;
+  auto_run_steps?: ManualAutoRunStep[];
+}
+
+export interface CreateManualJobResponse {
+  created: boolean;
+  overwritten: boolean;
+  job: JobDetail;
+  task?: TaskRunState | null;
+  pipeline_warning?: string | null;
 }
 
 // ---------------------------------------------------------------------------

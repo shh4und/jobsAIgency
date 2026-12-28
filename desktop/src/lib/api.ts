@@ -7,6 +7,8 @@ import type {
   CostGroupBy,
   CostsSummaryResponse,
   CreateFormQuestionRequest,
+  CreateManualJobRequest,
+  CreateManualJobResponse,
   DismissDuplicateResponse,
   EditableSettingsPatch,
   FormQuestionListQuery,
@@ -186,6 +188,17 @@ export function getJobDetail(
   signal?: AbortSignal,
 ): Promise<JobDetail> {
   return apiRequest<JobDetail>(`/api/jobs/${encodeURIComponent(jobId)}`, {
+    signal,
+  });
+}
+
+export function createManualJob(
+  payload: CreateManualJobRequest,
+  signal?: AbortSignal,
+): Promise<CreateManualJobResponse> {
+  return apiRequest<CreateManualJobResponse>("/api/jobs", {
+    method: "POST",
+    body: payload,
     signal,
   });
 }
@@ -613,6 +626,7 @@ export const api = {
   getPlatforms,
   listJobs,
   getJobDetail,
+  createManualJob,
   updateJobDetails,
   updateJobStatus,
   dismissJobDuplicate,

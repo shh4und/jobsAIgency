@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 import unicodedata
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -26,12 +27,14 @@ from src.config import (
     JobStatus,
     Settings,
     SourcePlatform,
+    compute_job_id,
     get_settings,
     load_candidate_profile,
     normalize_platform,
     utcnow,
 )
 from src.db import _COLUMNS, JobRepository, _extract_tokens_and_cost, _row_to_job
+from src.ingestion.link_resolver import LinkResolver, canonicalize_url, detect_platform
 
 _SAFE_SESSION_ID_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 _ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
@@ -321,6 +324,215 @@ def list_jobs_filtered(
         "total": total,
         "limit": limit,
         "offset": offset,
+    }
+
+
+class DuplicateJobError(ValueError):
+    """Levantada ao tentar cadastrar manualmente uma vaga cuja URL canônica já existe."""
+
+    def __init__(self, message: str, *, existing_job: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.existing_job = existing_job
+
+
+_MANUAL_ALLOWED_STATUSES = frozenset(
+    {JobStatus.NEW, JobStatus.JD_FETCHED, JobStatus.TRIAGED_IN}
+)
+_MANUAL_AUTO_RUN_ORDER: tuple[str, ...] = ("fetch-jd", "triage", "build-cv")
+_MANUAL_AUTO_RUN_SET = frozenset(_MANUAL_AUTO_RUN_ORDER)
+
+
+def _validate_manual_url(raw_url: Any) -> str:
+    cleaned = str(raw_url or "").strip()
+    if not cleaned:
+        raise ValueError("Campo 'url' é obrigatório.")
+    parts = urlsplit(cleaned)
+    if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+        raise ValueError("Informe uma URL válida iniciando com http:// ou https://.")
+    return cleaned
+
+
+def _validate_expires_at(raw_value: Any) -> str | None:
+    if raw_value is None:
+        return None
+    cleaned = str(raw_value).strip()
+    if not cleaned:
+        return None
+    try:
+        if len(cleaned) == 10:
+            date.fromisoformat(cleaned)
+        else:
+            datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(
+            "Campo 'expires_at' inválido; utilize formato ISO YYYY-MM-DD ou ISO-8601."
+        ) from exc
+    return cleaned
+
+
+def normalize_manual_auto_run_steps(raw_steps: Any) -> list[str]:
+    """Valida e ordena etapas opcionais de execução imediata pós-cadastro manual."""
+    if raw_steps is None:
+        return []
+    if not isinstance(raw_steps, list):
+        raise ValueError("Campo 'auto_run_steps' deve ser uma lista de etapas.")
+    selected: set[str] = set()
+    for item in raw_steps:
+        step = str(item or "").strip().lower()
+        if not step:
+            continue
+        if step not in _MANUAL_AUTO_RUN_SET:
+            raise ValueError(
+                f"Etapa não permitida em 'auto_run_steps': {step!r}. "
+                f"Use apenas: {', '.join(_MANUAL_AUTO_RUN_ORDER)}."
+            )
+        selected.add(step)
+    return [step for step in _MANUAL_AUTO_RUN_ORDER if step in selected]
+
+
+async def resolve_manual_job_url(url: str, settings: Settings) -> str:
+    """Resolve redirecionamentos opcionais sem descartar links colados manualmente."""
+    cleaned = _validate_manual_url(url)
+    try:
+        async with LinkResolver.from_settings(settings) as resolver:
+            resolved = await resolver.resolve(cleaned)
+            if resolved and resolved.canonical_url:
+                return resolved.canonical_url
+    except Exception:
+        pass
+    return canonicalize_url(cleaned)
+
+
+def create_manual_job(
+    repo: JobRepository,
+    *,
+    url: str,
+    raw_jd: str | None = None,
+    title: str | None = None,
+    company: str | None = None,
+    initial_status: str | None = None,
+    expires_at: str | None = None,
+    overwrite_existing: bool = False,
+) -> dict[str, Any]:
+    """Cadastra (ou atualiza com overwrite) uma vaga manualmente via API."""
+    cleaned_url = _validate_manual_url(url)
+    canonical_url = canonicalize_url(cleaned_url)
+    platform = detect_platform(canonical_url)
+    job_id = compute_job_id(canonical_url)
+
+    clean_jd = str(raw_jd).strip() if raw_jd is not None and str(raw_jd).strip() else None
+    clean_title = (
+        " ".join(str(title).split()).strip()
+        if title is not None and str(title).strip()
+        else None
+    )
+    if clean_title and len(clean_title) > 240:
+        raise ValueError("Campo 'title' deve ter no máximo 240 caracteres.")
+
+    clean_company = (
+        " ".join(str(company).split()).strip()
+        if company is not None and str(company).strip()
+        else None
+    )
+    if clean_company and len(clean_company) > 240:
+        clean_company = clean_company[:240]
+
+    clean_expires_at = _validate_expires_at(expires_at)
+
+    if initial_status is None or not str(initial_status).strip():
+        target_status = JobStatus.JD_FETCHED if clean_jd else JobStatus.NEW
+    else:
+        try:
+            target_status = JobStatus(str(initial_status).strip().upper())
+        except ValueError as exc:
+            raise ValueError(
+                f"Status inicial inválido: {initial_status!r}. "
+                "Use 'NEW', 'JD_FETCHED' ou 'TRIAGED_IN'."
+            ) from exc
+        if target_status not in _MANUAL_ALLOWED_STATUSES:
+            raise ValueError(
+                f"Status inicial não permitido para cadastro manual: {target_status.value}. "
+                "Use 'NEW', 'JD_FETCHED' ou 'TRIAGED_IN'."
+            )
+
+    if clean_jd is None and target_status != JobStatus.NEW:
+        raise ValueError(
+            "Para cadastrar diretamente em JD_FETCHED ou TRIAGED_IN, informe a descrição ('raw_jd')."
+        )
+    if target_status == JobStatus.TRIAGED_IN and not clean_title:
+        raise ValueError(
+            "Campo 'title' é obrigatório ao cadastrar diretamente como TRIAGED_IN."
+        )
+
+    existing = repo.get_job(job_id)
+    if existing is not None and not overwrite_existing:
+        dup_ref = find_possible_duplicate(repo, existing)
+        raise DuplicateJobError(
+            "Já existe uma vaga cadastrada com esta URL canônica.",
+            existing_job=serialize_job(
+                existing,
+                include_raw_jd=True,
+                possible_duplicate_of=dup_ref,
+            ),
+        )
+
+    now_iso = utcnow().isoformat()
+    if existing is None:
+        job = JobPosting(
+            id=job_id,
+            canonical_url=canonical_url,
+            source_platform=platform,
+            title=clean_title,
+            company=clean_company,
+            raw_jd=clean_jd,
+            status=target_status,
+            expires_at=clean_expires_at,
+        )
+        repo.insert_job(job)
+        created = True
+        overwritten = False
+    else:
+        next_title = clean_title if clean_title is not None else existing.title
+        next_company = clean_company if clean_company is not None else existing.company
+        next_jd = clean_jd if clean_jd is not None else existing.raw_jd
+        next_expires = (
+            clean_expires_at if clean_expires_at is not None else existing.expires_at
+        )
+        with repo._transaction() as conn:
+            conn.execute(
+                """
+                UPDATE jobs
+                   SET source_platform = ?,
+                       title           = ?,
+                       company         = ?,
+                       raw_jd          = ?,
+                       status          = ?,
+                       expires_at      = ?,
+                       last_error      = NULL,
+                       updated_at      = ?
+                 WHERE id = ?
+                """,
+                (
+                    str(platform),
+                    next_title,
+                    next_company,
+                    next_jd,
+                    target_status.value,
+                    next_expires,
+                    now_iso,
+                    job_id,
+                ),
+            )
+        created = False
+        overwritten = True
+
+    saved = repo.get_job(job_id)
+    assert saved is not None
+    dup_ref = find_possible_duplicate(repo, saved)
+    return {
+        "created": created,
+        "overwritten": overwritten,
+        "job": serialize_job(saved, include_raw_jd=True, possible_duplicate_of=dup_ref),
     }
 
 

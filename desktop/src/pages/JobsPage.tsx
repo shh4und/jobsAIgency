@@ -11,6 +11,7 @@ import {
   Globe,
   Loader2,
   Pencil,
+  Plus,
   RefreshCw,
   RotateCcw,
   Save,
@@ -20,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AddJobModal } from "../components/AddJobModal";
 import { CopyableText } from "../components/CopyableText";
 import { DuplicateBadge } from "../components/DuplicateBadge";
 import { EditorialJsonView } from "../components/EditorialJsonView";
@@ -360,6 +362,7 @@ export function JobsPage({
   const [dismissingDuplicateIds, setDismissingDuplicateIds] = useState<
     Record<string, boolean>
   >({});
+  const [addModalOpen, setAddModalOpen] = useState(false);
 
   const listScrollRef = useRef<HTMLDivElement | null>(null);
   const loadingMoreRef = useRef(false);
@@ -954,6 +957,15 @@ export function JobsPage({
               ))}
             </Select>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setAddModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-2.5 py-1.5 text-xs font-medium text-accent-fg transition-opacity hover:opacity-90"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Adicionar vaga</span>
+          </button>
 
           <button
             type="button"
@@ -1872,6 +1884,49 @@ export function JobsPage({
           ) : null}
         </div>
       </div>
+
+      <AddJobModal
+        open={addModalOpen}
+        onClose={() => setAddModalOpen(false)}
+        onCreated={(res) => {
+          setStatusFilter("ALL");
+          setPlatformFilter("all");
+          setSearchInput("");
+          setDebouncedQuery("");
+          setSelectedJobId(res.job.id);
+          setDetail(res.job);
+          setStatusDraft(res.job.status);
+          if (res.pipeline_warning) {
+            setActionFeedback({
+              kind: "err",
+              text: `Vaga salva, mas não foi possível iniciar o pipeline: ${res.pipeline_warning}`,
+            });
+          } else if (res.task) {
+            setActionFeedback({
+              kind: "ok",
+              text: `Vaga ${res.overwritten ? "atualizada" : "adicionada"} e etapa "${res.task.step}" iniciada.`,
+            });
+          } else {
+            setActionFeedback({
+              kind: "ok",
+              text: res.overwritten
+                ? "Vaga existente atualizada com os novos dados."
+                : "Vaga adicionada manualmente.",
+            });
+          }
+          onSummaryChanged();
+          void fetchBatch(0, "replace");
+        }}
+        onOpenExisting={(existingJob) => {
+          setStatusFilter("ALL");
+          setPlatformFilter("all");
+          setSearchInput("");
+          setDebouncedQuery("");
+          setSelectedJobId(existingJob.id);
+          setDetail(existingJob);
+          setStatusDraft(existingJob.status);
+        }}
+      />
     </div>
   );
 }
