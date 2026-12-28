@@ -177,6 +177,11 @@ export function listJobs(
       status: query.status,
       platform: query.platform,
       q: query.q,
+      has_pdf:
+        query.has_pdf && query.has_pdf !== "all" ? query.has_pdf : undefined,
+      tag: query.tag && query.tag !== "all" ? query.tag : undefined,
+      sort_by: query.sort_by,
+      sort_dir: query.sort_dir,
       limit: query.limit,
       offset: query.offset,
     },

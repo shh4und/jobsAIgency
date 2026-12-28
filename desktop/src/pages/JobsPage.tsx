@@ -1,6 +1,8 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Calendar,
   Check,
   Clock,
@@ -40,11 +42,15 @@ import { revealInFileManager } from "../lib/tauri";
 import {
   JOB_STATUSES,
   SOURCE_PLATFORMS,
+  type HasPdfFilter,
   type JobDetail,
   type JobRecord,
+  type JobSortBy,
   type JobStatus,
+  type JobTagFilter,
   type PipelineRunRequest,
   type PipelineStep,
+  type SortDir,
   type SourcePlatform,
   type SummaryResponse,
 } from "../lib/types";
@@ -325,6 +331,10 @@ export function JobsPage({
   const [platformFilter, setPlatformFilter] = useState<SourcePlatform | "all">(
     "all",
   );
+  const [sortBy, setSortBy] = useState<JobSortBy>("updated_at");
+  const [sortDir, setSortDir] = useState<SortDir>("desc");
+  const [hasPdfFilter, setHasPdfFilter] = useState<HasPdfFilter>("all");
+  const [tagFilter, setTagFilter] = useState<JobTagFilter>("all");
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
 
@@ -403,6 +413,10 @@ export function JobsPage({
             status: statusFilter,
             platform: platformFilter,
             q: debouncedQuery || undefined,
+            has_pdf: hasPdfFilter,
+            tag: tagFilter,
+            sort_by: sortBy,
+            sort_dir: sortDir,
             limit: BATCH_SIZE,
             offset: nextOffset,
           },
@@ -440,7 +454,15 @@ export function JobsPage({
         }
       }
     },
-    [statusFilter, platformFilter, debouncedQuery],
+    [
+      statusFilter,
+      platformFilter,
+      debouncedQuery,
+      hasPdfFilter,
+      tagFilter,
+      sortBy,
+      sortDir,
+    ],
   );
 
   useEffect(() => {
@@ -947,7 +969,7 @@ export function JobsPage({
                 setPlatformFilter(e.target.value as SourcePlatform | "all");
               }}
               aria-label="Filtrar por plataforma"
-              className="min-w-[165px] rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
+              className="min-w-[155px] rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
             >
               <option value="all">Todas plataformas</option>
               {platformOptions.map((p) => (
@@ -957,6 +979,73 @@ export function JobsPage({
               ))}
             </Select>
           </div>
+
+          {/* Sort controls */}
+          <div className="flex items-center gap-1">
+            <Select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as JobSortBy)}
+              aria-label="Ordenar por"
+              className="min-w-[138px] rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
+            >
+              <option value="updated_at">Atualização</option>
+              <option value="created_at">Criação</option>
+              <option value="title">Título (A–Z)</option>
+              <option value="source_platform">Plataforma</option>
+              <option value="match_score">Match Score</option>
+              <option value="ats_score">ATS Score</option>
+            </Select>
+            <button
+              type="button"
+              onClick={() =>
+                setSortDir((prev) => (prev === "desc" ? "asc" : "desc"))
+              }
+              aria-label="Alternar direção da ordenação"
+              title={
+                sortDir === "desc"
+                  ? "Ordem decrescente (clique para crescente)"
+                  : "Ordem crescente (clique para decrescente)"
+              }
+              className="inline-flex items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-canvas p-1.5 text-ink-secondary transition-colors hover:border-hairline-strong hover:text-ink-primary"
+            >
+              {sortDir === "desc" ? (
+                <ArrowDown className="h-3.5 w-3.5" />
+              ) : (
+                <ArrowUp className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
+
+          {/* PDF presence filter */}
+          <Select
+            value={hasPdfFilter}
+            onChange={(e) => setHasPdfFilter(e.target.value as HasPdfFilter)}
+            aria-label="Filtrar por PDF"
+            className="min-w-[110px] rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
+          >
+            <option value="all">PDF: Todos</option>
+            <option value="true">Com PDF</option>
+            <option value="false">Sem PDF</option>
+          </Select>
+
+          {/* Possible duplicate tag chip */}
+          <button
+            type="button"
+            aria-pressed={tagFilter === "possible_duplicate"}
+            onClick={() =>
+              setTagFilter((prev) =>
+                prev === "possible_duplicate" ? "all" : "possible_duplicate",
+              )
+            }
+            className={`inline-flex items-center gap-1 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              tagFilter === "possible_duplicate"
+                ? "border-status-warn/60 bg-status-warn/18 text-status-warn-fg"
+                : "border-hairline bg-canvas text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
+            }`}
+          >
+            <AlertTriangle className="h-3 w-3" />
+            <span>Possível duplicata</span>
+          </button>
 
           <button
             type="button"

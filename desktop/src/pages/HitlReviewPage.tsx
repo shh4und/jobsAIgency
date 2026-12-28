@@ -1,5 +1,7 @@
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Building2,
   Check,
   CheckCircle2,
@@ -18,10 +20,18 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DuplicateBadge } from "../components/DuplicateBadge";
 import { PdfViewer } from "../components/PdfViewer";
+import { Select } from "../components/Select";
 import { PlatformBadge, StatusBadge } from "../components/StatusBadge";
 import { ApiError, api, getJobPdfUrl } from "../lib/api";
 import { parseHitlReason } from "../lib/hitlParser";
-import type { JobDetail, JobRecord } from "../lib/types";
+import type {
+  HasPdfFilter,
+  JobDetail,
+  JobRecord,
+  JobSortBy,
+  JobTagFilter,
+  SortDir,
+} from "../lib/types";
 
 const SPLIT_STORAGE_KEY = "job-agent:hitl-split-pct";
 const MIN_SPLIT_PCT = 30;
@@ -49,6 +59,40 @@ function getInitialWorkspaceMode(): WorkspaceMode {
   return window.matchMedia("(min-width: 1280px)").matches ? "split" : "jd";
 }
 
+function compareJobs(
+  a: JobRecord,
+  b: JobRecord,
+  sortBy: JobSortBy,
+  sortDir: SortDir,
+): number {
+  const factor = sortDir === "asc" ? 1 : -1;
+  const val = (job: JobRecord): string | number | null => {
+    switch (sortBy) {
+      case "updated_at":
+        return job.updated_at || null;
+      case "created_at":
+        return job.created_at || null;
+      case "title":
+        return job.title?.trim().toLowerCase() || null;
+      case "source_platform":
+        return job.source_platform?.trim().toLowerCase() || null;
+      case "match_score":
+        return job.match_score;
+      case "ats_score":
+        return job.ats_score;
+    }
+  };
+  const va = val(a);
+  const vb = val(b);
+  if (va === null && vb === null) return 0;
+  if (va === null) return 1; // NULLS LAST
+  if (vb === null) return -1;
+  if (typeof va === "number" && typeof vb === "number") {
+    return (va - vb) * factor;
+  }
+  return String(va).localeCompare(String(vb)) * factor;
+}
+
 export interface HitlReviewPageProps {
   refreshSignal: number;
   pipelineRunning: boolean;
@@ -65,6 +109,10 @@ export function HitlReviewPage({
   onSummaryChanged,
 }: HitlReviewPageProps) {
   const [includeCvReady, setIncludeCvReady] = useState(false);
+  const [sortBy, setSortBy] = useState<JobSortBy>("updated_at");
+  const [sortDir, setSortDir] = useState<SortDir>("desc");
+  const [hasPdfFilter, setHasPdfFilter] = useState<HasPdfFilter>("all");
+  const [tagFilter, setTagFilter] = useState<JobTagFilter>("all");
   const [queue, setQueue] = useState<JobRecord[]>([]);
   const [loadingQueue, setLoadingQueue] = useState(false);
   const [queueError, setQueueError] = useState<string | null>(null);
@@ -105,18 +153,26 @@ export function HitlReviewPage({
       setLoadingQueue(true);
       setQueueError(null);
       try {
+        const sharedQuery = {
+          limit: 100,
+          sort_by: sortBy,
+          sort_dir: sortDir,
+          has_pdf: hasPdfFilter,
+          tag: tagFilter,
+        };
         const hitlRes = await api.listJobs(
-          { status: "HITL_PENDING", limit: 100 },
+          { status: "HITL_PENDING", ...sharedQuery },
           signal,
         );
         let merged = hitlRes.items;
         if (includeCvReady) {
           const cvRes = await api.listJobs(
-            { status: "CV_READY", limit: 100 },
+            { status: "CV_READY", ...sharedQuery },
             signal,
           );
           const seen = new Set(merged.map((j) => j.id));
           merged = [...merged, ...cvRes.items.filter((j) => !seen.has(j.id))];
+          merged.sort((a, b) => compareJobs(a, b, sortBy, sortDir));
         }
         setQueue(merged);
         setSelectedJobId((prev) => {
@@ -134,7 +190,7 @@ export function HitlReviewPage({
         setLoadingQueue(false);
       }
     },
-    [includeCvReady],
+    [includeCvReady, sortBy, sortDir, hasPdfFilter, tagFilter],
   );
 
   useEffect(() => {
@@ -499,6 +555,70 @@ export function HitlReviewPage({
               className="h-3.5 w-3.5"
             />
           </label>
+
+          {/* Sort controls */}
+          <div className="flex items-center gap-1">
+            <Select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as JobSortBy)}
+              aria-label="Ordenar fila HITL"
+              className="min-w-0 flex-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2 py-1 text-xs text-ink-primary focus:border-accent focus:outline-none"
+            >
+              <option value="updated_at">Atualização</option>
+              <option value="ats_score">ATS Score</option>
+              <option value="match_score">Match Score</option>
+              <option value="title">Título (A–Z)</option>
+              <option value="source_platform">Plataforma</option>
+              <option value="created_at">Criação</option>
+            </Select>
+            <button
+              type="button"
+              onClick={() =>
+                setSortDir((prev) => (prev === "desc" ? "asc" : "desc"))
+              }
+              aria-label="Alternar direção da ordenação HITL"
+              title={sortDir === "desc" ? "Decrescente" : "Crescente"}
+              className="inline-flex items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-canvas p-1.5 text-ink-secondary transition-colors hover:border-hairline-strong hover:text-ink-primary"
+            >
+              {sortDir === "desc" ? (
+                <ArrowDown className="h-3.5 w-3.5" />
+              ) : (
+                <ArrowUp className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
+
+          {/* PDF + Tag quick filters */}
+          <div className="flex items-center gap-1.5">
+            <Select
+              value={hasPdfFilter}
+              onChange={(e) => setHasPdfFilter(e.target.value as HasPdfFilter)}
+              aria-label="Filtrar fila HITL por PDF"
+              className="min-w-0 flex-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2 py-1 text-xs text-ink-primary focus:border-accent focus:outline-none"
+            >
+              <option value="all">PDF: Todos</option>
+              <option value="true">Com PDF</option>
+              <option value="false">Sem PDF</option>
+            </Select>
+            <button
+              type="button"
+              aria-pressed={tagFilter === "possible_duplicate"}
+              onClick={() =>
+                setTagFilter((prev) =>
+                  prev === "possible_duplicate" ? "all" : "possible_duplicate",
+                )
+              }
+              title="Filtrar apenas possíveis duplicatas"
+              className={`inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border px-2 py-1 text-xs font-medium transition-colors ${
+                tagFilter === "possible_duplicate"
+                  ? "border-status-warn/60 bg-status-warn/18 text-status-warn-fg"
+                  : "border-hairline bg-canvas text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
+              }`}
+            >
+              <AlertTriangle className="h-3 w-3" />
+              <span>Duplicatas</span>
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto">

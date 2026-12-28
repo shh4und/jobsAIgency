@@ -265,16 +265,105 @@ def serialize_job(
     return data
 
 
-def list_jobs_filtered(
-    repo: JobRepository,
+_ALLOWED_SORT_BY: frozenset[str] = frozenset(
+    {
+        "updated_at",
+        "created_at",
+        "title",
+        "source_platform",
+        "match_score",
+        "ats_score",
+    }
+)
+_ALLOWED_SORT_DIR: frozenset[str] = frozenset({"desc", "asc"})
+_ALLOWED_HAS_PDF: frozenset[str] = frozenset({"all", "true", "false"})
+_ALLOWED_JOB_TAGS: frozenset[str] = frozenset({"all", "possible_duplicate"})
+
+
+def _build_jobs_order_by(sort_by: str | None, sort_dir: str | None) -> tuple[str, str, str]:
+    clean_sort = (sort_by or "updated_at").strip().lower()
+    if clean_sort not in _ALLOWED_SORT_BY:
+        raise ValueError(
+            f"Parâmetro 'sort_by' inválido: {sort_by!r}. "
+            f"Use um de: {', '.join(sorted(_ALLOWED_SORT_BY))}."
+        )
+    clean_dir = (sort_dir or "desc").strip().lower()
+    if clean_dir not in _ALLOWED_SORT_DIR:
+        raise ValueError(
+            f"Parâmetro 'sort_dir' inválido: {sort_dir!r}. Use 'asc' ou 'desc'."
+        )
+    dir_sql = "ASC" if clean_dir == "asc" else "DESC"
+    if clean_sort == "updated_at":
+        order_sql = (
+            f"CASE WHEN updated_at IS NULL THEN 1 ELSE 0 END ASC, "
+            f"updated_at {dir_sql}, created_at {dir_sql}"
+        )
+    elif clean_sort == "created_at":
+        order_sql = (
+            f"CASE WHEN created_at IS NULL THEN 1 ELSE 0 END ASC, "
+            f"created_at {dir_sql}, updated_at {dir_sql}"
+        )
+    elif clean_sort == "title":
+        order_sql = (
+            f"CASE WHEN title IS NULL OR TRIM(title) = '' THEN 1 ELSE 0 END ASC, "
+            f"LOWER(title) {dir_sql}, updated_at DESC, created_at DESC"
+        )
+    elif clean_sort == "source_platform":
+        order_sql = (
+            f"CASE WHEN source_platform IS NULL OR TRIM(source_platform) = '' THEN 1 ELSE 0 END ASC, "
+            f"LOWER(source_platform) {dir_sql}, updated_at DESC, created_at DESC"
+        )
+    elif clean_sort == "match_score":
+        order_sql = (
+            f"CASE WHEN match_score IS NULL THEN 1 ELSE 0 END ASC, "
+            f"match_score {dir_sql}, updated_at DESC, created_at DESC"
+        )
+    else:  # ats_score
+        order_sql = (
+            f"CASE WHEN ats_score IS NULL THEN 1 ELSE 0 END ASC, "
+            f"ats_score {dir_sql}, updated_at DESC, created_at DESC"
+        )
+    return clean_sort, clean_dir, order_sql
+
+
+def _normalize_has_pdf_filter(has_pdf: str | bool | None) -> str:
+    if has_pdf is None:
+        return "all"
+    if isinstance(has_pdf, bool):
+        return "true" if has_pdf else "false"
+    cleaned = str(has_pdf).strip().lower()
+    if not cleaned:
+        return "all"
+    if cleaned not in _ALLOWED_HAS_PDF:
+        raise ValueError(
+            f"Parâmetro 'has_pdf' inválido: {has_pdf!r}. Use 'all', 'true' ou 'false'."
+        )
+    return cleaned
+
+
+def _normalize_tag_filter(tag: str | None) -> str:
+    if tag is None:
+        return "all"
+    cleaned = str(tag).strip().lower()
+    if not cleaned:
+        return "all"
+    if cleaned not in _ALLOWED_JOB_TAGS:
+        raise ValueError(
+            f"Parâmetro 'tag' inválido: {tag!r}. Use 'all' ou 'possible_duplicate'."
+        )
+    return cleaned
+
+
+def _query_filtered_jobs_sql(
     *,
     status: str | None = None,
     platform: str | None = None,
     query: str | None = None,
-    limit: int = 50,
-    offset: int = 0,
-) -> dict[str, Any]:
-    """Lista vagas com filtros de status, plataforma, busca textual e paginação."""
+    has_pdf: str | bool | None = None,
+    tag: str | None = None,
+    sort_by: str | None = None,
+    sort_dir: str | None = None,
+) -> tuple[str, list[Any], str, str, str]:
     clauses: list[str] = []
     params: list[Any] = []
 
@@ -293,22 +382,94 @@ def list_jobs_filtered(
         clauses.append("(title LIKE ? OR company LIKE ? OR canonical_url LIKE ?)")
         params.extend([needle, needle, needle])
 
-    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    total_row = repo.conn.execute(
-        f"SELECT COUNT(*) AS n FROM jobs {where_sql}",
-        params,
-    ).fetchone()
-    total = int(total_row["n"]) if total_row else 0
+    pdf_filter = _normalize_has_pdf_filter(has_pdf)
+    tag_filter = _normalize_tag_filter(tag)
+    _, _, order_sql = _build_jobs_order_by(sort_by, sort_dir)
 
-    rows = repo.conn.execute(
-        f"SELECT {_COLUMNS} FROM jobs {where_sql} "
-        "ORDER BY updated_at DESC, created_at DESC LIMIT ? OFFSET ?",
-        [*params, max(1, min(limit, 500)), max(0, offset)],
+    if pdf_filter == "true":
+        clauses.append("pdf_path IS NOT NULL AND TRIM(pdf_path) != ''")
+    if tag_filter == "possible_duplicate":
+        clauses.append("COALESCE(duplicate_dismissed, 0) = 0")
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return where_sql, params, order_sql, pdf_filter, tag_filter
+
+
+def list_jobs_filtered(
+    repo: JobRepository,
+    *,
+    status: str | None = None,
+    platform: str | None = None,
+    query: str | None = None,
+    has_pdf: str | bool | None = None,
+    tag: str | None = None,
+    sort_by: str | None = None,
+    sort_dir: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Lista vagas com filtros avançados, ordenação por allowlist (NULLS LAST) e paginação."""
+    where_sql, params, order_sql, pdf_filter, tag_filter = _query_filtered_jobs_sql(
+        status=status,
+        platform=platform,
+        query=query,
+        has_pdf=has_pdf,
+        tag=tag,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+    )
+    clamped_limit = max(1, min(limit, 500))
+    clamped_offset = max(0, offset)
+    needs_python_filter = pdf_filter != "all" or tag_filter != "all"
+
+    if not needs_python_filter:
+        total_row = repo.conn.execute(
+            f"SELECT COUNT(*) AS n FROM jobs {where_sql}",
+            params,
+        ).fetchone()
+        total = int(total_row["n"]) if total_row else 0
+
+        rows = repo.conn.execute(
+            f"SELECT {_COLUMNS} FROM jobs {where_sql} "
+            f"ORDER BY {order_sql} LIMIT ? OFFSET ?",
+            [*params, clamped_limit, clamped_offset],
+        ).fetchall()
+        dup_index = _build_duplicate_index(repo) if rows else {}
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            job = _row_to_job(row)
+            if job.duplicate_dismissed:
+                dup_ref = None
+            else:
+                dup_key = _duplicate_key(job.company, job.title)
+                dup_ref = (
+                    _pick_best_duplicate(job.id, dup_index[dup_key])
+                    if dup_key is not None and dup_key in dup_index
+                    else None
+                )
+            items.append(serialize_job(job, possible_duplicate_of=dup_ref))
+        return {
+            "items": items,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        }
+
+    # Filtragem em Python antes da paginação para consistência exata com has_pdf em disco e F2
+    all_rows = repo.conn.execute(
+        f"SELECT {_COLUMNS} FROM jobs {where_sql} ORDER BY {order_sql}",
+        params,
     ).fetchall()
-    dup_index = _build_duplicate_index(repo) if rows else {}
-    items: list[dict[str, Any]] = []
-    for row in rows:
+    dup_index = _build_duplicate_index(repo) if all_rows else {}
+    matched_serialized: list[dict[str, Any]] = []
+    for row in all_rows:
         job = _row_to_job(row)
+        pdf_exists = bool(job.pdf_path and job.pdf_path.is_file())
+        if pdf_filter == "true" and not pdf_exists:
+            continue
+        if pdf_filter == "false" and pdf_exists:
+            continue
+
         if job.duplicate_dismissed:
             dup_ref = None
         else:
@@ -318,9 +479,14 @@ def list_jobs_filtered(
                 if dup_key is not None and dup_key in dup_index
                 else None
             )
-        items.append(serialize_job(job, possible_duplicate_of=dup_ref))
+        if tag_filter == "possible_duplicate" and dup_ref is None:
+            continue
+        matched_serialized.append(serialize_job(job, possible_duplicate_of=dup_ref))
+
+    total = len(matched_serialized)
+    page_items = matched_serialized[clamped_offset : clamped_offset + clamped_limit]
     return {
-        "items": items,
+        "items": page_items,
         "total": total,
         "limit": limit,
         "offset": offset,

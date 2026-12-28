@@ -138,10 +138,26 @@ export interface JobDetail extends JobRecord {
   raw_jd: string | null;
 }
 
+export type JobSortBy =
+  | "updated_at"
+  | "created_at"
+  | "title"
+  | "source_platform"
+  | "match_score"
+  | "ats_score";
+
+export type SortDir = "desc" | "asc";
+export type HasPdfFilter = "all" | "true" | "false";
+export type JobTagFilter = "all" | "possible_duplicate";
+
 export interface JobListQuery {
   status?: JobStatus | "ALL";
   platform?: SourcePlatform | "all";
   q?: string;
+  has_pdf?: HasPdfFilter;
+  tag?: JobTagFilter;
+  sort_by?: JobSortBy;
+  sort_dir?: SortDir;
   limit?: number;
   offset?: number;
 }

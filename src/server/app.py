@@ -118,6 +118,10 @@ def create_app(
                     status=qp.get("status"),
                     platform=qp.get("platform"),
                     query=qp.get("q"),
+                    has_pdf=qp.get("has_pdf"),
+                    tag=qp.get("tag"),
+                    sort_by=qp.get("sort_by"),
+                    sort_dir=qp.get("sort_dir"),
                     limit=limit,
                     offset=offset,
                 )
