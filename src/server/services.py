@@ -28,6 +28,7 @@ from src.config import (
     SourcePlatform,
     get_settings,
     load_candidate_profile,
+    normalize_platform,
     utcnow,
 )
 from src.db import _COLUMNS, JobRepository, _extract_tokens_and_cost, _row_to_job
@@ -232,7 +233,7 @@ def serialize_job(
     data: dict[str, Any] = {
         "id": job.id,
         "canonical_url": job.canonical_url,
-        "source_platform": job.source_platform.value,
+        "source_platform": str(job.source_platform),
         "title": job.title,
         "company": job.company,
         "status": job.status.value,
@@ -280,9 +281,9 @@ def list_jobs_filtered(
         params.append(parsed_status.value)
 
     if platform and platform.strip().lower() != "all":
-        parsed_platform = SourcePlatform(platform.strip().lower())
+        parsed_platform = str(normalize_platform(platform))
         clauses.append("source_platform = ?")
-        params.append(parsed_platform.value)
+        params.append(parsed_platform)
 
     if query and query.strip():
         needle = f"%{query.strip()}%"

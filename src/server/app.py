@@ -96,6 +96,12 @@ def create_app(
         data["max_daily_applications"] = settings.MAX_DAILY_APPLICATIONS
         return JSONResponse(data)
 
+    async def list_platforms(_request: Request) -> JSONResponse:
+        settings = settings_provider()
+        with JobRepository(settings.DB_PATH) as repo:
+            items = repo.list_platforms()
+        return JSONResponse({"items": items})
+
     async def list_jobs(request: Request) -> JSONResponse:
         settings = settings_provider()
         qp = request.query_params
@@ -614,6 +620,7 @@ def create_app(
     routes = [
         Route("/api/health", health, methods=["GET"]),
         Route("/api/summary", summary, methods=["GET"]),
+        Route("/api/platforms", list_platforms, methods=["GET"]),
         Route("/api/jobs", list_jobs, methods=["GET"]),
         Route("/api/jobs/{job_id:str}", get_job_detail, methods=["GET"]),
         Route("/api/jobs/{job_id:str}", patch_job_detail, methods=["PATCH"]),

@@ -311,6 +311,80 @@ class SourcePlatform(StrEnum):
     OTHER = "other"
 
 
+_CORE_PLATFORMS: dict[str, SourcePlatform] = {p.value: p for p in SourcePlatform}
+_PLATFORM_SLUG_CLEAN_RE = re.compile(r"[^a-z0-9_-]+")
+
+PLATFORM_DISPLAY_LABELS: dict[str, str] = {
+    "linkedin": "LinkedIn",
+    "glassdoor": "Glassdoor",
+    "indeed": "Indeed",
+    "gupy": "Gupy",
+    "nerdin": "Nerdin",
+    "greenhouse": "Greenhouse",
+    "workable": "Workable",
+    "ashby": "Ashby",
+    "lever": "Lever",
+    "workday": "Workday",
+    "bamboohr": "BambooHR",
+    "smartrecruiters": "SmartRecruiters",
+    "recruitee": "Recruitee",
+    "breezy": "Breezy HR",
+    "geekhunter": "GeekHunter",
+    "inhire": "InHire",
+    "solides": "Sólides",
+    "catho": "Catho",
+    "infojobs": "InfoJobs",
+    "jobbol": "Jobbol",
+    "pandape": "Pandapé",
+    "workatastartup": "Work at a Startup",
+    "vagas": "Vagas.com",
+    "programathor": "ProgramaThor",
+    "trampos": "Trampos",
+    "coodesh": "Coodesh",
+    "revelo": "Revelo",
+    "remotar": "Remotar",
+    "kenoby": "Kenoby",
+    "compleo": "Compleo",
+    "abler": "Abler",
+    "quickin": "Quickin",
+    "empregos": "Empregos.com.br",
+    "bairesdev": "BairesDev",
+    "wellfound": "Wellfound",
+    "github": "GitHub",
+    "zendesk": "Zendesk",
+    "starred": "Starred",
+    "other": "Outro",
+}
+
+
+def normalize_platform(value: Any) -> str:
+    """Normaliza o identificador de plataforma para slug lowercase (fallback ``'other'``).
+
+    Retorna membro :class:`SourcePlatform` quando corresponder a uma plataforma core
+    (preservando retrocompatibilidade com ``StrEnum``) e ``str`` normalizada para
+    plataformas dinâmicas.
+    """
+    if isinstance(value, SourcePlatform):
+        return value
+    raw = str(value or "").strip().lower()
+    if not raw:
+        return SourcePlatform.OTHER
+    slug = _PLATFORM_SLUG_CLEAN_RE.sub("_", raw).strip("_-")
+    if not slug:
+        return SourcePlatform.OTHER
+    core = _CORE_PLATFORMS.get(slug)
+    return core if core is not None else slug
+
+
+def format_platform_label(platform: str) -> str:
+    """Retorna rótulo amigável para exibição de uma plataforma dinâmica."""
+    slug = str(normalize_platform(platform))
+    if slug in PLATFORM_DISPLAY_LABELS:
+        return PLATFORM_DISPLAY_LABELS[slug]
+    words = [w for w in re.split(r"[_-]+", slug) if w]
+    return " ".join(w.capitalize() for w in words) if words else "Outro"
+
+
 def utcnow() -> datetime:
     return datetime.now(UTC)
 
@@ -330,7 +404,7 @@ class JobPosting(BaseModel):
 
     id: str = Field(description="SHA-256 hex da canonical_url", min_length=64, max_length=64)
     canonical_url: str = Field(min_length=1)
-    source_platform: SourcePlatform = SourcePlatform.OTHER
+    source_platform: SourcePlatform | str = SourcePlatform.OTHER
     title: str | None = None
     company: str | None = None
     raw_jd: str | None = None
@@ -351,6 +425,11 @@ class JobPosting(BaseModel):
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime | None = None
     last_error: str | None = None
+
+    @field_validator("source_platform", mode="before")
+    @classmethod
+    def _normalize_source_platform(cls, value: Any) -> str:
+        return normalize_platform(value)
 
     @model_validator(mode="before")
     @classmethod

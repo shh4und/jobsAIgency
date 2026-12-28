@@ -352,7 +352,7 @@ async def _process_message(
             report.jobs_inserted += len(inserted)
             report.jobs_duplicated += len(jobs) - len(inserted)
             for job in inserted:
-                key = job.source_platform.value
+                key = str(job.source_platform)
                 report.inserted_by_platform[key] = report.inserted_by_platform.get(key, 0) + 1
 
             should_mark = not result.all_failed

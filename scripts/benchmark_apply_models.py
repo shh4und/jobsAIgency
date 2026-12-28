@@ -1719,7 +1719,7 @@ async def execute_single_run(
 
         job = JobPosting(
             canonical_url=target_url,
-            source_platform=SourcePlatform(spec.source_platform),
+            source_platform=spec.source_platform,
             title=spec.title,
             company=spec.company,
             status=JobStatus.CV_READY,

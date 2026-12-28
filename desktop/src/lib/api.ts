@@ -21,6 +21,7 @@ import type {
   PipelineCancelResponse,
   PipelineRunRequest,
   PipelineStatusResponse,
+  PlatformsResponse,
   PublicSettings,
   ReexportJobPdfResponse,
   RestartServiceResponse,
@@ -151,6 +152,12 @@ export function getHealth(signal?: AbortSignal): Promise<HealthResponse> {
 
 export function getSummary(signal?: AbortSignal): Promise<SummaryResponse> {
   return apiRequest<SummaryResponse>("/api/summary", { signal });
+}
+
+export function getPlatforms(
+  signal?: AbortSignal,
+): Promise<PlatformsResponse> {
+  return apiRequest<PlatformsResponse>("/api/platforms", { signal });
 }
 
 // ---------------------------------------------------------------------------
@@ -603,6 +610,7 @@ export const api = {
   baseUrl: API_BASE_URL,
   getHealth,
   getSummary,
+  getPlatforms,
   listJobs,
   getJobDetail,
   updateJobDetails,

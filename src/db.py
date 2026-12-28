@@ -24,7 +24,14 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, Self
 
-from src.config import JobPosting, JobStatus, SourcePlatform, utcnow
+from src.config import (
+    JobPosting,
+    JobStatus,
+    SourcePlatform,
+    format_platform_label,
+    normalize_platform,
+    utcnow,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -426,6 +433,44 @@ def _migrate_jobs_table(conn: sqlite3.Connection) -> None:
         raise
 
 
+def _backfill_other_platforms(conn: sqlite3.Connection) -> int:
+    """Recalcula ``source_platform`` para vagas marcadas como ``'other'`` usando a URL canônica."""
+    rows = conn.execute(
+        "SELECT id, canonical_url FROM jobs "
+        "WHERE source_platform IS NULL OR trim(source_platform) = '' OR lower(source_platform) = 'other'"
+    ).fetchall()
+    if not rows:
+        return 0
+
+    from src.ingestion.link_resolver import detect_platform
+
+    updates: list[tuple[str, str]] = []
+    for row in rows:
+        detected = str(detect_platform(str(row["canonical_url"] or "")))
+        if detected and detected != SourcePlatform.OTHER.value:
+            updates.append((detected, str(row["id"])))
+
+    if not updates:
+        return 0
+
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.executemany(
+            "UPDATE jobs SET source_platform = ? WHERE id = ?",
+            updates,
+        )
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+    logger.info(
+        "backfill de source_platform concluído",
+        extra={"updated_count": len(updates), "checked_other_count": len(rows)},
+    )
+    return len(updates)
+
+
 class JobRepository:
     """Repositório de vagas sobre ``sqlite3`` nativo.
 
@@ -455,6 +500,7 @@ class JobRepository:
             _migrate_jobs_table(conn)
         else:
             conn.executescript(_SCHEMA)
+        _backfill_other_platforms(conn)
         self._fts5_enabled = _ensure_form_questions_schema(conn)
         _ensure_llm_usage_schema(conn)
         self._conn = conn
@@ -1173,7 +1219,32 @@ class JobRepository:
             "avg_match_score": avg_match,
             "avg_ats_score": avg_ats,
             "pending_questions": q_counts.get("PENDING", 0),
+            "platforms": self.list_platforms(),
         }
+
+    def list_platforms(self) -> list[dict[str, Any]]:
+        """Retorna plataformas presentes no banco com contagem decrescente e rótulo amigável."""
+        rows = self.conn.execute(
+            """
+            SELECT source_platform, COUNT(*) AS n
+              FROM jobs
+             GROUP BY source_platform
+             ORDER BY n DESC, source_platform ASC
+            """
+        ).fetchall()
+        merged: dict[str, int] = {}
+        for row in rows:
+            slug = str(normalize_platform(row["source_platform"]))
+            merged[slug] = merged.get(slug, 0) + int(row["n"])
+        items = [
+            {
+                "id": slug,
+                "label": format_platform_label(slug),
+                "count": count,
+            }
+            for slug, count in sorted(merged.items(), key=lambda kv: (-kv[1], kv[0]))
+        ]
+        return items
 
     # ------------------------------------------------------------------ #
     # Memória de perguntas abertas (form_questions)
@@ -2202,7 +2273,7 @@ def _job_to_row(job: JobPosting) -> tuple[object, ...]:
     return (
         job.id,
         job.canonical_url,
-        job.source_platform.value,
+        str(normalize_platform(job.source_platform)),
         job.title,
         job.company,
         job.raw_jd,
@@ -2248,7 +2319,7 @@ def _row_to_job(row: sqlite3.Row) -> JobPosting:
     return JobPosting(
         id=row["id"],
         canonical_url=row["canonical_url"],
-        source_platform=SourcePlatform(row["source_platform"]),
+        source_platform=normalize_platform(row["source_platform"]),
         title=row["title"],
         company=row["company"],
         raw_jd=row["raw_jd"],

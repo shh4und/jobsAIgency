@@ -233,7 +233,7 @@ class TestJobDatesAndMigration(unittest.TestCase):
                 (
                     job.id,
                     job.canonical_url,
-                    job.source_platform.value,
+                    str(job.source_platform),
                     job.title,
                     job.company,
                     JobStatus.NEW.value,

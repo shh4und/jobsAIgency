@@ -28,9 +28,9 @@ import { PdfViewer } from "../components/PdfViewer";
 import { Select } from "../components/Select";
 import {
   JOB_STATUS_META,
-  PLATFORM_LABELS,
   PlatformBadge,
   StatusBadge,
+  getPlatformLabel,
 } from "../components/StatusBadge";
 import { ApiError, api, getJobPdfUrl } from "../lib/api";
 import { parseJobError } from "../lib/errorParser";
@@ -875,6 +875,32 @@ export function JobsPage({
     [detail?.expires_at],
   );
 
+  const platformOptions = useMemo(() => {
+    const dynamic = summary?.platforms;
+    const base =
+      dynamic && dynamic.length > 0
+        ? dynamic
+        : SOURCE_PLATFORMS.map((id) => ({
+            id,
+            label: getPlatformLabel(id),
+            count: null as number | null,
+          }));
+    if (
+      platformFilter !== "all" &&
+      !base.some((item) => item.id === platformFilter)
+    ) {
+      return [
+        ...base,
+        {
+          id: platformFilter,
+          label: getPlatformLabel(platformFilter),
+          count: null as number | null,
+        },
+      ];
+    }
+    return base;
+  }, [summary?.platforms, platformFilter]);
+
   const pdfCacheKey = detail
     ? pdfRefreshNonce > 0
       ? `${detail.updated_at}-${pdfRefreshNonce}`
@@ -921,9 +947,9 @@ export function JobsPage({
               className="min-w-[165px] rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
             >
               <option value="all">Todas plataformas</option>
-              {SOURCE_PLATFORMS.map((p) => (
-                <option key={p} value={p}>
-                  {PLATFORM_LABELS[p]}
+              {platformOptions.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.count !== null ? `${p.label} (${p.count})` : p.label}
                 </option>
               ))}
             </Select>
@@ -1110,7 +1136,7 @@ export function JobsPage({
                             ·
                           </span>
                           <span className="shrink-0 text-xs text-ink-meta">
-                            {PLATFORM_LABELS[job.source_platform] ?? job.source_platform}
+                            {getPlatformLabel(job.source_platform)}
                           </span>
                         </div>
 

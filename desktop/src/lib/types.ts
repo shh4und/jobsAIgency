@@ -31,7 +31,17 @@ export const SOURCE_PLATFORMS = [
   "other",
 ] as const;
 
-export type SourcePlatform = (typeof SOURCE_PLATFORMS)[number];
+export type SourcePlatform = string;
+
+export interface PlatformCount {
+  id: SourcePlatform;
+  label: string;
+  count: number;
+}
+
+export interface PlatformsResponse {
+  items: PlatformCount[];
+}
 
 export const PIPELINE_STEPS = [
   "ingest",
@@ -73,6 +83,7 @@ export interface PipelineSummary {
   avg_match_score: number | null;
   avg_ats_score: number | null;
   pending_questions?: number;
+  platforms?: PlatformCount[];
   max_daily_applications?: number;
 }
 
