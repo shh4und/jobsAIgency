@@ -464,7 +464,7 @@ class PersonalInfo(_StrictModel):
     pronouns: str | None = None
     cpf: str | None = Field(
         default=None,
-        description="CPF brasileiro (11 dígitos, ex.: 123.456.789-00 ou 12345678900)",
+        description="CPF brasileiro (11 caracteres alfanuméricos, ex.: 123.456.789-00 ou 12A.456.B89-00)",
     )
     national_id: str | None = Field(
         default=None,
@@ -485,10 +485,12 @@ class PersonalInfo(_StrictModel):
         cleaned = value.strip()
         if not cleaned:
             return None
-        digits = re.sub(r"\D", "", cleaned)
-        if len(digits) != 11:
-            raise ValueError("personal.cpf deve conter exatamente 11 dígitos")
-        return f"{digits[:3]}.{digits[3:6]}.{digits[6:9]}-{digits[9:]}"
+        compact = re.sub(r"[\s.\-/]+", "", cleaned).upper()
+        if not re.fullmatch(r"[A-Z0-9]{11}", compact):
+            raise ValueError(
+                "personal.cpf deve conter exatamente 11 caracteres alfanuméricos (letras e/ou dígitos)"
+            )
+        return f"{compact[:3]}.{compact[3:6]}.{compact[6:9]}-{compact[9:]}"
 
     @field_validator("national_id", mode="before")
     @classmethod

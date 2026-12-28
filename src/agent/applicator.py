@@ -2256,11 +2256,12 @@ def _format_profile_hints(
 
     pers = profile.personal
     if pers.cpf:
-        cpf_digits = re.sub(r"\D", "", pers.cpf)
+        cpf_unmasked = re.sub(r"[^A-Za-z0-9]", "", pers.cpf)
+        unmasked_label = "apenas dígitos" if cpf_unmasked.isdigit() else "sem máscara"
         lines.append(
-            f"- Documento / CPF (`personal.cpf`): {pers.cpf} (apenas dígitos: {cpf_digits}) — "
+            f"- Documento / CPF (`personal.cpf`): {pers.cpf} ({unmasked_label}: {cpf_unmasked}) — "
             "use em campos de 'CPF' ou 'Documento' (candidatos brasileiros) sem acionar HITL, "
-            "respeitando se o campo aceita máscara ou apenas números."
+            "respeitando se o campo aceita máscara ou apenas caracteres sem pontuação."
         )
     else:
         lines.append(
