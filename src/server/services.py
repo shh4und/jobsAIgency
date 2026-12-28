@@ -747,6 +747,134 @@ def update_job_status(
     }
 
 
+def _resolve_matching_job_ids(
+    repo: JobRepository,
+    *,
+    filters: dict[str, Any] | None = None,
+    exclude_ids: list[str] | None = None,
+) -> list[str]:
+    flt = filters or {}
+    where_sql, params, order_sql, pdf_filter, tag_filter = _query_filtered_jobs_sql(
+        status=flt.get("status"),
+        platform=flt.get("platform"),
+        query=flt.get("q") or flt.get("query"),
+        has_pdf=flt.get("has_pdf"),
+        tag=flt.get("tag"),
+        sort_by=flt.get("sort_by"),
+        sort_dir=flt.get("sort_dir"),
+    )
+    excluded = {str(x).strip() for x in (exclude_ids or []) if str(x).strip()}
+    rows = repo.conn.execute(
+        f"SELECT {_COLUMNS} FROM jobs {where_sql} ORDER BY {order_sql}",
+        params,
+    ).fetchall()
+    dup_index = (
+        _build_duplicate_index(repo)
+        if tag_filter == "possible_duplicate" and rows
+        else {}
+    )
+    ids: list[str] = []
+    for row in rows:
+        job = _row_to_job(row)
+        if job.id in excluded:
+            continue
+        if pdf_filter != "all":
+            pdf_exists = bool(job.pdf_path and job.pdf_path.is_file())
+            if pdf_filter == "true" and not pdf_exists:
+                continue
+            if pdf_filter == "false" and pdf_exists:
+                continue
+        if tag_filter == "possible_duplicate":
+            if job.duplicate_dismissed:
+                continue
+            dup_key = _duplicate_key(job.company, job.title)
+            dup_ref = (
+                _pick_best_duplicate(job.id, dup_index[dup_key])
+                if dup_key is not None and dup_key in dup_index
+                else None
+            )
+            if dup_ref is None:
+                continue
+        ids.append(job.id)
+    return ids
+
+
+def bulk_update_job_status(
+    repo: JobRepository,
+    *,
+    status: str,
+    job_ids: list[str] | None = None,
+    select_all_matching: bool = False,
+    filters: dict[str, Any] | None = None,
+    exclude_ids: list[str] | None = None,
+    notes: str = "",
+) -> dict[str, Any]:
+    """Atualiza status de múltiplas vagas respeitando guardrails item a item."""
+    if not status or not str(status).strip():
+        raise ValueError("Campo 'status' é obrigatório.")
+    target_status = JobStatus(str(status).strip().upper())
+
+    if select_all_matching:
+        if filters is not None and not isinstance(filters, dict):
+            raise ValueError("Campo 'filters' deve ser um objeto JSON.")
+        if exclude_ids is not None and not isinstance(exclude_ids, list):
+            raise ValueError("Campo 'exclude_ids' deve ser uma lista.")
+        target_ids = _resolve_matching_job_ids(
+            repo,
+            filters=filters,
+            exclude_ids=exclude_ids,
+        )
+    else:
+        if not isinstance(job_ids, list):
+            raise ValueError(
+                "Informe 'job_ids' (lista) ou 'select_all_matching: true'."
+            )
+        seen: set[str] = set()
+        target_ids = []
+        for raw_id in job_ids:
+            clean_id = str(raw_id or "").strip()
+            if clean_id and clean_id not in seen:
+                seen.add(clean_id)
+                target_ids.append(clean_id)
+
+    if not target_ids:
+        raise ValueError("Nenhuma vaga selecionada para atualização em massa.")
+
+    updated_ids: list[str] = []
+    failed: list[dict[str, Any]] = []
+    for job_id in target_ids:
+        existing = repo.get_job(job_id)
+        if existing is None:
+            failed.append(
+                {
+                    "id": job_id,
+                    "title": None,
+                    "reason": f"Vaga não encontrada: {job_id}",
+                }
+            )
+            continue
+        try:
+            update_job_status(repo, job_id, target_status.value, notes=notes)
+            updated_ids.append(job_id)
+        except ValueError as exc:
+            failed.append(
+                {
+                    "id": job_id,
+                    "title": existing.title,
+                    "reason": str(exc),
+                }
+            )
+
+    return {
+        "status": target_status.value,
+        "requested_count": len(target_ids),
+        "updated_count": len(updated_ids),
+        "failed_count": len(failed),
+        "updated_ids": updated_ids,
+        "failed": failed,
+    }
+
+
 def update_job_metadata(
     repo: JobRepository,
     job_id: str,

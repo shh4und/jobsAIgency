@@ -3,6 +3,8 @@ import type {
   ApiErrorBody,
   BrowserLaunchRequest,
   BrowserLaunchResponse,
+  BulkUpdateJobStatusRequest,
+  BulkUpdateJobStatusResponse,
   CandidateProfile,
   CostGroupBy,
   CostsSummaryResponse,
@@ -221,6 +223,17 @@ export function updateJobStatus(
       signal,
     },
   );
+}
+
+export function bulkUpdateJobStatus(
+  payload: BulkUpdateJobStatusRequest,
+  signal?: AbortSignal,
+): Promise<BulkUpdateJobStatusResponse> {
+  return apiRequest<BulkUpdateJobStatusResponse>("/api/jobs/bulk-status", {
+    method: "POST",
+    body: payload,
+    signal,
+  });
 }
 
 export function updateJobDetails(
@@ -634,6 +647,7 @@ export const api = {
   createManualJob,
   updateJobDetails,
   updateJobStatus,
+  bulkUpdateJobStatus,
   dismissJobDuplicate,
   getJobPdfUrl,
   fetchJobPdfBlob,

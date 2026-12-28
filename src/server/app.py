@@ -25,6 +25,7 @@ from src.server.events import EventHub
 from src.server.runner import PipelineConflictError, PipelineRunner
 from src.server.services import (
     DuplicateJobError,
+    bulk_update_job_status,
     check_services_health,
     create_manual_job,
     dismiss_job_duplicate,
@@ -250,6 +251,41 @@ def create_app(
         event_hub.publish(
             "db_updated",
             {"job_id": job_id, "status": status.upper(), "summary": db_summary},
+        )
+        return JSONResponse(result)
+
+    async def post_bulk_job_status(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        try:
+            body = await _read_json_body(request)
+            status = str(body.get("status", "")).strip()
+            if not status:
+                return _json_error("Campo 'status' é obrigatório.", status_code=400)
+            notes = str(body.get("notes", ""))
+            select_all_matching = bool(body.get("select_all_matching", False))
+            with JobRepository(settings.DB_PATH) as repo:
+                result = bulk_update_job_status(
+                    repo,
+                    status=status,
+                    job_ids=body.get("job_ids"),
+                    select_all_matching=select_all_matching,
+                    filters=body.get("filters"),
+                    exclude_ids=body.get("exclude_ids"),
+                    notes=notes,
+                )
+                db_summary = repo.get_pipeline_summary()
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+        event_hub.publish(
+            "db_updated",
+            {
+                "action": "bulk_status",
+                "status": result["status"],
+                "updated_count": result["updated_count"],
+                "failed_count": result["failed_count"],
+                "summary": db_summary,
+            },
         )
         return JSONResponse(result)
 
@@ -694,6 +730,7 @@ def create_app(
         Route("/api/platforms", list_platforms, methods=["GET"]),
         Route("/api/jobs", list_jobs, methods=["GET"]),
         Route("/api/jobs", post_create_job, methods=["POST"]),
+        Route("/api/jobs/bulk-status", post_bulk_job_status, methods=["POST"]),
         Route("/api/jobs/{job_id:str}", get_job_detail, methods=["GET"]),
         Route("/api/jobs/{job_id:str}", patch_job_detail, methods=["PATCH"]),
         Route("/api/jobs/{job_id:str}/status", post_job_status, methods=["POST"]),

@@ -42,6 +42,7 @@ import { revealInFileManager } from "../lib/tauri";
 import {
   JOB_STATUSES,
   SOURCE_PLATFORMS,
+  type BulkUpdateJobStatusResponse,
   type HasPdfFilter,
   type JobDetail,
   type JobRecord,
@@ -374,7 +375,22 @@ export function JobsPage({
   >({});
   const [addModalOpen, setAddModalOpen] = useState(false);
 
+  // Bulk selection state (F4)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [selectAllMatching, setSelectAllMatching] = useState(false);
+  const [excludedIds, setExcludedIds] = useState<Set<string>>(() => new Set());
+  const [bulkStatusTarget, setBulkStatusTarget] =
+    useState<JobStatus>("TRIAGED_OUT");
+  const [bulkNotes, setBulkNotes] = useState("");
+  const [bulkSubmitting, setBulkSubmitting] = useState(false);
+  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
+  const [bulkSummary, setBulkSummary] =
+    useState<BulkUpdateJobStatusResponse | null>(null);
+  const [bulkError, setBulkError] = useState<string | null>(null);
+
   const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
+  const lastClickedIndexRef = useRef<number | null>(null);
   const loadingMoreRef = useRef(false);
   const prevDetailRef = useRef<{ id: string; updatedAt: string } | null>(null);
   const lastRefreshSignalRef = useRef(refreshSignal);
@@ -391,6 +407,15 @@ export function JobsPage({
     }, 300);
     return () => clearTimeout(timer);
   }, [searchInput]);
+
+  // Reset bulk selection when active filters change
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setSelectAllMatching(false);
+    setExcludedIds(new Set());
+    setBulkConfirmOpen(false);
+    lastClickedIndexRef.current = null;
+  }, [statusFilter, platformFilter, debouncedQuery, hasPdfFilter, tagFilter]);
 
   const fetchBatch = useCallback(
     async (
@@ -846,6 +871,156 @@ export function JobsPage({
     [detail?.last_error],
   );
 
+  // Bulk selection helpers (F4)
+  const isJobChecked = useCallback(
+    (jobId: string) =>
+      selectAllMatching ? !excludedIds.has(jobId) : selectedIds.has(jobId),
+    [selectAllMatching, excludedIds, selectedIds],
+  );
+
+  const loadedCheckedCount = useMemo(
+    () => jobs.reduce((acc, j) => acc + (isJobChecked(j.id) ? 1 : 0), 0),
+    [jobs, isJobChecked],
+  );
+
+  const effectiveSelectedCount = selectAllMatching
+    ? Math.max(0, total - excludedIds.size)
+    : selectedIds.size;
+
+  const allLoadedChecked =
+    jobs.length > 0 && loadedCheckedCount === jobs.length;
+  const someLoadedChecked =
+    loadedCheckedCount > 0 && loadedCheckedCount < jobs.length;
+
+  useEffect(() => {
+    if (selectAllCheckboxRef.current) {
+      selectAllCheckboxRef.current.indeterminate = someLoadedChecked;
+    }
+  }, [someLoadedChecked]);
+
+  function clearBulkSelection() {
+    setSelectedIds(new Set());
+    setSelectAllMatching(false);
+    setExcludedIds(new Set());
+    setBulkConfirmOpen(false);
+    lastClickedIndexRef.current = null;
+  }
+
+  function handleToggleSelectLoaded() {
+    setBulkConfirmOpen(false);
+    setBulkSummary(null);
+    setBulkError(null);
+    if (allLoadedChecked || selectAllMatching) {
+      clearBulkSelection();
+      return;
+    }
+    setSelectAllMatching(false);
+    setExcludedIds(new Set());
+    setSelectedIds(new Set(jobs.map((j) => j.id)));
+  }
+
+  function handleToggleJobSelection(
+    jobId: string,
+    index: number,
+    shiftKey: boolean,
+  ) {
+    setBulkConfirmOpen(false);
+    setBulkSummary(null);
+    setBulkError(null);
+    const currentlyChecked = isJobChecked(jobId);
+    const nextChecked = !currentlyChecked;
+
+    const targetIds: string[] = [];
+    if (
+      shiftKey &&
+      lastClickedIndexRef.current !== null &&
+      lastClickedIndexRef.current >= 0 &&
+      lastClickedIndexRef.current < jobs.length
+    ) {
+      const start = Math.min(lastClickedIndexRef.current, index);
+      const end = Math.max(lastClickedIndexRef.current, index);
+      for (let i = start; i <= end; i += 1) {
+        const item = jobs[i];
+        if (item) targetIds.push(item.id);
+      }
+    } else {
+      targetIds.push(jobId);
+    }
+    lastClickedIndexRef.current = index;
+
+    if (selectAllMatching) {
+      setExcludedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of targetIds) {
+          if (nextChecked) next.delete(id);
+          else next.add(id);
+        }
+        return next;
+      });
+    } else {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of targetIds) {
+          if (nextChecked) next.add(id);
+          else next.delete(id);
+        }
+        return next;
+      });
+    }
+  }
+
+  const bulkNeedsConfirmation =
+    selectAllMatching ||
+    effectiveSelectedCount >= 10 ||
+    bulkStatusTarget === "APPLIED" ||
+    bulkStatusTarget === "EXPIRED" ||
+    bulkStatusTarget === "TRIAGED_OUT";
+
+  async function executeBulkStatusUpdate() {
+    if (effectiveSelectedCount === 0 || bulkSubmitting) return;
+    setBulkSubmitting(true);
+    setBulkError(null);
+    setBulkSummary(null);
+    try {
+      const payload = selectAllMatching
+        ? {
+            status: bulkStatusTarget,
+            notes: bulkNotes.trim() || undefined,
+            select_all_matching: true,
+            filters: {
+              status: statusFilter,
+              platform: platformFilter,
+              q: debouncedQuery || undefined,
+              has_pdf: hasPdfFilter,
+              tag: tagFilter,
+            },
+            exclude_ids: Array.from(excludedIds),
+          }
+        : {
+            status: bulkStatusTarget,
+            notes: bulkNotes.trim() || undefined,
+            job_ids: Array.from(selectedIds),
+          };
+      const res = await api.bulkUpdateJobStatus(payload);
+      setBulkSummary(res);
+      setBulkNotes("");
+      clearBulkSelection();
+      onSummaryChanged();
+      void fetchBatch(0, "replace");
+      if (selectedJobId && res.updated_ids.includes(selectedJobId)) {
+        void fetchDetail(selectedJobId);
+      }
+    } catch (err) {
+      setBulkError(
+        err instanceof ApiError
+          ? err.message
+          : "Não foi possível atualizar o status em massa.",
+      );
+    } finally {
+      setBulkSubmitting(false);
+    }
+  }
+
   async function handleRetryFailedJob() {
     if (!detail || !onRunStep) return;
     setRetryingError(true);
@@ -1146,6 +1321,74 @@ export function JobsPage({
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Left master virtualized list */}
         <div className="flex w-[360px] shrink-0 flex-col border-r border-hairline bg-surface-1/60 xl:w-[400px]">
+          {jobs.length > 0 && (
+            <div className="shrink-0 border-b border-hairline bg-surface-1 px-3 py-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <label className="flex cursor-pointer select-none items-center gap-2 text-ink-secondary hover:text-ink-primary">
+                  <input
+                    ref={selectAllCheckboxRef}
+                    type="checkbox"
+                    checked={allLoadedChecked}
+                    onChange={handleToggleSelectLoaded}
+                    aria-label="Selecionar carregadas"
+                    className="h-3.5 w-3.5 accent-accent"
+                  />
+                  <span>Selecionar carregadas ({jobs.length})</span>
+                </label>
+
+                {effectiveSelectedCount > 0 && (
+                  <div className="flex items-center gap-2">
+                    <span className="tabular-nums-mono font-medium text-accent">
+                      {effectiveSelectedCount}{" "}
+                      {effectiveSelectedCount === 1
+                        ? "selecionada"
+                        : "selecionadas"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={clearBulkSelection}
+                      className="text-[11px] text-ink-muted underline-offset-2 hover:text-ink-primary hover:underline"
+                    >
+                      Limpar
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {allLoadedChecked && total > jobs.length && !selectAllMatching && (
+                <div className="mt-1.5 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent/35 bg-accent-subtle px-2.5 py-1.5 text-[11px] text-ink-primary">
+                  <span>Todas as {jobs.length} carregadas selecionadas.</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectAllMatching(true);
+                      setExcludedIds(new Set());
+                    }}
+                    className="shrink-0 font-semibold text-accent hover:underline"
+                  >
+                    Selecionar todas as {total} vagas deste filtro
+                  </button>
+                </div>
+              )}
+
+              {selectAllMatching && (
+                <div className="mt-1.5 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2.5 py-1.5 text-[11px] text-ink-primary">
+                  <span>
+                    Todas as {effectiveSelectedCount} vagas deste filtro
+                    selecionadas.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={clearBulkSelection}
+                    className="shrink-0 font-semibold text-accent hover:underline"
+                  >
+                    Desmarcar tudo
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto">
             {listError && (
               <div className="m-3 rounded-[var(--radius-card)] border border-status-err/35 bg-status-err/10 p-3 text-xs text-status-err">
@@ -1217,12 +1460,30 @@ export function JobsPage({
                             setSelectedJobId(job.id);
                           }
                         }}
-                        className={`block w-full cursor-pointer border-l-2 px-4 py-3 text-left transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
+                        className={`flex w-full cursor-pointer items-start gap-2.5 border-l-2 px-3 py-3 text-left transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
                           selected
                             ? "border-accent bg-surface-2"
-                            : "border-transparent hover:bg-surface-2/50"
+                            : isJobChecked(job.id)
+                              ? "border-accent/50 bg-accent-subtle/40"
+                              : "border-transparent hover:bg-surface-2/50"
                         }`}
                       >
+                        <input
+                          type="checkbox"
+                          checked={isJobChecked(job.id)}
+                          aria-label={`Selecionar vaga ${job.title || job.id}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleToggleJobSelection(
+                              job.id,
+                              virtualRow.index,
+                              e.shiftKey,
+                            );
+                          }}
+                          onChange={() => {}}
+                          className="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer accent-accent"
+                        />
+                        <div className="min-w-0 flex-1">
                         {/* Line 1: Title */}
                         <div className="truncate text-sm font-medium text-ink-primary">
                           {job.title || "Vaga sem título"}
@@ -1312,6 +1573,7 @@ export function JobsPage({
                             )}
                           </div>
                         )}
+                        </div>
                       </div>
                     </div>
                   );
@@ -1973,6 +2235,174 @@ export function JobsPage({
           ) : null}
         </div>
       </div>
+
+      {/* Bulk action summary banner (partial failures / success) */}
+      {(bulkSummary || bulkError) && effectiveSelectedCount === 0 && (
+        <div
+          role="status"
+          className={`shrink-0 border-t px-4 py-2.5 text-xs ${
+            bulkError || (bulkSummary && bulkSummary.failed_count > 0)
+              ? "border-status-warn/40 bg-status-warn/12 text-ink-primary"
+              : "border-status-ok/35 bg-status-ok/12 text-ink-primary"
+          }`}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1">
+              {bulkError ? (
+                <p className="font-medium text-status-err">{bulkError}</p>
+              ) : bulkSummary ? (
+                <>
+                  <p className="font-medium">
+                    Ação em massa concluída:{" "}
+                    <span className="text-status-ok-fg">
+                      {bulkSummary.updated_count} atualizada(s)
+                    </span>{" "}
+                    para {JOB_STATUS_META[bulkSummary.status].label}
+                    {bulkSummary.failed_count > 0 && (
+                      <>
+                        {" · "}
+                        <span className="text-status-warn-fg">
+                          {bulkSummary.failed_count} falha(s)
+                        </span>
+                      </>
+                    )}
+                    .
+                  </p>
+                  {bulkSummary.failed.length > 0 && (
+                    <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-ink-secondary">
+                      {bulkSummary.failed.slice(0, 5).map((f) => (
+                        <li key={f.id}>
+                          <span className="font-medium text-ink-primary">
+                            {f.title || f.id.slice(0, 8)}
+                          </span>
+                          : {f.reason}
+                        </li>
+                      ))}
+                      {bulkSummary.failed.length > 5 && (
+                        <li>
+                          ... e mais {bulkSummary.failed.length - 5} falha(s).
+                        </li>
+                      )}
+                    </ul>
+                  )}
+                </>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              aria-label="Fechar resumo em massa"
+              onClick={() => {
+                setBulkSummary(null);
+                setBulkError(null);
+              }}
+              className="rounded p-0.5 text-ink-muted hover:text-ink-primary"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Fixed Bulk Actions Bar (F4) */}
+      {effectiveSelectedCount > 0 && (
+        <div
+          role="region"
+          aria-label="Ações em massa"
+          className="shrink-0 border-t border-accent/40 bg-surface-1 px-4 py-2.5 shadow-lg"
+        >
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-accent/35 bg-accent-subtle px-2 py-1 text-xs font-semibold text-accent">
+              {effectiveSelectedCount}{" "}
+              {effectiveSelectedCount === 1
+                ? "vaga selecionada"
+                : "vagas selecionadas"}
+            </span>
+
+            <Select
+              value={bulkStatusTarget}
+              onChange={(e) => {
+                setBulkStatusTarget(e.target.value as JobStatus);
+                setBulkConfirmOpen(false);
+              }}
+              aria-label="Novo status em massa"
+              className="min-w-[165px] rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
+            >
+              {JOB_STATUSES.map((st) => (
+                <option key={st} value={st}>
+                  Mover para: {JOB_STATUS_META[st].label}
+                </option>
+              ))}
+            </Select>
+
+            <input
+              type="text"
+              value={bulkNotes}
+              onChange={(e) => setBulkNotes(e.target.value)}
+              placeholder="Nota opcional (motivo HITL/erro)..."
+              aria-label="Nota para ação em massa"
+              className="min-w-[180px] max-w-xs flex-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+            />
+
+            {bulkConfirmOpen ? (
+              <div className="flex items-center gap-2 rounded-[var(--radius-control)] border border-status-warn/45 bg-status-warn/12 px-2.5 py-1 text-xs">
+                <span className="font-medium text-ink-primary">
+                  Confirmar {effectiveSelectedCount} vaga(s) →{" "}
+                  {JOB_STATUS_META[bulkStatusTarget].label}?
+                </span>
+                <button
+                  type="button"
+                  disabled={bulkSubmitting}
+                  onClick={() => void executeBulkStatusUpdate()}
+                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] bg-accent px-2.5 py-1 text-xs font-medium text-accent-fg hover:opacity-90 disabled:opacity-50"
+                >
+                  {bulkSubmitting && (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  )}
+                  <span>Confirmar</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkSubmitting}
+                  onClick={() => setBulkConfirmOpen(false)}
+                  className="rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-xs text-ink-secondary hover:text-ink-primary"
+                >
+                  Cancelar
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={bulkSubmitting}
+                onClick={() => {
+                  if (bulkNeedsConfirmation) {
+                    setBulkConfirmOpen(true);
+                  } else {
+                    void executeBulkStatusUpdate();
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {bulkSubmitting && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                <span>Aplicar status</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={clearBulkSelection}
+              disabled={bulkSubmitting}
+              className="ml-auto text-xs text-ink-muted hover:text-ink-primary"
+            >
+              Cancelar seleção
+            </button>
+          </div>
+          {bulkError && (
+            <p className="mt-1.5 text-xs text-status-err">{bulkError}</p>
+          )}
+        </div>
+      )}
 
       <AddJobModal
         open={addModalOpen}

@@ -179,6 +179,38 @@ export interface UpdateJobStatusResponse {
   job: JobDetail | null;
 }
 
+export interface BulkJobStatusFilters {
+  status?: JobStatus | "ALL";
+  platform?: SourcePlatform | "all";
+  q?: string;
+  has_pdf?: HasPdfFilter;
+  tag?: JobTagFilter;
+}
+
+export interface BulkUpdateJobStatusRequest {
+  status: JobStatus;
+  notes?: string;
+  job_ids?: string[];
+  select_all_matching?: boolean;
+  filters?: BulkJobStatusFilters;
+  exclude_ids?: string[];
+}
+
+export interface BulkStatusFailure {
+  id: string;
+  title: string | null;
+  reason: string;
+}
+
+export interface BulkUpdateJobStatusResponse {
+  status: JobStatus;
+  requested_count: number;
+  updated_count: number;
+  failed_count: number;
+  updated_ids: string[];
+  failed: BulkStatusFailure[];
+}
+
 export interface UpdateJobDetailsRequest {
   title?: string;
   company?: string | null;
