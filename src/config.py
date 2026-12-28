@@ -170,7 +170,7 @@ class Settings(BaseSettings):
     # Motor nativo de currículos (tailoring + PDF local)
     TAILORING_MODEL: str | None = None
     TAILORING_PROMPT_ID: Literal["nudge", "keywords", "full", "heavy"] | None = None
-    TAILORING_REASONING_MODE: Literal["effort_none", "enabled_false", "off"] = "effort_none"
+    TAILORING_REASONING_MODE: Literal["effort_none", "enabled_false", "off"] | None = None
 
     # Configurações legadas do Resume-Matcher (mantidas como fallback compatível com .env antigo)
     RESUMEMATCHER_URL: str = "http://127.0.0.1:8000"

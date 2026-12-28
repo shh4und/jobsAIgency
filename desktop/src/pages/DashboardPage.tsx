@@ -75,7 +75,7 @@ const STEP_CONFIGS: StepConfig[] = [
   {
     step: "build-cv",
     label: "Gerar CVs",
-    description: "Adapta e renderiza PDFs no Resume-Matcher",
+    description: "Adapta currículos e renderiza PDFs (motor nativo)",
     icon: Briefcase,
   },
   {

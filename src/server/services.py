@@ -1049,7 +1049,11 @@ def read_public_settings(settings: Settings) -> dict[str, Any]:
         "RESUMEMATCHER_PROMPT_ID": (
             settings.TAILORING_PROMPT_ID or settings.RESUMEMATCHER_PROMPT_ID
         ),
-        "TAILORING_REASONING_MODE": settings.TAILORING_REASONING_MODE,
+        "TAILORING_REASONING_MODE": (
+            settings.TAILORING_REASONING_MODE
+            or settings.OPENROUTER_PROXY_REASONING_MODE
+            or "effort_none"
+        ),
         "GMAIL_QUERY": settings.GMAIL_QUERY,
         "SESSION_LOGS_ENABLED": settings.SESSION_LOGS_ENABLED,
     }

@@ -775,7 +775,7 @@ export function JobsPage({
       const kb = Math.max(1, Math.round(res.bytes / 1024));
       setActionFeedback({
         kind: "ok",
-        text: `PDF re-exportado pelo Resume-Matcher (${kb} KB).`,
+        text: `PDF re-exportado pelo motor nativo (${kb} KB).`,
       });
       onSummaryChanged();
       void fetchBatch(0, "replace");
@@ -785,7 +785,7 @@ export function JobsPage({
         text:
           err instanceof ApiError
             ? err.message
-            : "Não foi possível re-exportar o PDF pelo Resume-Matcher.",
+            : "Não foi possível re-exportar o PDF pelo motor nativo.",
       });
     } finally {
       setReexportingPdf(false);

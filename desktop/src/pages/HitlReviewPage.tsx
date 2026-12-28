@@ -469,7 +469,7 @@ export function HitlReviewPage({
       const kb = Math.max(1, Math.round(res.bytes / 1024));
       setFeedback({
         kind: "ok",
-        text: `PDF re-exportado pelo Resume-Matcher (${kb} KB).`,
+        text: `PDF re-exportado pelo motor nativo (${kb} KB).`,
       });
       onSummaryChanged();
     } catch (err) {
@@ -478,7 +478,7 @@ export function HitlReviewPage({
         text:
           err instanceof ApiError
             ? err.message
-            : "Não foi possível re-exportar o PDF pelo Resume-Matcher.",
+            : "Não foi possível re-exportar o PDF pelo motor nativo.",
       });
     } finally {
       setReexportingPdf(false);
@@ -1151,7 +1151,7 @@ export function HitlReviewPage({
                           type="button"
                           disabled={reexportingPdf}
                           onClick={() => void handleReexportPdf()}
-                          title="Baixa novamente o PDF oficial do Resume-Matcher sem re-executar o LLM"
+                          title="Re-renderiza o PDF a partir do currículo adaptado salvo, sem re-executar o LLM"
                           className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[0.6875rem] text-ink-secondary hover:border-accent/50 hover:text-ink-primary disabled:opacity-50"
                         >
                           <RefreshCw
