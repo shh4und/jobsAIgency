@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CopyableText } from "../components/CopyableText";
+import { DuplicateBadge } from "../components/DuplicateBadge";
 import { EditorialJsonView } from "../components/EditorialJsonView";
 import { PdfSplitButton } from "../components/PdfSplitButton";
 import { PdfViewer } from "../components/PdfViewer";
@@ -42,7 +43,6 @@ import {
   type JobStatus,
   type PipelineRunRequest,
   type PipelineStep,
-  type PossibleDuplicateRef,
   type SourcePlatform,
   type SummaryResponse,
 } from "../lib/types";
@@ -260,19 +260,6 @@ function getExpiresDateInfo(
   };
 }
 
-function getDuplicateInfo(dup: PossibleDuplicateRef | null | undefined): {
-  label: string;
-  tooltip: string;
-} | null {
-  if (!dup) return null;
-  const title = dup.title || "Vaga sem título";
-  const company = dup.company || "Empresa não informada";
-  return {
-    label: `Possível duplicata (${dup.status})`,
-    tooltip: `Possível duplicata de "${title}" — ${company} (ID: ${dup.id}, status: ${dup.status})`,
-  };
-}
-
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -370,6 +357,9 @@ export function JobsPage({
   const [titleDraft, setTitleDraft] = useState("");
   const [companyDraft, setCompanyDraft] = useState("");
   const [savingMeta, setSavingMeta] = useState(false);
+  const [dismissingDuplicateIds, setDismissingDuplicateIds] = useState<
+    Record<string, boolean>
+  >({});
 
   const listScrollRef = useRef<HTMLDivElement | null>(null);
   const loadingMoreRef = useRef(false);
@@ -753,6 +743,79 @@ export function JobsPage({
     }
   }
 
+  async function handleDismissDuplicate(jobId: string) {
+    if (dismissingDuplicateIds[jobId]) return;
+    setDismissingDuplicateIds((prev) => ({ ...prev, [jobId]: true }));
+    const previousJobs = jobs;
+    const previousDetail = detail;
+
+    // Atualização otimista imediata na vaga clicada
+    setJobs((prev) =>
+      prev.map((j) =>
+        j.id === jobId
+          ? { ...j, duplicate_dismissed: true, possible_duplicate_of: null }
+          : j,
+      ),
+    );
+    setDetail((prev) =>
+      prev && prev.id === jobId
+        ? { ...prev, duplicate_dismissed: true, possible_duplicate_of: null }
+        : prev,
+    );
+
+    try {
+      const res = await api.dismissJobDuplicate(jobId, true);
+      const clearedSet = new Set(res.cleared_job_ids);
+      setJobs((prev) =>
+        prev.map((j) =>
+          clearedSet.has(j.id)
+            ? {
+                ...j,
+                duplicate_dismissed:
+                  j.id === jobId ? true : j.duplicate_dismissed,
+                possible_duplicate_of: null,
+              }
+            : j,
+        ),
+      );
+      setDetail((prev) => {
+        if (!prev) return prev;
+        if (prev.id === jobId) return res.job;
+        if (clearedSet.has(prev.id)) {
+          return { ...prev, possible_duplicate_of: null };
+        }
+        return prev;
+      });
+      // Se outra vaga ainda aponta para a vaga dispensada (ex.: grupo de 3+ vagas), sincroniza
+      const needsResync = previousJobs.some(
+        (j) =>
+          !clearedSet.has(j.id) && j.possible_duplicate_of?.id === jobId,
+      );
+      if (needsResync) {
+        void fetchBatch(0, "replace");
+        if (selectedJobId && !clearedSet.has(selectedJobId)) {
+          void fetchDetail(selectedJobId);
+        }
+      }
+    } catch (err) {
+      setJobs(previousJobs);
+      setDetail(previousDetail);
+      setActionFeedback({
+        kind: "err",
+        text:
+          err instanceof ApiError
+            ? err.message
+            : "Não foi possível dispensar o alerta de duplicata.",
+      });
+    } finally {
+      setDismissingDuplicateIds((prev) => {
+        const next = { ...prev };
+        delete next[jobId];
+        return next;
+      });
+    }
+  }
+
   const parsedError = useMemo(
     () => (detail?.last_error ? parseJobError(detail.last_error) : null),
     [detail?.last_error],
@@ -810,10 +873,6 @@ export function JobsPage({
   const detailExpiresInfo = useMemo(
     () => getExpiresDateInfo(detail?.expires_at),
     [detail?.expires_at],
-  );
-  const detailDuplicateInfo = useMemo(
-    () => getDuplicateInfo(detail?.possible_duplicate_of),
-    [detail?.possible_duplicate_of],
   );
 
   const pdfCacheKey = detail
@@ -999,9 +1058,6 @@ export function JobsPage({
                     job.posted_at_source,
                   );
                   const expiresInfo = getExpiresDateInfo(job.expires_at);
-                  const duplicateInfo = getDuplicateInfo(
-                    job.possible_duplicate_of,
-                  );
                   const scoreParts: string[] = [];
                   if (job.match_score !== null) {
                     scoreParts.push(`M ${formatScore(job.match_score)}`);
@@ -1024,10 +1080,17 @@ export function JobsPage({
                       }}
                       className="border-b border-hairline"
                     >
-                      <button
-                        type="button"
+                      <div
+                        role="button"
+                        tabIndex={0}
                         onClick={() => setSelectedJobId(job.id)}
-                        className={`block w-full border-l-2 px-4 py-3 text-left transition-colors ${
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setSelectedJobId(job.id);
+                          }
+                        }}
+                        className={`block w-full cursor-pointer border-l-2 px-4 py-3 text-left transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
                           selected
                             ? "border-accent bg-surface-2"
                             : "border-transparent hover:bg-surface-2/50"
@@ -1080,7 +1143,9 @@ export function JobsPage({
                         </div>
 
                         {/* Line 4: Optional dates & possible duplicate badge */}
-                        {(postedInfo || expiresInfo || duplicateInfo) && (
+                        {(postedInfo ||
+                          expiresInfo ||
+                          job.possible_duplicate_of) && (
                           <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
                             {postedInfo && (
                               <span
@@ -1106,18 +1171,21 @@ export function JobsPage({
                                 <span>{expiresInfo.label}</span>
                               </span>
                             )}
-                            {duplicateInfo && (
-                              <span
-                                title={duplicateInfo.tooltip}
-                                className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/12 px-1.5 py-0.5 text-[0.6875rem] font-medium text-status-warn"
-                              >
-                                <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
-                                <span>{duplicateInfo.label}</span>
-                              </span>
+                            {job.possible_duplicate_of && (
+                              <DuplicateBadge
+                                duplicate={job.possible_duplicate_of}
+                                size="xs"
+                                dismissing={Boolean(
+                                  dismissingDuplicateIds[job.id],
+                                )}
+                                onDismiss={() =>
+                                  void handleDismissDuplicate(job.id)
+                                }
+                              />
                             )}
                           </div>
                         )}
-                      </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -1169,14 +1237,13 @@ export function JobsPage({
                 <div className="flex flex-wrap items-center gap-2">
                   <StatusBadge status={detail.status} size="md" />
                   <PlatformBadge platform={detail.source_platform} />
-                  {detailDuplicateInfo && (
-                    <span
-                      title={detailDuplicateInfo.tooltip}
-                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/12 px-2 py-0.5 text-xs font-medium text-status-warn"
-                    >
-                      <AlertTriangle className="h-3 w-3 shrink-0" />
-                      <span>{detailDuplicateInfo.label}</span>
-                    </span>
+                  {detail.possible_duplicate_of && (
+                    <DuplicateBadge
+                      duplicate={detail.possible_duplicate_of}
+                      size="sm"
+                      dismissing={Boolean(dismissingDuplicateIds[detail.id])}
+                      onDismiss={() => void handleDismissDuplicate(detail.id)}
+                    />
                   )}
                   <span className="ml-auto hidden font-mono text-[0.6875rem] text-ink-muted xl:inline">
                     j/k navegar · o abrir · p PDF

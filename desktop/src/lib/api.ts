@@ -7,6 +7,7 @@ import type {
   CostGroupBy,
   CostsSummaryResponse,
   CreateFormQuestionRequest,
+  DismissDuplicateResponse,
   EditableSettingsPatch,
   FormQuestionListQuery,
   FormQuestionListResponse,
@@ -207,6 +208,21 @@ export function updateJobDetails(
     {
       method: "PATCH",
       body: payload,
+      signal,
+    },
+  );
+}
+
+export function dismissJobDuplicate(
+  jobId: string,
+  dismissed = true,
+  signal?: AbortSignal,
+): Promise<DismissDuplicateResponse> {
+  return apiRequest<DismissDuplicateResponse>(
+    `/api/jobs/${encodeURIComponent(jobId)}/dismiss-duplicate`,
+    {
+      method: "POST",
+      body: { dismissed },
       signal,
     },
   );
@@ -591,6 +607,7 @@ export const api = {
   getJobDetail,
   updateJobDetails,
   updateJobStatus,
+  dismissJobDuplicate,
   getJobPdfUrl,
   fetchJobPdfBlob,
   reexportJobPdf,

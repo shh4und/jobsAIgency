@@ -25,6 +25,7 @@ from src.server.events import EventHub
 from src.server.runner import PipelineConflictError, PipelineRunner
 from src.server.services import (
     check_services_health,
+    dismiss_job_duplicate,
     fetch_openrouter_credits,
     find_possible_duplicate,
     get_accounts_status,
@@ -172,6 +173,34 @@ def create_app(
         event_hub.publish(
             "db_updated",
             {"job_id": job_id, "status": status.upper(), "summary": db_summary},
+        )
+        return JSONResponse(result)
+
+    async def post_dismiss_duplicate(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        job_id = request.path_params["job_id"]
+        try:
+            body = await _read_json_body(request)
+            raw_dismissed = body.get("dismissed", True)
+            if not isinstance(raw_dismissed, bool):
+                raise ValueError("Campo 'dismissed' deve ser booleano.")
+            with JobRepository(settings.DB_PATH) as repo:
+                result = dismiss_job_duplicate(repo, job_id, dismissed=raw_dismissed)
+                db_summary = repo.get_pipeline_summary()
+        except KeyError:
+            return _json_error(f"Vaga não encontrada: {job_id}", status_code=404)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+        event_hub.publish(
+            "db_updated",
+            {
+                "job_id": job_id,
+                "action": "duplicate_dismissed",
+                "dismissed": raw_dismissed,
+                "cleared_job_ids": result["cleared_job_ids"],
+                "summary": db_summary,
+            },
         )
         return JSONResponse(result)
 
@@ -589,6 +618,11 @@ def create_app(
         Route("/api/jobs/{job_id:str}", get_job_detail, methods=["GET"]),
         Route("/api/jobs/{job_id:str}", patch_job_detail, methods=["PATCH"]),
         Route("/api/jobs/{job_id:str}/status", post_job_status, methods=["POST"]),
+        Route(
+            "/api/jobs/{job_id:str}/dismiss-duplicate",
+            post_dismiss_duplicate,
+            methods=["POST"],
+        ),
         Route("/api/jobs/{job_id:str}/pdf", get_job_pdf, methods=["GET"]),
         Route("/api/jobs/{job_id:str}/pdf/reexport", reexport_job_pdf, methods=["POST"]),
         Route("/api/pipeline/status", pipeline_status, methods=["GET"]),

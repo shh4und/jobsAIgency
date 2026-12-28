@@ -111,6 +111,7 @@ export interface JobRecord {
   posted_at?: string | null;
   posted_at_source?: string | null;
   expires_at?: string | null;
+  duplicate_dismissed?: boolean;
   possible_duplicate_of?: PossibleDuplicateRef | null;
   last_error: string | null;
   created_at: string;
@@ -158,6 +159,11 @@ export interface UpdateJobDetailsRequest {
 export interface UpdateJobDetailsResponse {
   updated: boolean;
   job: JobDetail | null;
+}
+
+export interface DismissDuplicateResponse {
+  job: JobDetail;
+  cleared_job_ids: string[];
 }
 
 // ---------------------------------------------------------------------------

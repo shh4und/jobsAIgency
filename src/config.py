@@ -347,6 +347,7 @@ class JobPosting(BaseModel):
     posted_at: str | None = None
     posted_at_source: str | None = None
     expires_at: str | None = None
+    duplicate_dismissed: bool = False
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime | None = None
     last_error: str | None = None

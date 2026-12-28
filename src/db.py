@@ -50,6 +50,7 @@ _TABLE_BODY = f"""(
     posted_at            TEXT,
     posted_at_source     TEXT,
     expires_at           TEXT,
+    duplicate_dismissed  INTEGER NOT NULL DEFAULT 0,
     last_error           TEXT,
     created_at           TEXT NOT NULL,
     updated_at           TEXT NOT NULL
@@ -375,6 +376,7 @@ _COLUMN_LIST: tuple[str, ...] = (
     "posted_at",
     "posted_at_source",
     "expires_at",
+    "duplicate_dismissed",
     "last_error",
     "created_at",
     "updated_at",
@@ -989,6 +991,15 @@ class JobRepository:
                     "UPDATE jobs SET pdf_path = ? WHERE id = ?",
                     (path_val, job_id),
                 )
+        return cur.rowcount == 1
+
+    def set_duplicate_dismissed(self, job_id: str, dismissed: bool = True) -> bool:
+        """Persiste se o alerta de possível duplicata foi dispensado para a vaga."""
+        with self._transaction() as conn:
+            cur = conn.execute(
+                "UPDATE jobs SET duplicate_dismissed = ?, updated_at = ? WHERE id = ?",
+                (1 if dismissed else 0, utcnow().isoformat(), job_id),
+            )
         return cur.rowcount == 1
 
     # ------------------------------------------------------------------ #
@@ -2208,6 +2219,7 @@ def _job_to_row(job: JobPosting) -> tuple[object, ...]:
         _clean_opt(job.posted_at),
         _clean_opt(job.posted_at_source),
         _clean_opt(job.expires_at),
+        1 if job.duplicate_dismissed else 0,
         job.last_error,
         job.created_at.isoformat(),
         updated_at.isoformat(),
@@ -2253,6 +2265,9 @@ def _row_to_job(row: sqlite3.Row) -> JobPosting:
         posted_at=row["posted_at"] if "posted_at" in row.keys() else None,
         posted_at_source=row["posted_at_source"] if "posted_at_source" in row.keys() else None,
         expires_at=row["expires_at"] if "expires_at" in row.keys() else None,
+        duplicate_dismissed=bool(row["duplicate_dismissed"])
+        if "duplicate_dismissed" in row.keys() and row["duplicate_dismissed"] is not None
+        else False,
         last_error=row["last_error"],
         created_at=datetime.fromisoformat(row["created_at"]),
         updated_at=datetime.fromisoformat(row["updated_at"]),
