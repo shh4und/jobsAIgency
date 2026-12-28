@@ -1225,7 +1225,7 @@ export function JobsPage({
           <button
             type="button"
             onClick={() => setAddModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-2.5 py-1.5 text-xs font-medium text-accent-fg transition-opacity hover:opacity-90"
+            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-2.5 py-1.5 text-xs font-medium text-accent-contrast transition-opacity hover:opacity-90"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>Adicionar vaga</span>
@@ -2353,7 +2353,7 @@ export function JobsPage({
                   type="button"
                   disabled={bulkSubmitting}
                   onClick={() => void executeBulkStatusUpdate()}
-                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] bg-accent px-2.5 py-1 text-xs font-medium text-accent-fg hover:opacity-90 disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] bg-accent px-2.5 py-1 text-xs font-medium text-accent-contrast hover:opacity-90 disabled:opacity-50"
                 >
                   {bulkSubmitting && (
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -2380,7 +2380,7 @@ export function JobsPage({
                     void executeBulkStatusUpdate();
                   }
                 }}
-                className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-3 py-1.5 text-xs font-medium text-accent-contrast transition-opacity hover:opacity-90 disabled:opacity-50"
               >
                 {bulkSubmitting && (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
