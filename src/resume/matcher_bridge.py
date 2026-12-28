@@ -3352,9 +3352,11 @@ async def build_resumes_for_triaged_jobs(
     max_jobs: int | None = None,
     job_id: str | None = None,
 ) -> ResumeBuildReport:
-    """Entry-point funcional da Fase 2.3."""
-    bridge = ResumeMatcherBridge(settings, profile=profile)
+    """Entry-point funcional da geração de currículos (motor nativo FUT-1)."""
+    from src.resume.engine.service import NativeResumeEngine
+
+    engine = NativeResumeEngine(settings, profile=profile)
     try:
-        return await bridge.run(repository, max_jobs=max_jobs, job_id=job_id)
+        return await engine.run(repository, max_jobs=max_jobs, job_id=job_id)
     finally:
-        await bridge.aclose()
+        await engine.aclose()

@@ -2,10 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   Bell,
-  Check,
   CheckCircle2,
   Chrome,
-  Copy,
   Cpu,
   ExternalLink,
   Eye,
@@ -14,17 +12,14 @@ import {
   KeyRound,
   Mail,
   Palette,
-  Play,
   RefreshCw,
   RotateCcw,
   Save,
   Server,
   Sliders,
   Sparkles,
-  Square,
   UserCheck,
   X,
-  XCircle,
 } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
 import { AppearanceSettingsTab } from "../components/AppearanceSettingsTab";
@@ -35,11 +30,9 @@ import type {
   AccountsStatus,
   EditableSettingsPatch,
   JevTriageMode,
-  LocalServiceId,
   OpenRouterReasoningMode,
   PublicSettings,
   ResumeMatcherPromptId,
-  ServiceProbe,
   ServicesHealth,
 } from "@/lib/types";
 
@@ -151,13 +144,9 @@ interface EnvFormDraft {
   SCRAPER_MIN_DELAY_SECONDS: string;
   SCRAPER_MAX_DELAY_SECONDS: string;
   SCRAPER_NAV_TIMEOUT_MS: string;
-  RESUMEMATCHER_URL: string;
-  RESUMEMATCHER_FRONTEND_URL: string;
+  TAILORING_MODEL: string;
   RESUMEMATCHER_PROMPT_ID: ResumeMatcherPromptId;
-  RESUMEMATCHER_AUTOSTART_FRONTEND: boolean;
-  OPENROUTER_PROXY_AUTOSTART: boolean;
-  OPENROUTER_PROXY_URL: string;
-  OPENROUTER_PROXY_REASONING_MODE: OpenRouterReasoningMode;
+  TAILORING_REASONING_MODE: OpenRouterReasoningMode;
   GMAIL_QUERY: string;
   SESSION_LOGS_ENABLED: boolean;
 }
@@ -196,13 +185,9 @@ function publicSettingsToDraft(s: PublicSettings): EnvFormDraft {
     SCRAPER_MIN_DELAY_SECONDS: String(s.SCRAPER_MIN_DELAY_SECONDS),
     SCRAPER_MAX_DELAY_SECONDS: String(s.SCRAPER_MAX_DELAY_SECONDS),
     SCRAPER_NAV_TIMEOUT_MS: String(s.SCRAPER_NAV_TIMEOUT_MS),
-    RESUMEMATCHER_URL: s.RESUMEMATCHER_URL,
-    RESUMEMATCHER_FRONTEND_URL: s.RESUMEMATCHER_FRONTEND_URL,
+    TAILORING_MODEL: s.TAILORING_MODEL,
     RESUMEMATCHER_PROMPT_ID: s.RESUMEMATCHER_PROMPT_ID,
-    RESUMEMATCHER_AUTOSTART_FRONTEND: s.RESUMEMATCHER_AUTOSTART_FRONTEND,
-    OPENROUTER_PROXY_AUTOSTART: s.OPENROUTER_PROXY_AUTOSTART,
-    OPENROUTER_PROXY_URL: s.OPENROUTER_PROXY_URL,
-    OPENROUTER_PROXY_REASONING_MODE: s.OPENROUTER_PROXY_REASONING_MODE,
+    TAILORING_REASONING_MODE: s.TAILORING_REASONING_MODE,
     GMAIL_QUERY: s.GMAIL_QUERY,
     SESSION_LOGS_ENABLED: s.SESSION_LOGS_ENABLED,
   };
@@ -415,200 +400,6 @@ function SuccessAlert({
   );
 }
 
-interface ServiceActionFeedback {
-  ok: boolean;
-  message: string;
-  command?: string;
-}
-
-function ServiceHealthCard({
-  title,
-  portHint,
-  startCommand,
-  probe,
-  checking,
-  starting,
-  stopping,
-  restarting,
-  feedback,
-  onTest,
-  onStart,
-  onStop,
-  onRestart,
-}: {
-  title: string;
-  portHint: string;
-  startCommand: string;
-  probe?: ServiceProbe;
-  checking: boolean;
-  starting: boolean;
-  stopping: boolean;
-  restarting: boolean;
-  feedback?: ServiceActionFeedback | null;
-  onTest: () => void;
-  onStart: () => void;
-  onStop: () => void;
-  onRestart: () => void;
-}) {
-  const [copiedCmd, setCopiedCmd] = useState(false);
-  const healthy = probe?.healthy ?? false;
-  const processResponding = Boolean(
-    probe && (healthy || probe.status_code !== undefined),
-  );
-  const busy = checking || starting || stopping || restarting;
-
-  async function handleCopyCmd() {
-    try {
-      await navigator.clipboard.writeText(startCommand);
-      setCopiedCmd(true);
-      setTimeout(() => setCopiedCmd(false), 1600);
-    } catch {
-      // ignore clipboard errors
-    }
-  }
-
-  return (
-    <div className="flex flex-col bg-surface-1 p-3.5">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <Server className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
-            <h4 className="truncate text-xs font-semibold text-ink-primary">
-              {title}
-            </h4>
-          </div>
-          <p className="tabular-nums-mono mt-0.5 text-xs text-ink-muted">
-            {portHint}
-          </p>
-        </div>
-        {probe ? (
-          <StatusPill ok={healthy} okLabel="Online" failLabel="Offline" />
-        ) : (
-          <span className="rounded-full border border-hairline bg-surface-2 px-2 py-0.5 text-xs text-ink-muted">
-            Verificando...
-          </span>
-        )}
-      </div>
-
-      {probe && (
-        <div className="mt-3 space-y-1.5 border-t border-hairline pt-2.5 text-xs">
-          <CopyableText value={probe.url} variant="inline" className="-ml-1.5" />
-          {probe.status_code !== undefined ? (
-            <div
-              className={`tabular-nums-mono flex items-center gap-1 ${
-                healthy ? "text-status-ok" : "text-status-err"
-              }`}
-            >
-              {healthy ? (
-                <CheckCircle2 className="h-3 w-3" />
-              ) : (
-                <XCircle className="h-3 w-3" />
-              )}
-              <span>HTTP {probe.status_code}</span>
-            </div>
-          ) : probe.error ? (
-            <div className="break-words font-mono text-[0.6875rem] text-status-err">
-              {probe.error}
-            </div>
-          ) : null}
-        </div>
-      )}
-
-      {feedback && (
-        <div
-          className={`mt-2.5 space-y-1.5 rounded-[var(--radius-control)] border px-2.5 py-2 text-xs ${
-            feedback.ok
-              ? "border-status-ok/35 bg-status-ok/10 text-status-ok"
-              : "border-status-err/35 bg-status-err/10 text-status-err"
-          }`}
-        >
-          <p className="break-words">{feedback.message}</p>
-          {!feedback.ok && feedback.command && (
-            <CopyableText value={feedback.command} label="cmd" />
-          )}
-        </div>
-      )}
-
-      <div className="mt-auto flex flex-wrap items-center justify-end gap-1.5 pt-3">
-        <button
-          type="button"
-          onClick={onTest}
-          disabled={busy}
-          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-xs font-medium text-ink-secondary transition hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary disabled:opacity-50"
-        >
-          <RefreshCw className={`h-3 w-3 ${checking ? "animate-spin" : ""}`} />
-          <span>Testar</span>
-        </button>
-        {probe && !healthy && (
-          <>
-            <button
-              type="button"
-              onClick={() => void handleCopyCmd()}
-              title={`Copiar comando de inicialização: ${startCommand}`}
-              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-xs font-medium text-ink-secondary transition hover:border-hairline-strong hover:bg-surface-3 hover:text-ink-primary"
-            >
-              {copiedCmd ? (
-                <>
-                  <Check className="h-3 w-3 text-status-ok" />
-                  <span className="text-status-ok">Copiado</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3 w-3" />
-                  <span>Copiar cmd</span>
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={onStart}
-              disabled={busy}
-              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2.5 py-1 text-xs font-medium text-accent transition hover:border-accent hover:bg-accent hover:text-canvas disabled:opacity-50"
-            >
-              {starting ? (
-                <RefreshCw className="h-3 w-3 animate-spin" />
-              ) : (
-                <Play className="h-3 w-3" />
-              )}
-              <span>{starting ? "Iniciando..." : "Iniciar"}</span>
-            </button>
-          </>
-        )}
-        {processResponding && (
-          <>
-            <button
-              type="button"
-              onClick={onRestart}
-              disabled={busy}
-              title="Encerrar processo atual e iniciar novamente"
-              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle px-2 py-1 text-xs font-medium text-accent transition hover:border-accent hover:bg-accent hover:text-canvas disabled:opacity-50"
-            >
-              <RotateCcw
-                className={`h-3 w-3 ${restarting ? "animate-spin" : ""}`}
-              />
-              <span>{restarting ? "Reiniciando..." : "Reiniciar"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={onStop}
-              disabled={busy}
-              title="Encerrar processo deste serviço (SIGTERM/SIGKILL)"
-              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/10 px-2 py-1 text-xs font-medium text-status-err transition hover:border-status-err hover:bg-status-err hover:text-canvas disabled:opacity-50"
-            >
-              {stopping ? (
-                <RefreshCw className="h-3 w-3 animate-spin" />
-              ) : (
-                <Square className="h-3 w-3" />
-              )}
-              <span>{stopping ? "Parando..." : "Parar"}</span>
-            </button>
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Main Component
 // ---------------------------------------------------------------------------
@@ -635,13 +426,6 @@ export function SettingsPage({
     type: "success" | "error";
     text: string;
   } | null>(null);
-  const [testingServiceId, setTestingServiceId] = useState<LocalServiceId | null>(null);
-  const [startingServiceId, setStartingServiceId] = useState<LocalServiceId | null>(null);
-  const [stoppingServiceId, setStoppingServiceId] = useState<LocalServiceId | null>(null);
-  const [restartingServiceId, setRestartingServiceId] = useState<LocalServiceId | null>(null);
-  const [serviceFeedback, setServiceFeedback] = useState<
-    Partial<Record<LocalServiceId, ServiceActionFeedback>>
-  >({});
 
   // --- Aba 2: Configurações (.env) ---
   const [envBaseline, setEnvBaseline] = useState<PublicSettings | null>(null);
@@ -714,151 +498,6 @@ export function SettingsPage({
   // -------------------------------------------------------------------------
   // Aba 1 Actions
   // -------------------------------------------------------------------------
-
-  const handleTestService = async (serviceId: LocalServiceId) => {
-    setTestingServiceId(serviceId);
-    try {
-      const svc = await api.getServicesStatus();
-      setServices(svc);
-      setLastCheckedAt(
-        new Date().toLocaleTimeString("pt-BR", {
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-        }),
-      );
-      const key =
-        serviceId === "resume_matcher" ? "resumematcher_backend" : serviceId;
-      if (key in svc && svc[key as keyof ServicesHealth]?.healthy) {
-        setServiceFeedback((prev) => {
-          const next = { ...prev };
-          delete next[serviceId];
-          return next;
-        });
-      }
-    } catch (err) {
-      const parsed = parseApiError(err);
-      setServiceFeedback((prev) => ({
-        ...prev,
-        [serviceId]: { ok: false, message: parsed.message },
-      }));
-    } finally {
-      setTestingServiceId(null);
-    }
-  };
-
-  const handleStartService = async (
-    serviceId: LocalServiceId,
-    fallbackCommand: string,
-  ) => {
-    setStartingServiceId(serviceId);
-    setServiceFeedback((prev) => {
-      const next = { ...prev };
-      delete next[serviceId];
-      return next;
-    });
-    try {
-      const res = await api.startService(serviceId);
-      setServiceFeedback((prev) => ({
-        ...prev,
-        [serviceId]: {
-          ok: res.ok,
-          message: res.message,
-          command: res.command || fallbackCommand,
-        },
-      }));
-      if (res.ok) {
-        window.setTimeout(() => {
-          void handleTestService(serviceId);
-        }, 1800);
-      }
-    } catch (err) {
-      const parsed = parseApiError(err);
-      setServiceFeedback((prev) => ({
-        ...prev,
-        [serviceId]: {
-          ok: false,
-          message: parsed.message,
-          command: fallbackCommand,
-        },
-      }));
-    } finally {
-      setStartingServiceId(null);
-    }
-  };
-
-  const handleStopService = async (serviceId: LocalServiceId) => {
-    setStoppingServiceId(serviceId);
-    setServiceFeedback((prev) => {
-      const next = { ...prev };
-      delete next[serviceId];
-      return next;
-    });
-    try {
-      const res = await api.stopService(serviceId);
-      setServiceFeedback((prev) => ({
-        ...prev,
-        [serviceId]: {
-          ok: res.ok,
-          message: res.message,
-        },
-      }));
-      window.setTimeout(() => {
-        void handleTestService(serviceId);
-      }, 600);
-    } catch (err) {
-      const parsed = parseApiError(err);
-      setServiceFeedback((prev) => ({
-        ...prev,
-        [serviceId]: {
-          ok: false,
-          message: parsed.message,
-        },
-      }));
-    } finally {
-      setStoppingServiceId(null);
-    }
-  };
-
-  const handleRestartService = async (
-    serviceId: LocalServiceId,
-    fallbackCommand: string,
-  ) => {
-    setRestartingServiceId(serviceId);
-    setServiceFeedback((prev) => {
-      const next = { ...prev };
-      delete next[serviceId];
-      return next;
-    });
-    try {
-      const res = await api.restartService(serviceId);
-      setServiceFeedback((prev) => ({
-        ...prev,
-        [serviceId]: {
-          ok: res.ok,
-          message: res.message,
-          command: res.command || fallbackCommand,
-        },
-      }));
-      if (res.ok) {
-        window.setTimeout(() => {
-          void handleTestService(serviceId);
-        }, 2000);
-      }
-    } catch (err) {
-      const parsed = parseApiError(err);
-      setServiceFeedback((prev) => ({
-        ...prev,
-        [serviceId]: {
-          ok: false,
-          message: parsed.message,
-          command: fallbackCommand,
-        },
-      }));
-    } finally {
-      setRestartingServiceId(null);
-    }
-  };
 
   const handleLaunchPortal = async (portalId: string, label: string, url: string) => {
     setLaunchingPortalId(portalId);
@@ -1371,102 +1010,54 @@ export function SettingsPage({
               </div>
             </div>
 
-            {/* Services Health Grid */}
+            {/* Native Resume Engine Status */}
             <div className="editorial-rule space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="font-sans text-lg font-semibold tracking-tight text-ink-primary">
-                  Saúde dos Serviços Locais
+                  Motor Nativo de Currículos
                 </h3>
                 <span className="text-xs text-ink-muted">
-                  Probes HTTP diretos (timeout 1,5s)
+                  Embutido no backend (sem processos externos)
                 </span>
               </div>
-              <div className="grid grid-cols-1 gap-px border border-hairline bg-hairline md:grid-cols-3">
-                <ServiceHealthCard
-                  title="Proxy OpenRouter"
-                  portHint="Porta padrão :8787"
-                  startCommand="python scripts/openrouter_nothink_proxy.py --host 127.0.0.1 --port 8787"
-                  probe={services?.openrouter_proxy}
-                  checking={
-                    statusLoading || testingServiceId === "openrouter_proxy"
-                  }
-                  starting={startingServiceId === "openrouter_proxy"}
-                  stopping={stoppingServiceId === "openrouter_proxy"}
-                  restarting={restartingServiceId === "openrouter_proxy"}
-                  feedback={serviceFeedback.openrouter_proxy}
-                  onTest={() => void handleTestService("openrouter_proxy")}
-                  onStart={() =>
-                    void handleStartService(
-                      "openrouter_proxy",
-                      "python scripts/openrouter_nothink_proxy.py --host 127.0.0.1 --port 8787",
-                    )
-                  }
-                  onStop={() => void handleStopService("openrouter_proxy")}
-                  onRestart={() =>
-                    void handleRestartService(
-                      "openrouter_proxy",
-                      "python scripts/openrouter_nothink_proxy.py --host 127.0.0.1 --port 8787",
-                    )
-                  }
-                />
-                <ServiceHealthCard
-                  title="Resume-Matcher Backend"
-                  portHint="Porta padrão :8000"
-                  startCommand="cd ../Resume-Matcher/apps/backend && uv run app"
-                  probe={services?.resumematcher_backend}
-                  checking={
-                    statusLoading ||
-                    testingServiceId === "resumematcher_backend"
-                  }
-                  starting={startingServiceId === "resumematcher_backend"}
-                  stopping={stoppingServiceId === "resumematcher_backend"}
-                  restarting={restartingServiceId === "resumematcher_backend"}
-                  feedback={serviceFeedback.resumematcher_backend}
-                  onTest={() => void handleTestService("resumematcher_backend")}
-                  onStart={() =>
-                    void handleStartService(
-                      "resumematcher_backend",
-                      "cd ../Resume-Matcher/apps/backend && uv run app",
-                    )
-                  }
-                  onStop={() => void handleStopService("resumematcher_backend")}
-                  onRestart={() =>
-                    void handleRestartService(
-                      "resumematcher_backend",
-                      "cd ../Resume-Matcher/apps/backend && uv run app",
-                    )
-                  }
-                />
-                <ServiceHealthCard
-                  title="Resume-Matcher Frontend"
-                  portHint="Porta padrão :3000"
-                  startCommand="cd ../Resume-Matcher/apps/frontend && npm run dev"
-                  probe={services?.resumematcher_frontend}
-                  checking={
-                    statusLoading ||
-                    testingServiceId === "resumematcher_frontend"
-                  }
-                  starting={startingServiceId === "resumematcher_frontend"}
-                  stopping={stoppingServiceId === "resumematcher_frontend"}
-                  restarting={restartingServiceId === "resumematcher_frontend"}
-                  feedback={serviceFeedback.resumematcher_frontend}
-                  onTest={() =>
-                    void handleTestService("resumematcher_frontend")
-                  }
-                  onStart={() =>
-                    void handleStartService(
-                      "resumematcher_frontend",
-                      "cd ../Resume-Matcher/apps/frontend && npm run dev",
-                    )
-                  }
-                  onStop={() => void handleStopService("resumematcher_frontend")}
-                  onRestart={() =>
-                    void handleRestartService(
-                      "resumematcher_frontend",
-                      "cd ../Resume-Matcher/apps/frontend && npm run dev",
-                    )
-                  }
-                />
+              <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Server className="h-4 w-4 text-accent" />
+                    <span className="text-xs font-semibold text-ink-primary">
+                      Tailoring OpenRouter Direto + PDF Playwright (swiss-single)
+                    </span>
+                  </div>
+                  <StatusPill
+                    ok={services?.native_resume_engine?.healthy ?? true}
+                    okLabel="Ativo in-process"
+                    failLabel="Indisponível"
+                  />
+                </div>
+                <dl className="mt-3 grid grid-cols-1 gap-2 border-t border-hairline pt-3 text-xs sm:grid-cols-3">
+                  <div>
+                    <dt className="text-ink-muted">Master CVs em jobs.db</dt>
+                    <dd className="tabular-nums-mono mt-0.5 text-ink-primary">
+                      {services?.native_resume_engine?.master_slots?.length
+                        ? services.native_resume_engine.master_slots
+                            .map((s) => s.toUpperCase())
+                            .join(", ")
+                        : "Nenhum importado"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-ink-muted">CVs adaptados salvos</dt>
+                    <dd className="tabular-nums-mono mt-0.5 text-ink-primary">
+                      {services?.native_resume_engine?.tailored_count ?? 0}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-ink-muted">Renderizador PDF</dt>
+                    <dd className="font-mono mt-0.5 text-ink-secondary">
+                      {services?.native_resume_engine?.renderer ?? "playwright_swiss_single"}
+                    </dd>
+                  </div>
+                </dl>
               </div>
             </div>
 
@@ -1941,17 +1532,17 @@ export function SettingsPage({
                     </div>
                   </section>
 
-                  {/* Section 3: Resume-Matcher, Proxy & Gmail */}
+                  {/* Section 3: Motor de Currículos & Gmail */}
                   <section className="editorial-rule bg-surface-1/60 px-4 pb-4">
                     <div className="mb-4 flex items-center gap-2 border-b border-hairline pb-2.5">
                       <Server className="h-4 w-4 text-status-ok" />
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-primary">
-                        Resume-Matcher, Proxy &amp; Gmail
+                        Motor de Currículos &amp; Gmail
                       </h3>
                     </div>
 
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                      <div className="md:col-span-2">
+                      <div>
                         <label className="block text-xs font-medium text-ink-secondary">
                           GMAIL_QUERY
                         </label>
@@ -1963,6 +1554,21 @@ export function SettingsPage({
                           }
                           placeholder="label:vagas is:unread"
                           className={`mt-1.5 font-mono ${inputBaseClass(envDirtySet.has("GMAIL_QUERY"))}`}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-ink-secondary">
+                          TAILORING_MODEL
+                        </label>
+                        <input
+                          type="text"
+                          value={envDraft.TAILORING_MODEL}
+                          onChange={(e) =>
+                            setEnvField("TAILORING_MODEL", e.target.value)
+                          }
+                          placeholder="anthropic/claude-haiku-5.5"
+                          className={`mt-1.5 font-mono ${inputBaseClass(envDirtySet.has("TAILORING_MODEL"))}`}
                         />
                       </div>
 
@@ -1991,44 +1597,23 @@ export function SettingsPage({
 
                       <div>
                         <label className="block text-xs font-medium text-ink-secondary">
-                          OPENROUTER_PROXY_REASONING_MODE
+                          TAILORING_REASONING_MODE
                         </label>
                         <Select
-                          value={envDraft.OPENROUTER_PROXY_REASONING_MODE}
+                          value={envDraft.TAILORING_REASONING_MODE}
                           onChange={(e) =>
                             setEnvField(
-                              "OPENROUTER_PROXY_REASONING_MODE",
+                              "TAILORING_REASONING_MODE",
                               e.target.value as OpenRouterReasoningMode,
                             )
                           }
-                          className={`mt-1.5 ${inputBaseClass(envDirtySet.has("OPENROUTER_PROXY_REASONING_MODE"))}`}
+                          className={`mt-1.5 ${inputBaseClass(envDirtySet.has("TAILORING_REASONING_MODE"))}`}
                         >
-                          <option value="enabled_false">enabled_false</option>
                           <option value="effort_none">effort_none</option>
+                          <option value="enabled_false">enabled_false</option>
+                          <option value="off">off</option>
                         </Select>
                       </div>
-
-                      <ToggleSwitch
-                        checked={envDraft.RESUMEMATCHER_AUTOSTART_FRONTEND}
-                        onChange={(v) =>
-                          setEnvField("RESUMEMATCHER_AUTOSTART_FRONTEND", v)
-                        }
-                        label="RESUMEMATCHER_AUTOSTART_FRONTEND"
-                        description="Inicia o frontend Next.js (:3000) automaticamente para renderizar PDFs."
-                        dirty={envDirtySet.has(
-                          "RESUMEMATCHER_AUTOSTART_FRONTEND",
-                        )}
-                      />
-
-                      <ToggleSwitch
-                        checked={envDraft.OPENROUTER_PROXY_AUTOSTART}
-                        onChange={(v) =>
-                          setEnvField("OPENROUTER_PROXY_AUTOSTART", v)
-                        }
-                        label="OPENROUTER_PROXY_AUTOSTART"
-                        description="Inicia o proxy no-think (:8787) automaticamente antes do Resume-Matcher."
-                        dirty={envDirtySet.has("OPENROUTER_PROXY_AUTOSTART")}
-                      />
 
                       <div className="md:col-span-2">
                         <ToggleSwitch
@@ -2047,7 +1632,7 @@ export function SettingsPage({
                   {/* Collapsible Advanced Endpoints & Timeouts */}
                   <details className="rounded-[var(--radius-card)] border border-hairline bg-surface-1">
                     <summary className="cursor-pointer select-none px-4 py-3 text-xs font-semibold text-ink-secondary hover:text-ink-primary">
-                      Endpoints &amp; Parâmetros Avançados (URLs locais, Jev model, timeouts)
+                      Endpoints &amp; Parâmetros Avançados (OpenRouter, Jev model, timeouts)
                     </summary>
                     <div className="grid grid-cols-1 gap-4 border-t border-hairline p-4 md:grid-cols-2">
                       <div>
@@ -2105,48 +1690,6 @@ export function SettingsPage({
                             setEnvField("SCRAPER_NAV_TIMEOUT_MS", e.target.value)
                           }
                           className={`mt-1.5 tabular-nums-mono ${inputBaseClass(envDirtySet.has("SCRAPER_NAV_TIMEOUT_MS"))}`}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          OPENROUTER_PROXY_URL
-                        </label>
-                        <input
-                          type="text"
-                          value={envDraft.OPENROUTER_PROXY_URL}
-                          onChange={(e) =>
-                            setEnvField("OPENROUTER_PROXY_URL", e.target.value)
-                          }
-                          className={`mt-1.5 font-mono ${inputBaseClass(envDirtySet.has("OPENROUTER_PROXY_URL"))}`}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          RESUMEMATCHER_URL
-                        </label>
-                        <input
-                          type="text"
-                          value={envDraft.RESUMEMATCHER_URL}
-                          onChange={(e) =>
-                            setEnvField("RESUMEMATCHER_URL", e.target.value)
-                          }
-                          className={`mt-1.5 font-mono ${inputBaseClass(envDirtySet.has("RESUMEMATCHER_URL"))}`}
-                        />
-                      </div>
-                      <div className="md:col-span-2">
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          RESUMEMATCHER_FRONTEND_URL
-                        </label>
-                        <input
-                          type="text"
-                          value={envDraft.RESUMEMATCHER_FRONTEND_URL}
-                          onChange={(e) =>
-                            setEnvField(
-                              "RESUMEMATCHER_FRONTEND_URL",
-                              e.target.value,
-                            )
-                          }
-                          className={`mt-1.5 font-mono ${inputBaseClass(envDirtySet.has("RESUMEMATCHER_FRONTEND_URL"))}`}
                         />
                       </div>
                     </div>

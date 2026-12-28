@@ -295,20 +295,13 @@ describe("Wave 4: SettingsPage immediate Copiar cmd when Offline", () => {
     };
 
     const mockServices: ServicesHealth = {
-      openrouter_proxy: {
-        url: "http://127.0.0.1:8787/health",
+      native_resume_engine: {
+        url: "in-process://src.resume.engine",
         healthy: true,
-        status_code: 200,
-      },
-      resumematcher_backend: {
-        url: "http://127.0.0.1:8000/api/v1/health",
-        healthy: false,
-        error: "Connection refused",
-      },
-      resumematcher_frontend: {
-        url: "http://127.0.0.1:3000",
-        healthy: true,
-        status_code: 200,
+        mode: "native",
+        renderer: "playwright_swiss_single",
+        master_slots: ["pt", "en"],
+        tailored_count: 8,
       },
     };
 
@@ -320,17 +313,12 @@ describe("Wave 4: SettingsPage immediate Copiar cmd when Offline", () => {
     render(<SettingsPage />);
 
     await waitFor(() => {
-      expect(screen.getByText("Resume-Matcher Backend")).toBeTruthy();
+      expect(screen.getByText("Motor Nativo de Currículos")).toBeTruthy();
+      expect(screen.getByText("Ativo in-process")).toBeTruthy();
+      expect(screen.getByText("PT, EN")).toBeTruthy();
     });
 
-    const copyButtons = screen.getAllByRole("button", { name: /Copiar cmd/i });
-    expect(copyButtons).toHaveLength(1);
-
-    fireEvent.click(copyButtons[0]);
-    await waitFor(() => {
-      expect(writeText).toHaveBeenCalledWith(
-        "cd ../Resume-Matcher/apps/backend && uv run app",
-      );
-    });
+    expect(screen.queryByText("Resume-Matcher Backend")).toBeNull();
+    expect(screen.queryByText("Proxy OpenRouter")).toBeNull();
   });
 });

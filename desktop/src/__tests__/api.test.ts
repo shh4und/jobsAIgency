@@ -203,7 +203,7 @@ describe("api client", () => {
       .mockResolvedValueOnce(
         jsonResponse({
           ok: true,
-          service: "openrouter_proxy",
+          service: "ollama",
           stopped: true,
           killed_pids: [1234],
           forced: false,
@@ -213,14 +213,14 @@ describe("api client", () => {
       .mockResolvedValueOnce(
         jsonResponse({
           ok: true,
-          service: "resumematcher_frontend",
+          service: "ollama",
           stopped: true,
           killed_pids: [2345],
           forced: false,
           started: true,
           pid: 3456,
           message: "Reiniciado",
-          command: "npm run dev",
+          command: "ollama serve",
         }),
       )
       .mockResolvedValueOnce(
@@ -230,23 +230,23 @@ describe("api client", () => {
           tailored_resume_id: "rm-99",
           pdf_path: "/tmp/job.pdf",
           bytes: 93100,
-          used_backend_pdf: true,
+          used_backend_pdf: false,
           updated_at: "2026-12-23T05:45:00Z",
         }),
       );
 
-    await stopService("openrouter_proxy", { force: true });
+    await stopService("ollama", { force: true });
     expect(fetchSpy.mock.calls[0][0]).toBe(`${API_BASE_URL}/api/services/stop`);
     expect((fetchSpy.mock.calls[0][1] as RequestInit).body).toBe(
-      JSON.stringify({ service: "openrouter_proxy", force: true }),
+      JSON.stringify({ service: "ollama", force: true }),
     );
 
-    await restartService("resumematcher_frontend");
+    await restartService("ollama");
     expect(fetchSpy.mock.calls[1][0]).toBe(
       `${API_BASE_URL}/api/services/restart`,
     );
     expect((fetchSpy.mock.calls[1][1] as RequestInit).body).toBe(
-      JSON.stringify({ service: "resumematcher_frontend", force: false }),
+      JSON.stringify({ service: "ollama", force: false }),
     );
 
     await reexportJobPdf("job/99");

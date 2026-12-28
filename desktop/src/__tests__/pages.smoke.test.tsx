@@ -143,20 +143,13 @@ const mockAccountsStatus: AccountsStatus = {
 };
 
 const mockServicesHealth: ServicesHealth = {
-  openrouter_proxy: {
-    url: "http://127.0.0.1:8787/health",
+  native_resume_engine: {
+    url: "in-process://src.resume.engine",
     healthy: true,
-    status_code: 200,
-  },
-  resumematcher_backend: {
-    url: "http://127.0.0.1:8000/api/v1/health",
-    healthy: false,
-    error: "Connection refused",
-  },
-  resumematcher_frontend: {
-    url: "http://127.0.0.1:3000",
-    healthy: false,
-    error: "Connection refused",
+    mode: "native",
+    renderer: "playwright_swiss_single",
+    master_slots: ["pt", "en"],
+    tailored_count: 12,
   },
 };
 
@@ -184,13 +177,9 @@ const mockPublicSettings: PublicSettings = {
   SCRAPER_MIN_DELAY_SECONDS: 2,
   SCRAPER_MAX_DELAY_SECONDS: 5,
   SCRAPER_NAV_TIMEOUT_MS: 30000,
-  RESUMEMATCHER_URL: "http://127.0.0.1:8000",
-  RESUMEMATCHER_FRONTEND_URL: "http://127.0.0.1:3000",
+  TAILORING_MODEL: "anthropic/claude-haiku-5.5",
   RESUMEMATCHER_PROMPT_ID: "full",
-  RESUMEMATCHER_AUTOSTART_FRONTEND: false,
-  OPENROUTER_PROXY_AUTOSTART: true,
-  OPENROUTER_PROXY_URL: "http://127.0.0.1:8787",
-  OPENROUTER_PROXY_REASONING_MODE: "enabled_false",
+  TAILORING_REASONING_MODE: "effort_none",
   GMAIL_QUERY: "is:unread job",
   SESSION_LOGS_ENABLED: true,
 };
@@ -453,11 +442,11 @@ describe("Desktop UI rendering smoke tests", () => {
     apiMock.getServicesStatus.mockResolvedValue(mockServicesHealth);
     apiMock.startService.mockResolvedValue({
       ok: true,
-      service: "resumematcher_backend",
+      service: "ollama",
       started: true,
       pid: 9999,
       message: "Serviço iniciado.",
-      command: "uv run app",
+      command: "ollama serve",
     });
     apiMock.getSettings.mockResolvedValue(mockPublicSettings);
     apiMock.patchSettings.mockResolvedValue({
@@ -612,7 +601,8 @@ describe("Desktop UI rendering smoke tests", () => {
 
     await waitFor(() => {
       expect(screen.getByText("OpenRouter & Modelos")).toBeTruthy();
-      expect(screen.getByText("http://127.0.0.1:8787/health")).toBeTruthy();
+      expect(screen.getByText("Motor Nativo de Currículos")).toBeTruthy();
+      expect(screen.getByText("PT, EN")).toBeTruthy();
     });
 
     // Profile is no longer a tab inside SettingsPage (moved to Sidebar)

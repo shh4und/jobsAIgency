@@ -20,10 +20,15 @@ vi.mock("@/lib/api", () => ({
       chromium_profile_exists: true,
       profile_exists: true,
     }),
-    getServicesHealth: vi.fn().mockResolvedValue({
-      openrouter_proxy: { ok: false, url: "http://127.0.0.1:8787" },
-      resume_matcher_backend: { ok: false, url: "http://127.0.0.1:8000" },
-      resume_matcher_frontend: { ok: false, url: "http://127.0.0.1:3000" },
+    getServicesStatus: vi.fn().mockResolvedValue({
+      native_resume_engine: {
+        url: "in-process://src.resume.engine",
+        healthy: true,
+        mode: "native",
+        renderer: "playwright_swiss_single",
+        master_slots: ["pt"],
+        tailored_count: 0,
+      },
     }),
     getSettings: vi.fn().mockResolvedValue({}),
     getProfile: vi.fn().mockResolvedValue({

@@ -572,7 +572,7 @@ export interface CandidateProfile {
 
 export type JevTriageMode = "pre_filter" | "only";
 export type ResumeMatcherPromptId = "nudge" | "keywords" | "full" | "heavy";
-export type OpenRouterReasoningMode = "enabled_false" | "effort_none";
+export type OpenRouterReasoningMode = "enabled_false" | "effort_none" | "off";
 
 export interface PublicSettings {
   has_openrouter_key: boolean;
@@ -598,13 +598,9 @@ export interface PublicSettings {
   SCRAPER_MIN_DELAY_SECONDS: number;
   SCRAPER_MAX_DELAY_SECONDS: number;
   SCRAPER_NAV_TIMEOUT_MS: number;
-  RESUMEMATCHER_URL: string;
-  RESUMEMATCHER_FRONTEND_URL: string;
+  TAILORING_MODEL: string;
   RESUMEMATCHER_PROMPT_ID: ResumeMatcherPromptId;
-  RESUMEMATCHER_AUTOSTART_FRONTEND: boolean;
-  OPENROUTER_PROXY_AUTOSTART: boolean;
-  OPENROUTER_PROXY_URL: string;
-  OPENROUTER_PROXY_REASONING_MODE: OpenRouterReasoningMode;
+  TAILORING_REASONING_MODE: OpenRouterReasoningMode;
   GMAIL_QUERY: string;
   SESSION_LOGS_ENABLED: boolean;
 }
@@ -657,18 +653,18 @@ export interface ServiceProbe {
   error?: string;
 }
 
-export interface ServicesHealth {
-  openrouter_proxy: ServiceProbe;
-  resumematcher_backend: ServiceProbe;
-  resumematcher_frontend: ServiceProbe;
+export interface NativeResumeEngineProbe extends ServiceProbe {
+  mode?: string;
+  renderer?: string;
+  master_slots?: string[];
+  tailored_count?: number;
 }
 
-export type LocalServiceId =
-  | "openrouter_proxy"
-  | "resumematcher_backend"
-  | "resumematcher_frontend"
-  | "resume_matcher"
-  | "ollama";
+export interface ServicesHealth {
+  native_resume_engine: NativeResumeEngineProbe;
+}
+
+export type LocalServiceId = "ollama";
 
 export interface StartServiceResponse {
   ok: boolean;

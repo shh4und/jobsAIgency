@@ -63,13 +63,9 @@ _EDITABLE_ENV_KEYS = frozenset(
         "SCRAPER_MIN_DELAY_SECONDS",
         "SCRAPER_MAX_DELAY_SECONDS",
         "SCRAPER_NAV_TIMEOUT_MS",
-        "RESUMEMATCHER_URL",
-        "RESUMEMATCHER_FRONTEND_URL",
+        "TAILORING_MODEL",
         "RESUMEMATCHER_PROMPT_ID",
-        "RESUMEMATCHER_AUTOSTART_FRONTEND",
-        "OPENROUTER_PROXY_AUTOSTART",
-        "OPENROUTER_PROXY_URL",
-        "OPENROUTER_PROXY_REASONING_MODE",
+        "TAILORING_REASONING_MODE",
         "GMAIL_QUERY",
         "SESSION_LOGS_ENABLED",
     }
@@ -1047,13 +1043,13 @@ def read_public_settings(settings: Settings) -> dict[str, Any]:
         "SCRAPER_MIN_DELAY_SECONDS": settings.SCRAPER_MIN_DELAY_SECONDS,
         "SCRAPER_MAX_DELAY_SECONDS": settings.SCRAPER_MAX_DELAY_SECONDS,
         "SCRAPER_NAV_TIMEOUT_MS": settings.SCRAPER_NAV_TIMEOUT_MS,
-        "RESUMEMATCHER_URL": settings.RESUMEMATCHER_URL,
-        "RESUMEMATCHER_FRONTEND_URL": settings.RESUMEMATCHER_FRONTEND_URL,
-        "RESUMEMATCHER_PROMPT_ID": settings.RESUMEMATCHER_PROMPT_ID,
-        "RESUMEMATCHER_AUTOSTART_FRONTEND": settings.RESUMEMATCHER_AUTOSTART_FRONTEND,
-        "OPENROUTER_PROXY_AUTOSTART": settings.OPENROUTER_PROXY_AUTOSTART,
-        "OPENROUTER_PROXY_URL": settings.OPENROUTER_PROXY_URL,
-        "OPENROUTER_PROXY_REASONING_MODE": settings.OPENROUTER_PROXY_REASONING_MODE,
+        "TAILORING_MODEL": (
+            settings.TAILORING_MODEL or settings.RESUMEMATCHER_MODEL or ""
+        ),
+        "RESUMEMATCHER_PROMPT_ID": (
+            settings.TAILORING_PROMPT_ID or settings.RESUMEMATCHER_PROMPT_ID
+        ),
+        "TAILORING_REASONING_MODE": settings.TAILORING_REASONING_MODE,
         "GMAIL_QUERY": settings.GMAIL_QUERY,
         "SESSION_LOGS_ENABLED": settings.SESSION_LOGS_ENABLED,
     }
@@ -1219,36 +1215,32 @@ async def _probe_http(url: str, *, timeout: float = 1.5) -> dict[str, Any]:
 
 
 async def check_services_health(settings: Settings) -> dict[str, Any]:
-    """Consulta saúde do proxy no-think e do Resume-Matcher (backend + frontend)."""
-    proxy_url = settings.OPENROUTER_PROXY_URL.rstrip("/") + "/health"
-    backend_url = settings.RESUMEMATCHER_URL.rstrip("/") + "/api/v1/health"
-    frontend_url = settings.RESUMEMATCHER_FRONTEND_URL.rstrip("/") + "/"
-
-    proxy = await _probe_http(proxy_url)
-    backend = await _probe_http(backend_url)
-    frontend = await _probe_http(frontend_url)
+    """Retorna o status do motor nativo de currículos (in-process em ``jobs.db``)."""
+    master_slots: list[str] = []
+    tailored_count = 0
+    if settings.DB_PATH.exists():
+        try:
+            with JobRepository(settings.DB_PATH) as repo:
+                master_slots = [m["slot"] for m in repo.list_master_resumes()]
+                tailored_count = len(repo.list_tailored_resumes(limit=10_000))
+        except Exception as exc:
+            logger.debug("falha ao inspecionar motor nativo em jobs.db: %s", exc)
     return {
-        "openrouter_proxy": proxy,
-        "resumematcher_backend": backend,
-        "resumematcher_frontend": frontend,
+        "native_resume_engine": {
+            "url": "in-process://src.resume.engine",
+            "healthy": True,
+            "mode": "native",
+            "renderer": "playwright_swiss_single",
+            "master_slots": master_slots,
+            "tailored_count": tailored_count,
+        }
     }
 
 
-_ALLOWED_START_SERVICES = frozenset(
-    {
-        "openrouter_proxy",
-        "resumematcher_backend",
-        "resumematcher_frontend",
-        "resume_matcher",
-        "ollama",
-    }
-)
+_ALLOWED_START_SERVICES = frozenset({"ollama"})
 
 _MANAGED_SERVICE_PIDS: dict[str, set[int]] = {}
 _SERVICE_LABELS: dict[str, str] = {
-    "openrouter_proxy": "Proxy OpenRouter",
-    "resumematcher_backend": "Resume-Matcher Backend",
-    "resumematcher_frontend": "Resume-Matcher Frontend",
     "ollama": "Ollama",
 }
 
@@ -1260,24 +1252,11 @@ def _canonical_service_id(service: str) -> str:
             f"Serviço desconhecido ou não permitido: {service!r}. "
             f"Permitidos: {', '.join(sorted(_ALLOWED_START_SERVICES))}."
         )
-    if normalized == "resume_matcher":
-        return "resumematcher_backend"
     return normalized
 
 
 def _service_port_and_probe(settings: Settings, canonical: str) -> tuple[int, str]:
-    if canonical == "openrouter_proxy":
-        parsed = urlsplit(settings.OPENROUTER_PROXY_URL)
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        return port, settings.OPENROUTER_PROXY_URL.rstrip("/") + "/health"
-    if canonical == "resumematcher_backend":
-        parsed = urlsplit(settings.RESUMEMATCHER_URL)
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        return port, settings.RESUMEMATCHER_URL.rstrip("/") + "/api/v1/health"
-    if canonical == "resumematcher_frontend":
-        parsed = urlsplit(settings.RESUMEMATCHER_FRONTEND_URL)
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        return port, settings.RESUMEMATCHER_FRONTEND_URL.rstrip("/") + "/"
+    _ = (settings, canonical)
     return 11434, "http://127.0.0.1:11434/api/tags"
 
 
@@ -1573,23 +1552,20 @@ async def reexport_job_pdf_service(
     *,
     allow_local_fallback: bool = False,
 ) -> dict[str, Any]:
-    """Re-exporta o PDF de uma vaga a partir do Resume-Matcher sem re-executar LLM."""
-    from src.resume.matcher_bridge import ResumeMatcherBridge
+    """Re-exporta o PDF de uma vaga nativamente a partir de ``tailored_resumes`` em ``jobs.db``."""
+    _ = allow_local_fallback
+    from src.resume.engine.service import NativeResumeEngine
 
     with JobRepository(settings.DB_PATH) as repo:
         job = repo.get_job(job_id)
         if job is None:
             raise FileNotFoundError(f"Vaga não encontrada: {job_id}")
-        bridge = ResumeMatcherBridge(settings)
+        engine = NativeResumeEngine(settings)
         try:
-            result = await bridge.reexport_job_pdf(
-                job,
-                repository=repo,
-                allow_local_fallback=allow_local_fallback,
-            )
+            result = await engine.reexport_job_pdf(job, repository=repo)
             summary = repo.get_pipeline_summary()
         finally:
-            await bridge.aclose()
+            await engine.aclose()
     return {**result, "summary": summary}
 
 
@@ -1597,190 +1573,6 @@ async def start_local_service(settings: Settings, service: str) -> dict[str, Any
     """Inicia de forma desacoplada um serviço local permitido (allowlist)."""
     normalized = service.strip().lower()
     canonical = _canonical_service_id(service)
-
-    if canonical == "openrouter_proxy":
-        probe_url = settings.OPENROUTER_PROXY_URL.rstrip("/") + "/health"
-        parsed = urlsplit(settings.OPENROUTER_PROXY_URL)
-        host = parsed.hostname or "127.0.0.1"
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        script_path = settings.OPENROUTER_PROXY_SCRIPT
-        reasoning_mode = settings.OPENROUTER_PROXY_REASONING_MODE
-        usage_log_path = settings.DATA_DIR / "openrouter_proxy_usage.jsonl"
-        cmd = [
-            sys.executable,
-            str(script_path),
-            "--host",
-            host,
-            "--port",
-            str(port),
-            "--reasoning-mode",
-            reasoning_mode,
-            "--usage-log",
-            str(usage_log_path),
-        ]
-        suggested = (
-            f"python {script_path} --host {host} --port {port} "
-            f"--reasoning-mode {reasoning_mode}"
-        )
-        if (await _probe_http(probe_url)).get("healthy"):
-            return {
-                "ok": True,
-                "service": normalized,
-                "started": False,
-                "pid": None,
-                "message": "Proxy OpenRouter já está em execução.",
-                "command": suggested,
-            }
-        if not script_path.exists():
-            return {
-                "ok": False,
-                "service": normalized,
-                "started": False,
-                "pid": None,
-                "message": f"Script do proxy não encontrado: {script_path}",
-                "command": suggested,
-            }
-        settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
-        log_path = settings.DATA_DIR / "openrouter_proxy.log"
-        with log_path.open("ab") as log_fh:
-            proc = subprocess.Popen(
-                cmd,
-                cwd=str(script_path.parent.parent),
-                stdout=log_fh,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-        _register_managed_pid(canonical, proc.pid)
-        return {
-            "ok": True,
-            "service": normalized,
-            "started": True,
-            "pid": proc.pid,
-            "message": f"Proxy OpenRouter iniciado (PID {proc.pid}).",
-            "command": suggested,
-        }
-
-    if canonical == "resumematcher_backend":
-        probe_url = settings.RESUMEMATCHER_URL.rstrip("/") + "/api/v1/health"
-        backend_dir = settings.RESUMEMATCHER_BACKEND_DIR
-        if not backend_dir.exists():
-            fallback_dir = PROJECT_ROOT.parent / "Resume-Matcher" / "apps" / "backend"
-            if fallback_dir.exists():
-                backend_dir = fallback_dir
-        suggested = f"cd {backend_dir} && uv run app"
-        if (await _probe_http(probe_url)).get("healthy"):
-            return {
-                "ok": True,
-                "service": normalized,
-                "started": False,
-                "pid": None,
-                "message": "Resume-Matcher Backend já está em execução.",
-                "command": suggested,
-            }
-        if not backend_dir.exists():
-            return {
-                "ok": False,
-                "service": normalized,
-                "started": False,
-                "pid": None,
-                "message": f"Diretório do Resume-Matcher Backend não encontrado: {backend_dir}",
-                "command": suggested,
-            }
-        uv_bin = shutil.which("uv")
-        if not uv_bin:
-            return {
-                "ok": False,
-                "service": normalized,
-                "started": False,
-                "pid": None,
-                "message": "Binário 'uv' não encontrado no PATH para iniciar o Resume-Matcher Backend.",
-                "command": suggested,
-            }
-        settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
-        log_path = settings.DATA_DIR / "resumematcher_backend.log"
-        with log_path.open("ab") as log_fh:
-            proc = subprocess.Popen(
-                [uv_bin, "run", "app"],
-                cwd=str(backend_dir),
-                stdout=log_fh,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-        _register_managed_pid(canonical, proc.pid)
-        return {
-            "ok": True,
-            "service": normalized,
-            "started": True,
-            "pid": proc.pid,
-            "message": f"Resume-Matcher Backend iniciado (PID {proc.pid}).",
-            "command": suggested,
-        }
-
-    if canonical == "resumematcher_frontend":
-        probe_url = settings.RESUMEMATCHER_FRONTEND_URL.rstrip("/") + "/"
-        frontend_dir = settings.RESUMEMATCHER_FRONTEND_DIR
-        if not frontend_dir.exists():
-            fallback_dir = PROJECT_ROOT.parent / "Resume-Matcher" / "apps" / "frontend"
-            if fallback_dir.exists():
-                frontend_dir = fallback_dir
-        use_prod_start = (frontend_dir / ".next" / "BUILD_ID").exists()
-        npm_script = "start" if use_prod_start else "dev"
-        suggested = f"cd {frontend_dir} && npm run {npm_script}"
-        if (await _probe_http(probe_url)).get("healthy"):
-            return {
-                "ok": True,
-                "service": normalized,
-                "started": False,
-                "pid": None,
-                "message": "Resume-Matcher Frontend já está em execução.",
-                "command": suggested,
-            }
-        if not frontend_dir.exists():
-            return {
-                "ok": False,
-                "service": normalized,
-                "started": False,
-                "pid": None,
-                "message": f"Diretório do Resume-Matcher Frontend não encontrado: {frontend_dir}",
-                "command": suggested,
-            }
-        npm_bin = _resolve_npm_binary()
-        if not npm_bin:
-            return {
-                "ok": False,
-                "service": normalized,
-                "started": False,
-                "pid": None,
-                "message": "Binário 'npm' não encontrado no PATH para iniciar o Resume-Matcher Frontend.",
-                "command": suggested,
-            }
-        parsed = urlsplit(settings.RESUMEMATCHER_FRONTEND_URL)
-        env = dict(os.environ)
-        npm_dir = str(Path(npm_bin).parent)
-        if npm_dir not in env.get("PATH", "").split(os.pathsep):
-            env["PATH"] = npm_dir + os.pathsep + env.get("PATH", "")
-        if parsed.port is not None:
-            env["PORT"] = str(parsed.port)
-        settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
-        log_path = settings.DATA_DIR / "resumematcher_frontend.log"
-        with log_path.open("ab") as log_fh:
-            proc = subprocess.Popen(
-                [npm_bin, "run", npm_script],
-                cwd=str(frontend_dir),
-                env=env,
-                stdout=log_fh,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-        _register_managed_pid(canonical, proc.pid)
-        return {
-            "ok": True,
-            "service": normalized,
-            "started": True,
-            "pid": proc.pid,
-            "message": f"Resume-Matcher Frontend iniciado via 'npm run {npm_script}' (PID {proc.pid}).",
-            "command": suggested,
-        }
 
     # ollama
     suggested = "ollama serve"
