@@ -1,11 +1,14 @@
-"""Serviços da API para os 2 slots de Master CVs (FUT-2 — Entrada & Extração Estruturada)."""
+"""Serviços da API para os 2 slots de Master CVs (FUT-2 — Entrada, Extração & Revisão)."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 from typing import Any, Literal
 
 from openai import AsyncOpenAI
+from pydantic import ValidationError
 
 from src.config import Settings
 from src.db import MASTER_RESUME_SLOTS, JobRepository
@@ -22,7 +25,17 @@ from src.resume.engine.ingestion import (
 )
 from src.resume.engine.llm_client import NativeResumeLLMClient
 from src.resume.engine.model_recommendations import get_recommended_models
-from src.resume.engine.schemas import has_meaningful_resume_content
+from src.resume.engine.renderer import (
+    NativePdfRenderer,
+    get_template_presets,
+    normalize_template_settings,
+    render_swiss_single_html,
+)
+from src.resume.engine.schemas import (
+    ResumeData,
+    has_meaningful_resume_content,
+    normalize_resume_data,
+)
 from src.resume.engine.translator import translate_master_resume
 
 MasterSlot = Literal["pt", "en"]
@@ -110,9 +123,12 @@ def serialize_master_slot(
     )
     has_structured = has_meaningful_resume_content(structured_data)
     has_raw = bool(raw_text.strip())
+    is_reviewed = bool(record.get("is_reviewed", True)) if (record and has_structured) else False
 
-    if has_structured:
-        status: Literal["ready", "raw_only", "empty"] = "ready"
+    if has_structured and is_reviewed:
+        status: Literal["ready", "needs_review", "raw_only", "empty"] = "ready"
+    elif has_structured:
+        status = "needs_review"
     elif has_raw:
         status = "raw_only"
     else:
@@ -124,6 +140,7 @@ def serialize_master_slot(
         "label": meta["label"],
         "description": meta["description"],
         "status": status,
+        "is_reviewed": is_reviewed,
         "title": record.get("title") if record else None,
         "source_filename": record.get("source_filename") if record else None,
         "has_raw_text": has_raw,
@@ -140,8 +157,12 @@ def serialize_master_slot(
     }
     if include_content:
         payload["raw_text"] = raw_text
-        payload["structured_data"] = structured_data if has_structured else None
-        payload["template_settings"] = record.get("template_settings") if record else None
+        payload["structured_data"] = (
+            normalize_resume_data(structured_data) if has_structured else None
+        )
+        payload["template_settings"] = normalize_template_settings(
+            record.get("template_settings") if record else None
+        )
     return payload
 
 
@@ -153,17 +174,29 @@ def list_master_resume_slots(
     records = {rec["slot"]: rec for rec in repo.list_master_resumes()}
     pt_rec = records.get("pt")
     en_rec = records.get("en")
-    pt_ready = bool(pt_rec and has_meaningful_resume_content(pt_rec.get("structured_data") or {}))
-    en_ready = bool(en_rec and has_meaningful_resume_content(en_rec.get("structured_data") or {}))
+    pt_has_structured = bool(
+        pt_rec and has_meaningful_resume_content(pt_rec.get("structured_data") or {})
+    )
+    en_has_structured = bool(
+        en_rec and has_meaningful_resume_content(en_rec.get("structured_data") or {})
+    )
+    pt_ready = bool(pt_has_structured and pt_rec and pt_rec.get("is_reviewed", True))
+    en_ready = bool(en_has_structured and en_rec and en_rec.get("is_reviewed", True))
 
     slots = [
-        serialize_master_slot("pt", pt_rec, other_ready=en_ready, include_content=False),
-        serialize_master_slot("en", en_rec, other_ready=pt_ready, include_content=False),
+        serialize_master_slot(
+            "pt", pt_rec, other_ready=en_has_structured, include_content=False
+        ),
+        serialize_master_slot(
+            "en", en_rec, other_ready=pt_has_structured, include_content=False
+        ),
     ]
     extraction_recs = get_recommended_models(settings, task="resume_extraction")
     return {
         "slots": slots,
         "ready_count": int(pt_ready) + int(en_ready),
+        "needs_review_count": int(pt_has_structured and not pt_ready)
+        + int(en_has_structured and not en_ready),
         "limits": {
             "allowed_extensions": sorted(ALLOWED_RESUME_EXTENSIONS),
             "max_upload_bytes": MAX_RESUME_UPLOAD_BYTES,
@@ -173,6 +206,8 @@ def list_master_resume_slots(
         "default_translation_model": _effective_translation_model(settings),
         "default_extraction_model": extraction_recs["default_model"],
         "recommended_extraction_models": extraction_recs["models"],
+        "template_presets": get_template_presets(),
+        "default_template_settings": normalize_template_settings(None),
     }
 
 
@@ -232,6 +267,7 @@ def _persist_ingested_input(
         else (f"pasted_{slot}.md" if parsed.source_type == "paste" else None)
     )
 
+    had_structured = has_meaningful_resume_content(existing_structured)
     saved = repo.upsert_master_resume(
         slot,
         language=_SLOT_META[slot]["language"],
@@ -242,6 +278,7 @@ def _persist_ingested_input(
         template_settings=existing_template,
         content_hash=parsed.content_hash,
         legacy_resume_id=existing_legacy_id,
+        is_reviewed=None if had_structured else False,
     )
 
     other_slot: MasterSlot = "en" if slot == "pt" else "pt"
@@ -348,6 +385,7 @@ async def extract_master_resume_slot(
         template_settings=existing.get("template_settings") if existing else None,
         content_hash=extraction.content_hash,
         legacy_resume_id=existing.get("legacy_resume_id") if existing else None,
+        is_reviewed=False,
     )
 
     other_slot: MasterSlot = "en" if normalized == "pt" else "pt"
@@ -436,6 +474,7 @@ async def translate_master_resume_slot(
         raw_text=translation.raw_text,
         template_settings=source_rec.get("template_settings"),
         content_hash=translation.content_hash,
+        is_reviewed=False,
     )
 
     return {
@@ -453,6 +492,207 @@ async def translate_master_resume_slot(
             "llm_usage": translation.llm_usage,
         },
     }
+
+
+def _validate_structured_payload(raw_data: Any) -> dict[str, Any]:
+    if not isinstance(raw_data, dict):
+        raise ValueError("Campo 'structured_data' deve ser um objeto JSON válido (ResumeData).")
+    try:
+        validated = ResumeData.model_validate(raw_data).model_dump(mode="json")
+    except ValidationError as exc:
+        first_err = exc.errors()[0] if exc.errors() else None
+        detail = (
+            f"{'.'.join(str(p) for p in first_err.get('loc', ()))}: {first_err.get('msg')}"
+            if first_err
+            else str(exc)
+        )
+        raise ValueError(f"ResumeData inválido: {detail}") from exc
+    return normalize_resume_data(validated)
+
+
+def _resolve_preview_inputs(
+    repo: JobRepository,
+    *,
+    slot: MasterSlot,
+    structured_data: dict[str, Any] | None = None,
+    template_settings: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    existing = repo.get_master_resume(slot)
+
+    if structured_data is not None:
+        resolved_data = _validate_structured_payload(structured_data)
+    else:
+        stored = (
+            existing.get("structured_data")
+            if existing and isinstance(existing.get("structured_data"), dict)
+            else {}
+        )
+        resolved_data = normalize_resume_data(stored) if stored else {}
+
+    if not has_meaningful_resume_content(resolved_data):
+        slot_label = _SLOT_META[slot]["label"]
+        raise MasterResumeConflictError(
+            f"O slot {slot_label} ainda não possui dados estruturados suficientes para renderizar o template."
+        )
+
+    if template_settings is not None:
+        if not isinstance(template_settings, dict):
+            raise ValueError("Campo 'template_settings' deve ser um objeto JSON válido.")
+        resolved_settings = normalize_template_settings(template_settings)
+    else:
+        resolved_settings = normalize_template_settings(
+            existing.get("template_settings") if existing else None
+        )
+
+    return resolved_data, resolved_settings
+
+
+def update_master_resume_slot(
+    repo: JobRepository,
+    *,
+    slot: str,
+    structured_data: dict[str, Any] | None = None,
+    template_settings: dict[str, Any] | None = None,
+    title: str | None = None,
+    mark_ready: bool | None = None,
+) -> dict[str, Any]:
+    """Atualiza ``structured_data``, ``template_settings``, título e status de revisão do slot."""
+    normalized = normalize_master_slot(slot)
+    existing = repo.get_master_resume(normalized)
+
+    if structured_data is not None:
+        target_structured = _validate_structured_payload(structured_data)
+    elif existing and isinstance(existing.get("structured_data"), dict):
+        target_structured = normalize_resume_data(existing["structured_data"])
+    else:
+        target_structured = {}
+
+    if not has_meaningful_resume_content(target_structured):
+        raise ValueError(
+            "O currículo precisa conter ao menos informações básicas (nome, contato, resumo, "
+            "experiência, formação, projeto ou habilidades) para ser salvo."
+        )
+
+    if template_settings is not None:
+        if not isinstance(template_settings, dict):
+            raise ValueError("Campo 'template_settings' deve ser um objeto JSON válido.")
+        target_template = normalize_template_settings(template_settings)
+    else:
+        target_template = normalize_template_settings(
+            existing.get("template_settings") if existing else None
+        )
+
+    clean_title = (title or "").strip() or None
+    if clean_title is None:
+        if existing and existing.get("title"):
+            clean_title = str(existing["title"])
+        else:
+            clean_title = _SLOT_META[normalized]["label"]
+
+    canonical = json.dumps(
+        {
+            "structured_data": target_structured,
+            "template_settings": target_template,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    content_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    if mark_ready is not None:
+        next_reviewed: bool | None = bool(mark_ready)
+    elif existing is not None:
+        next_reviewed = None
+    else:
+        next_reviewed = False
+
+    saved = repo.upsert_master_resume(
+        normalized,
+        language=_SLOT_META[normalized]["language"],
+        structured_data=target_structured,
+        title=clean_title,
+        source_filename=existing.get("source_filename") if existing else None,
+        raw_text=str(existing.get("raw_text") or "") if existing else "",
+        template_settings=target_template,
+        content_hash=content_hash,
+        legacy_resume_id=existing.get("legacy_resume_id") if existing else None,
+        is_reviewed=next_reviewed,
+    )
+
+    other_slot: MasterSlot = "en" if normalized == "pt" else "pt"
+    other_rec = repo.get_master_resume(other_slot)
+    other_has_structured = bool(
+        other_rec and has_meaningful_resume_content(other_rec.get("structured_data") or {})
+    )
+    return {
+        "saved": True,
+        "slot": serialize_master_slot(
+            normalized,
+            saved,
+            other_ready=other_has_structured,
+            include_content=True,
+        ),
+    }
+
+
+def render_master_resume_preview_html(
+    repo: JobRepository,
+    *,
+    slot: str,
+    structured_data: dict[str, Any] | None = None,
+    template_settings: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Renderiza HTML ``swiss-single`` instantâneo para preview WYSIWYG no editor."""
+    normalized = normalize_master_slot(slot)
+    resolved_data, resolved_settings = _resolve_preview_inputs(
+        repo,
+        slot=normalized,
+        structured_data=structured_data,
+        template_settings=template_settings,
+    )
+    html_doc = render_swiss_single_html(
+        resolved_data,
+        template_settings=resolved_settings,
+        lang=normalized,
+        print_mode=False,
+    )
+    return {
+        "slot": normalized,
+        "html": html_doc,
+        "template_settings": resolved_settings,
+    }
+
+
+async def render_master_resume_preview_pdf(
+    repo: JobRepository,
+    settings: Settings,
+    *,
+    slot: str,
+    structured_data: dict[str, Any] | None = None,
+    template_settings: dict[str, Any] | None = None,
+    pdf_renderer: Any | None = None,
+) -> bytes:
+    """Renderiza bytes PDF reais ``swiss-single`` via Playwright (ou renderer injetado)."""
+    normalized = normalize_master_slot(slot)
+    resolved_data, resolved_settings = _resolve_preview_inputs(
+        repo,
+        slot=normalized,
+        structured_data=structured_data,
+        template_settings=template_settings,
+    )
+    owns_renderer = pdf_renderer is None
+    renderer = pdf_renderer or NativePdfRenderer(
+        chromium_executable_path=settings.CHROMIUM_EXECUTABLE_PATH
+    )
+    try:
+        return await renderer.render_resume_pdf_bytes(
+            resolved_data,
+            template_settings=resolved_settings,
+            lang=normalized,
+        )
+    finally:
+        if owns_renderer:
+            await renderer.aclose()
 
 
 def clear_master_resume_slot(repo: JobRepository, slot: str) -> dict[str, Any]:
@@ -486,6 +726,9 @@ __all__ = [
     "ingest_master_resume_upload",
     "list_master_resume_slots",
     "normalize_master_slot",
+    "render_master_resume_preview_html",
+    "render_master_resume_preview_pdf",
     "serialize_master_slot",
     "translate_master_resume_slot",
+    "update_master_resume_slot",
 ]

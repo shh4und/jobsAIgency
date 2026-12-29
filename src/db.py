@@ -164,6 +164,7 @@ CREATE TABLE IF NOT EXISTS master_resumes (
     template_settings TEXT,
     content_hash      TEXT,
     legacy_resume_id  TEXT,
+    is_reviewed       INTEGER NOT NULL DEFAULT 1,
     created_at        TEXT NOT NULL,
     updated_at        TEXT NOT NULL
 );
@@ -191,6 +192,13 @@ CREATE INDEX IF NOT EXISTS idx_tailored_resumes_job_id ON tailored_resumes (job_
 
 def _ensure_resume_engine_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(_RESUME_ENGINE_SCHEMA)
+    existing_cols = {
+        info["name"] for info in conn.execute("PRAGMA table_info(master_resumes)").fetchall()
+    }
+    if "is_reviewed" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE master_resumes ADD COLUMN is_reviewed INTEGER NOT NULL DEFAULT 1"
+        )
 
 POSTED_AT_SOURCE_PRIORITY: dict[str, int] = {
     "json_ld": 100,
@@ -2139,6 +2147,7 @@ class JobRepository:
         template_settings: dict[str, Any] | None = None,
         content_hash: str | None = None,
         legacy_resume_id: str | None = None,
+        is_reviewed: bool | None = None,
     ) -> dict[str, Any]:
         normalized_slot = slot.strip().lower()
         if normalized_slot not in MASTER_RESUME_SLOTS:
@@ -2153,14 +2162,16 @@ class JobRepository:
         effective_hash = content_hash or hashlib.sha256(
             structured_json.encode("utf-8")
         ).hexdigest()
+        insert_reviewed = 1 if is_reviewed is None else (1 if is_reviewed else 0)
+        update_reviewed = None if is_reviewed is None else (1 if is_reviewed else 0)
         with self._transaction() as conn:
             conn.execute(
                 """
                 INSERT INTO master_resumes (
                     slot, language, title, source_filename, raw_text,
                     structured_json, template_settings, content_hash,
-                    legacy_resume_id, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    legacy_resume_id, is_reviewed, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(slot) DO UPDATE SET
                     language          = excluded.language,
                     title             = COALESCE(excluded.title, master_resumes.title),
@@ -2170,6 +2181,7 @@ class JobRepository:
                     template_settings = COALESCE(excluded.template_settings, master_resumes.template_settings),
                     content_hash      = excluded.content_hash,
                     legacy_resume_id  = COALESCE(excluded.legacy_resume_id, master_resumes.legacy_resume_id),
+                    is_reviewed       = COALESCE(?, master_resumes.is_reviewed),
                     updated_at        = excluded.updated_at
                 """,
                 (
@@ -2182,8 +2194,10 @@ class JobRepository:
                     template_json,
                     effective_hash,
                     _clean_opt(legacy_resume_id),
+                    insert_reviewed,
                     now,
                     now,
+                    update_reviewed,
                 ),
             )
         rec = self.get_master_resume(normalized_slot)
@@ -2636,6 +2650,8 @@ def _parse_json_or_none(raw: Any) -> Any:
 
 def _row_to_master_resume(row: sqlite3.Row) -> dict[str, Any]:
     structured = _parse_json_or_none(row["structured_json"])
+    keys = row.keys()
+    raw_reviewed = row["is_reviewed"] if "is_reviewed" in keys else 1
     return {
         "slot": row["slot"],
         "language": row["language"],
@@ -2646,6 +2662,7 @@ def _row_to_master_resume(row: sqlite3.Row) -> dict[str, Any]:
         "template_settings": _parse_json_or_none(row["template_settings"]),
         "content_hash": row["content_hash"],
         "legacy_resume_id": row["legacy_resume_id"],
+        "is_reviewed": bool(raw_reviewed),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }

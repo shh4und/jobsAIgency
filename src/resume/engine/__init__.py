@@ -31,9 +31,11 @@ from src.resume.engine.model_recommendations import (
 from src.resume.engine.migration import MigrationReport, migrate_from_resume_matcher_db
 from src.resume.engine.renderer import (
     DEFAULT_TEMPLATE_SETTINGS,
+    SWISS_TEMPLATE_PRESETS,
     NativePdfRenderer,
     build_running_header_css,
     format_date_range,
+    get_template_presets,
     group_skills,
     normalize_template_settings,
     render_swiss_single_html,
@@ -103,6 +105,7 @@ __all__ = [
     "ResumeChange",
     "ResumeData",
     "ResumeIngestionError",
+    "SWISS_TEMPLATE_PRESETS",
     "TailoringResult",
     "WEIGHTS",
     "analyze_keyword_gaps",
@@ -122,6 +125,7 @@ __all__ = [
     "force_keywords",
     "format_date_range",
     "get_recommended_models",
+    "get_template_presets",
     "grounding_review_warnings",
     "group_skills",
     "keyword_in_text",

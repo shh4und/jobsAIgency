@@ -131,6 +131,119 @@ DEFAULT_TEMPLATE_SETTINGS: dict[str, Any] = {
     "photoSide": "right",
 }
 
+SWISS_TEMPLATE_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "compact_one_page",
+        "label": "Compacto 1 Página",
+        "description": (
+            "Densidade otimizada para caber em 1 página A4 com margens enxutas (8mm), "
+            "títulos serifados e corpo sans-serif limpo."
+        ),
+        "is_default": True,
+        "settings": {
+            "template": "swiss-single",
+            "pageSize": "A4",
+            "margins": {"top": 8, "bottom": 8, "left": 8, "right": 8},
+            "spacing": {"section": 3, "item": 2, "lineHeight": 3},
+            "fontSize": {
+                "base": 2,
+                "headerScale": 3,
+                "headerFont": "serif",
+                "bodyFont": "sans-serif",
+            },
+            "compactMode": True,
+            "showContactIcons": True,
+            "accentColor": "blue",
+            "linkStyle": "chip",
+            "listStyle": {
+                "skills": "comma",
+                "languages": "comma",
+                "certifications": "pills",
+                "awards": "pills",
+            },
+            "photoSide": "right",
+        },
+    },
+    {
+        "id": "classic_swiss",
+        "label": "Clássico Suíço",
+        "description": (
+            "Respiro editorial equilibrado (margens 12mm, modo confortável), "
+            "títulos serifados e leitura elegante para currículos de 1 a 2 páginas."
+        ),
+        "is_default": False,
+        "settings": {
+            "template": "swiss-single",
+            "pageSize": "A4",
+            "margins": {"top": 12, "bottom": 12, "left": 12, "right": 12},
+            "spacing": {"section": 3, "item": 3, "lineHeight": 3},
+            "fontSize": {
+                "base": 2,
+                "headerScale": 3,
+                "headerFont": "serif",
+                "bodyFont": "sans-serif",
+            },
+            "compactMode": False,
+            "showContactIcons": True,
+            "accentColor": "blue",
+            "linkStyle": "chip",
+            "listStyle": {
+                "skills": "comma",
+                "languages": "comma",
+                "certifications": "pills",
+                "awards": "pills",
+            },
+            "photoSide": "right",
+        },
+    },
+    {
+        "id": "modern_sans",
+        "label": "Moderno Sans",
+        "description": (
+            "Visual técnico contemporâneo 100% sans-serif com skills em pílulas, "
+            "links diretos e destaque em verde esmeralda."
+        ),
+        "is_default": False,
+        "settings": {
+            "template": "swiss-single",
+            "pageSize": "A4",
+            "margins": {"top": 10, "bottom": 10, "left": 10, "right": 10},
+            "spacing": {"section": 3, "item": 2, "lineHeight": 3},
+            "fontSize": {
+                "base": 2,
+                "headerScale": 3,
+                "headerFont": "sans-serif",
+                "bodyFont": "sans-serif",
+            },
+            "compactMode": False,
+            "showContactIcons": True,
+            "accentColor": "green",
+            "linkStyle": "url",
+            "listStyle": {
+                "skills": "pills",
+                "languages": "comma",
+                "certifications": "pills",
+                "awards": "pills",
+            },
+            "photoSide": "right",
+        },
+    },
+]
+
+
+def get_template_presets() -> list[dict[str, Any]]:
+    """Retorna os presets de estilo do template nativo ``swiss-single`` normalizados."""
+    return [
+        {
+            "id": preset["id"],
+            "label": preset["label"],
+            "description": preset["description"],
+            "is_default": bool(preset.get("is_default", False)),
+            "settings": normalize_template_settings(preset["settings"]),
+        }
+        for preset in SWISS_TEMPLATE_PRESETS
+    ]
+
 DEFAULT_SECTION_META: list[dict[str, Any]] = [
     {
         "id": "personalInfo",

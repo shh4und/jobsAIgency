@@ -368,9 +368,10 @@ class TestMasterResumeExtractionApi(unittest.TestCase):
         self.assertEqual(extract.status_code, 200)
         data = extract.json()
 
-        # Slot transiciona de raw_only -> ready mantendo raw_text e title
+        # Slot transiciona de raw_only -> needs_review (aguardando revisão) mantendo raw_text e title
         slot_data = data["slot"]
-        self.assertEqual(slot_data["status"], "ready")
+        self.assertEqual(slot_data["status"], "needs_review")
+        self.assertFalse(slot_data["is_reviewed"])
         self.assertEqual(slot_data["title"], "Master PT Principal")
         self.assertEqual(slot_data["source_filename"], "pasted_pt.md")
         self.assertTrue(slot_data["has_raw_text"])
@@ -394,9 +395,10 @@ class TestMasterResumeExtractionApi(unittest.TestCase):
         self.assertEqual(len(fake_llm.calls), 2)
         self.assertEqual(fake_llm.calls[0]["model"], "openai/gpt-4.1-mini")
 
-        # Slot EN agora tem can_translate_from_other=True
+        # Slot PT está em revisão (needs_review_count=1, ready_count=0); EN já pode traduzir do PT
         listing = client.get("/api/master-resumes").json()
-        self.assertEqual(listing["ready_count"], 1)
+        self.assertEqual(listing["ready_count"], 0)
+        self.assertEqual(listing["needs_review_count"], 1)
         en_slot = next(s for s in listing["slots"] if s["slot"] == "en")
         self.assertTrue(en_slot["can_translate_from_other"])
 

@@ -1231,6 +1231,7 @@ async def check_services_health(settings: Settings) -> dict[str, Any]:
                     m["slot"]
                     for m in repo.list_master_resumes()
                     if has_meaningful_resume_content(m.get("structured_data") or {})
+                    and bool(m.get("is_reviewed", True))
                 ]
                 tailored_count = len(repo.list_tailored_resumes(limit=10_000))
         except Exception as exc:

@@ -89,6 +89,14 @@ class NativeResumeEngine:
             "allowed_skills": tuple(s.name for s in profile.tech_stack.skills),
         }
 
+    @staticmethod
+    def _is_master_ready(master: dict[str, Any] | None) -> bool:
+        if master is None:
+            return False
+        if not has_meaningful_resume_content(master.get("structured_data") or {}):
+            return False
+        return bool(master.get("is_reviewed", True))
+
     def _resolve_master_resume(
         self, repository: JobRepository, slot: str
     ) -> dict[str, Any]:
@@ -96,9 +104,8 @@ class NativeResumeEngine:
 
         normalized_slot = "en" if slot.lower().startswith("en") else "pt"
         master = repository.get_master_resume(normalized_slot)
-        if master is not None and has_meaningful_resume_content(
-            master.get("structured_data") or {}
-        ):
+        if self._is_master_ready(master):
+            assert master is not None
             return master
 
         # Fallback automático: tenta importar uma única vez do resume_matcher.db legado se existir
@@ -120,17 +127,15 @@ class NativeResumeEngine:
                 import_tailored=False,
             )
             master = repository.get_master_resume(normalized_slot)
-            if master is not None and has_meaningful_resume_content(
-                master.get("structured_data") or {}
-            ):
+            if self._is_master_ready(master):
+                assert master is not None
                 return master
 
-        # Se existir o outro slot estruturado, faz fallback seguro para ele antes de falhar
+        # Se existir o outro slot estruturado e revisado, faz fallback seguro para ele antes de falhar
         other_slot = "pt" if normalized_slot == "en" else "en"
         fallback = repository.get_master_resume(other_slot)
-        if fallback is not None and has_meaningful_resume_content(
-            fallback.get("structured_data") or {}
-        ):
+        if self._is_master_ready(fallback):
+            assert fallback is not None
             logger.warning(
                 "Master CV '%s' não encontrado/pronto em jobs.db; usando slot '%s' como fallback",
                 normalized_slot,
@@ -138,9 +143,23 @@ class NativeResumeEngine:
             )
             return fallback
 
+        if (
+            master is not None
+            and has_meaningful_resume_content(master.get("structured_data") or {})
+            and not master.get("is_reviewed", True)
+        ) or (
+            fallback is not None
+            and has_meaningful_resume_content(fallback.get("structured_data") or {})
+            and not fallback.get("is_reviewed", True)
+        ):
+            raise ResumeMatcherError(
+                "Seu Master CV foi extraído, mas ainda está aguardando revisão. "
+                "Revise o template na aba Currículos Master e clique em 'Marcar como Pronto'."
+            )
+
         raise ResumeMatcherError(
-            "Nenhum Master CV estruturado cadastrado em jobs.db (tabela master_resumes). "
-            "Cadastre ou extraia seus Master CVs na aba Currículos Master."
+            "Nenhum Master CV pronto cadastrado em jobs.db (tabela master_resumes). "
+            "Cadastre, extraia e marque seus Master CVs como Pronto na aba Currículos Master."
         )
 
     def _effective_prompt_id(self) -> str:

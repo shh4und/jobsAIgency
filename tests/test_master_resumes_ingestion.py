@@ -581,9 +581,10 @@ class TestMasterResumesApi(unittest.TestCase):
         )
         self.assertEqual(tr.status_code, 200)
         tr_body = tr.json()
-        self.assertEqual(tr_body["slot"]["status"], "ready")
+        self.assertEqual(tr_body["slot"]["status"], "needs_review")
+        self.assertFalse(tr_body["slot"]["is_reviewed"])
         self.assertEqual(tr_body["slot"]["source_filename"], "translated_from_pt.json")
-        self.assertEqual(tr_body["slot"]["template_settings"], {"compactMode": True})
+        self.assertTrue(tr_body["slot"]["template_settings"]["compactMode"])
         self.assertEqual(
             tr_body["slot"]["structured_data"]["personalInfo"]["title"],
             "Mid-Level Software Engineer",

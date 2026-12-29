@@ -32,7 +32,10 @@ from src.server.master_resumes import (
     ingest_master_resume_paste,
     ingest_master_resume_upload,
     list_master_resume_slots,
+    render_master_resume_preview_html,
+    render_master_resume_preview_pdf,
     translate_master_resume_slot,
+    update_master_resume_slot,
 )
 from src.server.runner import PipelineConflictError, PipelineRunner
 from src.server.services import (
@@ -859,6 +862,91 @@ def create_app(
                 status_code=502,
             )
 
+    async def master_resume_update(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        slot = request.path_params["slot"]
+        try:
+            body = await _read_json_body(request)
+            structured_data = body.get("structured_data")
+            template_settings = body.get("template_settings")
+            raw_title = body.get("title")
+            title = (
+                str(raw_title).strip()
+                if isinstance(raw_title, str) and raw_title.strip()
+                else None
+            )
+            raw_mark_ready = body.get("mark_ready")
+            if raw_mark_ready is not None and not isinstance(raw_mark_ready, bool):
+                return _json_error(
+                    "Campo 'mark_ready' deve ser booleano (true/false).",
+                    status_code=400,
+                )
+            with JobRepository(settings.DB_PATH) as repo:
+                result = update_master_resume_slot(
+                    repo,
+                    slot=slot,
+                    structured_data=structured_data,
+                    template_settings=template_settings,
+                    title=title,
+                    mark_ready=raw_mark_ready,
+                )
+            return JSONResponse(result, status_code=200)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def master_resume_preview_html(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        slot = request.path_params["slot"]
+        try:
+            body = await _read_json_body(request)
+            with JobRepository(settings.DB_PATH) as repo:
+                result = render_master_resume_preview_html(
+                    repo,
+                    slot=slot,
+                    structured_data=body.get("structured_data"),
+                    template_settings=body.get("template_settings"),
+                )
+            return JSONResponse(result, status_code=200)
+        except MasterResumeConflictError as exc:
+            return _json_error(str(exc), status_code=409)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def master_resume_preview_pdf(request: Request) -> Response:
+        settings = settings_provider()
+        slot = request.path_params["slot"]
+        try:
+            body = await _read_json_body(request) if request.method == "POST" else {}
+            injected_renderer = getattr(request.app.state, "master_resume_pdf_renderer", None)
+            with JobRepository(settings.DB_PATH) as repo:
+                pdf_bytes = await render_master_resume_preview_pdf(
+                    repo,
+                    settings,
+                    slot=slot,
+                    structured_data=body.get("structured_data"),
+                    template_settings=body.get("template_settings"),
+                    pdf_renderer=injected_renderer,
+                )
+            return Response(
+                content=pdf_bytes,
+                media_type="application/pdf",
+                headers={
+                    "Cache-Control": "no-store, no-cache, must-revalidate",
+                    "Pragma": "no-cache",
+                    "Content-Disposition": f'inline; filename="master_{slot.lower()}.pdf"',
+                },
+            )
+        except MasterResumeConflictError as exc:
+            return _json_error(str(exc), status_code=409)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+        except Exception as exc:
+            logger.exception("falha ao gerar preview PDF do Master CV para slot=%s", slot)
+            return _json_error(
+                f"Falha ao renderizar preview PDF do Master CV: {exc}",
+                status_code=502,
+            )
+
     async def master_resume_delete(request: Request) -> JSONResponse:
         settings = settings_provider()
         slot = request.path_params["slot"]
@@ -962,11 +1050,27 @@ def create_app(
         ),
         Route("/api/master-resumes", master_resumes_list, methods=["GET"]),
         Route("/api/master-resumes/{slot:str}", master_resume_detail, methods=["GET"]),
+        Route("/api/master-resumes/{slot:str}", master_resume_update, methods=["PUT"]),
         Route("/api/master-resumes/{slot:str}", master_resume_delete, methods=["DELETE"]),
         Route("/api/master-resumes/{slot:str}/upload", master_resume_upload, methods=["POST"]),
         Route("/api/master-resumes/{slot:str}/paste", master_resume_paste, methods=["POST"]),
         Route("/api/master-resumes/{slot:str}/extract", master_resume_extract, methods=["POST"]),
         Route("/api/master-resumes/{slot:str}/translate", master_resume_translate, methods=["POST"]),
+        Route(
+            "/api/master-resumes/{slot:str}/preview-html",
+            master_resume_preview_html,
+            methods=["POST"],
+        ),
+        Route(
+            "/api/master-resumes/{slot:str}/preview-pdf",
+            master_resume_preview_pdf,
+            methods=["POST"],
+        ),
+        Route(
+            "/api/master-resumes/{slot:str}/pdf",
+            master_resume_preview_pdf,
+            methods=["GET"],
+        ),
         Route("/api/config/settings", get_settings_endpoint, methods=["GET"]),
         Route("/api/config/settings", patch_settings_endpoint, methods=["PATCH"]),
         Route("/api/accounts/status", accounts_status, methods=["GET"]),
