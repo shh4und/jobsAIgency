@@ -1,4 +1,4 @@
-"""Serviços da API para os 2 slots de Master CVs (FUT-2 — Fluxo 1: Entrada)."""
+"""Serviços da API para os 2 slots de Master CVs (FUT-2 — Entrada & Extração Estruturada)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from openai import AsyncOpenAI
 
 from src.config import Settings
 from src.db import MASTER_RESUME_SLOTS, JobRepository
+from src.resume.engine.extractor import extract_master_resume
 from src.resume.engine.ingestion import (
     ALLOWED_RESUME_EXTENSIONS,
     MAX_RESUME_TEXT_CHARS,
@@ -20,6 +21,7 @@ from src.resume.engine.ingestion import (
     parse_resume_upload,
 )
 from src.resume.engine.llm_client import NativeResumeLLMClient
+from src.resume.engine.model_recommendations import get_recommended_models
 from src.resume.engine.schemas import has_meaningful_resume_content
 from src.resume.engine.translator import translate_master_resume
 
@@ -68,13 +70,26 @@ def _summarize_structured_data(data: dict[str, Any]) -> dict[str, Any] | None:
         for s in (additional.get("technicalSkills") or [])
         if isinstance(s, str) and s.strip() and s.strip() != "---"
     ]
+    languages = [
+        lang
+        for lang in (additional.get("languages") or [])
+        if isinstance(lang, str) and lang.strip()
+    ]
+    certifications = [
+        cert
+        for cert in (additional.get("certificationsTraining") or [])
+        if isinstance(cert, str) and cert.strip()
+    ]
     return {
         "name": str(personal.get("name") or "").strip() or None,
         "headline": str(personal.get("title") or "").strip() or None,
+        "has_summary": bool(str(data.get("summary") or "").strip()),
         "experience_count": len(data.get("workExperience") or []),
         "education_count": len(data.get("education") or []),
         "projects_count": len(data.get("personalProjects") or []),
         "skills_count": len(skills),
+        "languages_count": len(languages),
+        "certifications_count": len(certifications),
     }
 
 
@@ -145,6 +160,7 @@ def list_master_resume_slots(
         serialize_master_slot("pt", pt_rec, other_ready=en_ready, include_content=False),
         serialize_master_slot("en", en_rec, other_ready=pt_ready, include_content=False),
     ]
+    extraction_recs = get_recommended_models(settings, task="resume_extraction")
     return {
         "slots": slots,
         "ready_count": int(pt_ready) + int(en_ready),
@@ -155,7 +171,18 @@ def list_master_resume_slots(
             "min_text_chars": MIN_RESUME_TEXT_CHARS,
         },
         "default_translation_model": _effective_translation_model(settings),
+        "default_extraction_model": extraction_recs["default_model"],
+        "recommended_extraction_models": extraction_recs["models"],
     }
+
+
+def get_onboarding_recommended_models(
+    settings: Settings,
+    *,
+    task: str = "resume_extraction",
+) -> dict[str, Any]:
+    """Retorna sugestões de modelos OpenRouter para tarefas de Master CV e Onboarding."""
+    return get_recommended_models(settings, task=task)
 
 
 def get_master_resume_slot(repo: JobRepository, slot: str) -> dict[str, Any]:
@@ -265,6 +292,88 @@ def ingest_master_resume_paste(
     return _persist_ingested_input(repo, slot=normalized, parsed=parsed, title=title)
 
 
+async def extract_master_resume_slot(
+    repo: JobRepository,
+    settings: Settings,
+    *,
+    slot: str,
+    model: str | None = None,
+    reasoning_mode: str | None = None,
+    openai_client: AsyncOpenAI | None = None,
+) -> dict[str, Any]:
+    """Converte o ``raw_text`` do ``slot`` em ``ResumeData`` estruturado via LLM."""
+    normalized = normalize_master_slot(slot)
+    existing = repo.get_master_resume(normalized)
+    raw_text = str(existing.get("raw_text") or "").strip() if existing else ""
+    if len(raw_text) < MIN_RESUME_TEXT_CHARS:
+        slot_label = _SLOT_META[normalized]["label"]
+        raise MasterResumeConflictError(
+            f"O slot {slot_label} ainda não possui texto fonte suficiente carregado "
+            "para extração estruturada. Envie um arquivo ou cole o conteúdo primeiro."
+        )
+
+    if openai_client is None and not settings.OPENROUTER_API_KEY.get_secret_value().strip():
+        raise ValueError(
+            "OPENROUTER_API_KEY não configurada. Configure a chave em Configurações antes de extrair."
+        )
+
+    effective_model = (model or "").strip() or get_recommended_models(
+        settings, task="resume_extraction"
+    )["default_model"]
+
+    llm_client = NativeResumeLLMClient(
+        settings,
+        model=effective_model,
+        reasoning_mode=reasoning_mode,
+        openai_client=openai_client,
+        repository=repo,
+        stage="master-cv",
+    )
+    try:
+        extraction = await extract_master_resume(
+            raw_text,
+            target_slot=normalized,
+            llm_client=llm_client,
+        )
+    finally:
+        await llm_client.aclose()
+
+    saved = repo.upsert_master_resume(
+        normalized,
+        language=_SLOT_META[normalized]["language"],
+        structured_data=extraction.structured_data,
+        title=existing.get("title") if existing else _SLOT_META[normalized]["label"],
+        source_filename=existing.get("source_filename") if existing else None,
+        raw_text=str(existing.get("raw_text") or "") if existing else raw_text,
+        template_settings=existing.get("template_settings") if existing else None,
+        content_hash=extraction.content_hash,
+        legacy_resume_id=existing.get("legacy_resume_id") if existing else None,
+    )
+
+    other_slot: MasterSlot = "en" if normalized == "pt" else "pt"
+    other_rec = repo.get_master_resume(other_slot)
+    other_ready = bool(
+        other_rec and has_meaningful_resume_content(other_rec.get("structured_data") or {})
+    )
+
+    return {
+        "slot": serialize_master_slot(
+            normalized,
+            saved,
+            other_ready=other_ready,
+            include_content=True,
+        ),
+        "extraction": {
+            "slot": extraction.slot,
+            "model": extraction.model,
+            "warnings": extraction.warnings,
+            "grounding": extraction.grounding.as_dict(),
+            "summary": _summarize_structured_data(extraction.structured_data),
+            "llm_usage": extraction.llm_usage,
+        },
+    }
+
+
 async def translate_master_resume_slot(
     repo: JobRepository,
     settings: Settings,
@@ -370,7 +479,9 @@ __all__ = [
     "MasterResumeConflictError",
     "ResumeIngestionError",
     "clear_master_resume_slot",
+    "extract_master_resume_slot",
     "get_master_resume_slot",
+    "get_onboarding_recommended_models",
     "ingest_master_resume_paste",
     "ingest_master_resume_upload",
     "list_master_resume_slots",

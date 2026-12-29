@@ -26,7 +26,9 @@ from src.server.events import EventHub
 from src.server.master_resumes import (
     MasterResumeConflictError,
     clear_master_resume_slot,
+    extract_master_resume_slot,
     get_master_resume_slot,
+    get_onboarding_recommended_models,
     ingest_master_resume_paste,
     ingest_master_resume_upload,
     list_master_resume_slots,
@@ -778,6 +780,50 @@ def create_app(
         except (ValueError, json.JSONDecodeError) as exc:
             return _json_error(str(exc), status_code=400)
 
+    async def onboarding_recommended_models(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        task = request.query_params.get("task", "resume_extraction")
+        try:
+            payload = get_onboarding_recommended_models(settings, task=task)
+            return JSONResponse(payload, status_code=200)
+        except ValueError as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def master_resume_extract(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        slot = request.path_params["slot"]
+        try:
+            body = await _read_json_body(request)
+            raw_model = body.get("model")
+            model = str(raw_model).strip() if isinstance(raw_model, str) and raw_model.strip() else None
+            raw_reasoning = body.get("reasoning_mode")
+            reasoning_mode = (
+                str(raw_reasoning).strip()
+                if isinstance(raw_reasoning, str) and raw_reasoning.strip()
+                else None
+            )
+            injected_client = getattr(request.app.state, "master_resume_openai_client", None)
+            with JobRepository(settings.DB_PATH) as repo:
+                result = await extract_master_resume_slot(
+                    repo,
+                    settings,
+                    slot=slot,
+                    model=model,
+                    reasoning_mode=reasoning_mode,
+                    openai_client=injected_client,
+                )
+            return JSONResponse(result, status_code=200)
+        except MasterResumeConflictError as exc:
+            return _json_error(str(exc), status_code=409)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+        except Exception as exc:
+            logger.exception("falha ao extrair Master CV estruturado para slot=%s", slot)
+            return _json_error(
+                f"Falha ao extrair Master CV estruturado: {exc}",
+                status_code=502,
+            )
+
     async def master_resume_translate(request: Request) -> JSONResponse:
         settings = settings_provider()
         slot = request.path_params["slot"]
@@ -909,11 +955,17 @@ def create_app(
         ),
         Route("/api/config/profile", get_profile, methods=["GET"]),
         Route("/api/config/profile", put_profile, methods=["PUT"]),
+        Route(
+            "/api/onboarding/recommended-models",
+            onboarding_recommended_models,
+            methods=["GET"],
+        ),
         Route("/api/master-resumes", master_resumes_list, methods=["GET"]),
         Route("/api/master-resumes/{slot:str}", master_resume_detail, methods=["GET"]),
         Route("/api/master-resumes/{slot:str}", master_resume_delete, methods=["DELETE"]),
         Route("/api/master-resumes/{slot:str}/upload", master_resume_upload, methods=["POST"]),
         Route("/api/master-resumes/{slot:str}/paste", master_resume_paste, methods=["POST"]),
+        Route("/api/master-resumes/{slot:str}/extract", master_resume_extract, methods=["POST"]),
         Route("/api/master-resumes/{slot:str}/translate", master_resume_translate, methods=["POST"]),
         Route("/api/config/settings", get_settings_endpoint, methods=["GET"]),
         Route("/api/config/settings", patch_settings_endpoint, methods=["PATCH"]),
