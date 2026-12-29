@@ -906,13 +906,46 @@ export type MasterResumeSlotId = "pt" | "en";
 export type MasterResumeSlotStatus = "empty" | "raw_only" | "ready";
 export type MasterResumeDetectedLanguage = "pt" | "en" | "unknown";
 
+export type OnboardingModelTask =
+  | "resume_extraction"
+  | "resume_translation"
+  | "profile_extraction"
+  | "question_drafting";
+
+export type RecommendedModelTier =
+  | "recommended"
+  | "balanced"
+  | "high_precision"
+  | "configured"
+  | "economic";
+
+export interface RecommendedModelPreset {
+  id: string;
+  model: string;
+  label: string;
+  tier: RecommendedModelTier;
+  description: string;
+  estimated_cost_usd: number | null;
+  is_default: boolean;
+  supports_json_mode: boolean;
+}
+
+export interface RecommendedModelsResponse {
+  task: OnboardingModelTask;
+  default_model: string;
+  models: RecommendedModelPreset[];
+}
+
 export interface MasterResumeStructuredSummary {
   name: string | null;
   headline: string | null;
+  has_summary?: boolean;
   experience_count: number;
   education_count: number;
   projects_count: number;
   skills_count: number;
+  languages_count?: number;
+  certifications_count?: number;
 }
 
 export interface MasterResumeSlot {
@@ -951,6 +984,8 @@ export interface MasterResumesListResponse {
   ready_count: number;
   limits: MasterResumesLimits;
   default_translation_model: string;
+  default_extraction_model?: string;
+  recommended_extraction_models?: RecommendedModelPreset[];
 }
 
 export interface MasterResumeIngestionMeta {
@@ -976,6 +1011,31 @@ export interface MasterResumePasteRequest {
   text: string;
   title?: string;
   source_filename?: string;
+}
+
+export interface MasterResumeExtractRequest {
+  model?: string;
+  reasoning_mode?: OpenRouterReasoningMode;
+}
+
+export interface MasterResumeExtractionGrounding {
+  strict_checks_passed: boolean;
+  stripped_ungrounded_contacts: string[];
+  ungrounded_dates: string[];
+  ungrounded_entities: string[];
+  removed_ungrounded_skills: string[];
+}
+
+export interface MasterResumeExtractResponse {
+  slot: MasterResumeSlot;
+  extraction: {
+    slot: MasterResumeSlotId;
+    model: string;
+    warnings: string[];
+    grounding: MasterResumeExtractionGrounding;
+    summary: MasterResumeStructuredSummary | null;
+    llm_usage: Array<Record<string, unknown>>;
+  };
 }
 
 export interface MasterResumeTranslateRequest {

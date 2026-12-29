@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  MasterResumeExtractResponse,
   MasterResumeIngestResponse,
   MasterResumeSlot,
   MasterResumeTranslateResponse,
@@ -20,6 +21,7 @@ const {
   getMasterResumeMock,
   uploadMasterResumeMock,
   pasteMasterResumeMock,
+  extractMasterResumeMock,
   translateMasterResumeMock,
   deleteMasterResumeMock,
 } = vi.hoisted(() => ({
@@ -27,6 +29,7 @@ const {
   getMasterResumeMock: vi.fn(),
   uploadMasterResumeMock: vi.fn(),
   pasteMasterResumeMock: vi.fn(),
+  extractMasterResumeMock: vi.fn(),
   translateMasterResumeMock: vi.fn(),
   deleteMasterResumeMock: vi.fn(),
 }));
@@ -44,6 +47,7 @@ vi.mock("../lib/api", () => ({
     getMasterResume: getMasterResumeMock,
     uploadMasterResume: uploadMasterResumeMock,
     pasteMasterResume: pasteMasterResumeMock,
+    extractMasterResume: extractMasterResumeMock,
     translateMasterResume: translateMasterResumeMock,
     deleteMasterResume: deleteMasterResumeMock,
   },
@@ -108,6 +112,29 @@ const baseListResponse: MasterResumesListResponse = {
     min_text_chars: 30,
   },
   default_translation_model: "google/gemini-2.5-flash",
+  default_extraction_model: "google/gemini-2.5-flash",
+  recommended_extraction_models: [
+    {
+      id: "recommended",
+      model: "google/gemini-2.5-flash",
+      label: "Recomendado (Equilíbrio JSON × Custo)",
+      tier: "recommended",
+      description: "Alta fidelidade factual e custo baixo.",
+      estimated_cost_usd: 0.002,
+      is_default: true,
+      supports_json_mode: true,
+    },
+    {
+      id: "high_precision",
+      model: "anthropic/claude-sonnet-4.5",
+      label: "Alta Precisão (CVs complexos / tabelas)",
+      tier: "high_precision",
+      description: "Indicado para PDFs longos e layouts complexos.",
+      estimated_cost_usd: 0.018,
+      is_default: false,
+      supports_json_mode: true,
+    },
+  ],
 };
 
 describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
@@ -293,6 +320,127 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
       expect(within(enCard).getByRole("status").textContent).toContain(
         "Master EN gerado a partir de Master PT-BR",
       );
+    });
+  });
+
+  it("extracts structured ResumeData from a raw_only slot with model selection and custom model support (FUT-2 Fluxo 2)", async () => {
+    const enRawOnlySlot: MasterResumeSlot = {
+      ...enEmptySlot,
+      status: "raw_only",
+      title: "Master EN Raw",
+      source_filename: "resume_en.pdf",
+      has_raw_text: true,
+      raw_text_length: 850,
+      raw_text_preview: "# Maria Silva\nSoftware Engineer",
+    };
+    listMasterResumesMock.mockResolvedValue({
+      ...baseListResponse,
+      slots: [ptReadySlot, enRawOnlySlot],
+    });
+
+    const extractResponse: MasterResumeExtractResponse = {
+      slot: {
+        ...enRawOnlySlot,
+        status: "ready",
+        has_structured_data: true,
+        structured_summary: {
+          name: "Maria Silva",
+          headline: "Software Engineer",
+          experience_count: 2,
+          education_count: 1,
+          projects_count: 1,
+          skills_count: 8,
+          languages_count: 2,
+          certifications_count: 1,
+        },
+        structured_data: {
+          personalInfo: { name: "Maria Silva", title: "Software Engineer" },
+          summary: "Backend engineer.",
+        },
+      },
+      extraction: {
+        slot: "en",
+        model: "anthropic/claude-sonnet-4.5",
+        warnings: [
+          "Política anti-alucinação removeu skill(s) não encontradas no texto fonte: Rust.",
+        ],
+        grounding: {
+          strict_checks_passed: false,
+          stripped_ungrounded_contacts: [],
+          ungrounded_dates: [],
+          ungrounded_entities: [],
+          removed_ungrounded_skills: ["Rust"],
+        },
+        summary: {
+          name: "Maria Silva",
+          headline: "Software Engineer",
+          experience_count: 2,
+          education_count: 1,
+          projects_count: 1,
+          skills_count: 8,
+          languages_count: 2,
+          certifications_count: 1,
+        },
+        llm_usage: [],
+      },
+    };
+    extractMasterResumeMock.mockResolvedValueOnce(extractResponse);
+
+    render(<MasterResumesPage />);
+    await waitFor(() => {
+      expect(screen.getByRole("region", { name: "Master EN" })).toBeTruthy();
+    });
+
+    const enCard = screen.getByRole("region", { name: "Master EN" });
+    const modelSelect = within(enCard).getByLabelText(
+      "Modelo OpenRouter para extração",
+    ) as HTMLSelectElement;
+    expect(modelSelect.value).toBe("google/gemini-2.5-flash");
+
+    // Seleciona modelo personalizado vazio -> erro client-side
+    fireEvent.change(modelSelect, { target: { value: "__custom__" } });
+    fireEvent.click(
+      within(enCard).getByRole("button", { name: /Extrair currículo estruturado/i }),
+    );
+    expect(within(enCard).getByRole("alert").textContent).toContain(
+      "modelo OpenRouter personalizado",
+    );
+    expect(extractMasterResumeMock).not.toHaveBeenCalled();
+
+    // Seleciona preset Alta Precisão e executa extração
+    fireEvent.change(modelSelect, {
+      target: { value: "anthropic/claude-sonnet-4.5" },
+    });
+    expect(
+      within(enCard).getByText(/Indicado para PDFs longos/i),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(enCard).getByRole("button", { name: /Extrair currículo estruturado/i }),
+    );
+
+    await waitFor(() => {
+      expect(extractMasterResumeMock).toHaveBeenCalledWith("en", {
+        model: "anthropic/claude-sonnet-4.5",
+      });
+      const status = within(enCard).getByRole("status").textContent ?? "";
+      expect(status).toContain("Master EN estruturado em ResumeData");
+      expect(status).toContain("anthropic/claude-sonnet-4.5");
+      expect(status).toContain("Rust");
+    });
+
+    // Verifica visualização sob demanda de ResumeData no slot PT pronto
+    const ptCard = screen.getByRole("region", { name: "Master PT-BR" });
+    getMasterResumeMock.mockResolvedValueOnce({
+      ...ptReadySlot,
+      structured_data: {
+        personalInfo: { name: "Maria Silva", email: "maria@example.com" },
+      },
+    });
+    fireEvent.click(within(ptCard).getByRole("button", { name: "Ver ResumeData" }));
+    await waitFor(() => {
+      expect(getMasterResumeMock).toHaveBeenCalledWith("pt");
+      expect(within(ptCard).getByText(/"maria@example.com"/)).toBeTruthy();
     });
   });
 });

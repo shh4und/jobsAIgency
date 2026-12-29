@@ -1,6 +1,7 @@
 import {
   AlertCircle,
   AlertTriangle,
+  Braces,
   CheckCircle2,
   ClipboardPaste,
   Eye,
@@ -10,24 +11,31 @@ import {
   Languages,
   Loader2,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   Trash2,
+  Wand2,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../lib/api";
 import type {
+  MasterResumeExtractResponse,
   MasterResumeIngestResponse,
   MasterResumeSlot,
   MasterResumeTranslateResponse,
   MasterResumesLimits,
+  RecommendedModelPreset,
 } from "../lib/types";
 
 type SlotInputMode = "upload" | "paste" | "translate";
+
+const CUSTOM_MODEL_OPTION = "__custom__";
 
 interface SlotFeedback {
   kind: "ok" | "error";
   text: string;
   warnings?: string[];
+  groundingNote?: string;
 }
 
 const DEFAULT_LIMITS: MasterResumesLimits = {
@@ -36,6 +44,81 @@ const DEFAULT_LIMITS: MasterResumesLimits = {
   max_text_chars: 120_000,
   min_text_chars: 30,
 };
+
+const DEFAULT_EXTRACTION_MODELS: RecommendedModelPreset[] = [
+  {
+    id: "recommended",
+    model: "google/gemini-2.5-flash",
+    label: "Recomendado (Equilíbrio JSON × Custo)",
+    tier: "recommended",
+    description:
+      "Excelente aderência ao schema ResumeData, alta fidelidade factual e custo muito baixo (~$0,002 por CV).",
+    estimated_cost_usd: 0.002,
+    is_default: true,
+    supports_json_mode: true,
+  },
+  {
+    id: "balanced_openai",
+    model: "openai/gpt-4.1-mini",
+    label: "Rápido & Estruturado (GPT-4.1 mini)",
+    tier: "balanced",
+    description:
+      "Alternativa estável para extração estrita de JSON e preservação literal de datas, contatos e bullets.",
+    estimated_cost_usd: 0.003,
+    is_default: false,
+    supports_json_mode: true,
+  },
+  {
+    id: "high_precision",
+    model: "anthropic/claude-sonnet-4.5",
+    label: "Alta Precisão (CVs complexos / tabelas)",
+    tier: "high_precision",
+    description:
+      "Indicado para PDFs longos, layouts de duas colunas ou históricos com muitos projetos e seções customizadas.",
+    estimated_cost_usd: 0.018,
+    is_default: false,
+    supports_json_mode: true,
+  },
+];
+
+function formatEstimatedCost(usd: number | null): string {
+  if (usd === null || !Number.isFinite(usd)) return "";
+  if (usd < 0.001) return `~$${usd.toFixed(4)}/CV`;
+  return `~$${usd.toFixed(3)}/CV`;
+}
+
+function tierBadgeMeta(tier: RecommendedModelPreset["tier"]): {
+  label: string;
+  cls: string;
+} {
+  switch (tier) {
+    case "recommended":
+      return {
+        label: "Recomendado",
+        cls: "border-accent/40 bg-accent-subtle text-accent",
+      };
+    case "high_precision":
+      return {
+        label: "Alta Precisão",
+        cls: "border-status-warn/35 bg-status-warn/12 text-status-warn",
+      };
+    case "economic":
+      return {
+        label: "Econômico",
+        cls: "border-status-ok/35 bg-status-ok/12 text-status-ok",
+      };
+    case "configured":
+      return {
+        label: "Configurado",
+        cls: "border-hairline-strong bg-surface-2 text-ink-secondary",
+      };
+    default:
+      return {
+        label: "Equilibrado",
+        cls: "border-hairline-strong bg-surface-2 text-ink-secondary",
+      };
+  }
+}
 
 function formatDateTime(iso: string | null): string {
   if (!iso) return "—";
@@ -89,6 +172,8 @@ interface MasterSlotCardProps {
   slot: MasterResumeSlot;
   limits: MasterResumesLimits;
   defaultTranslationModel: string;
+  defaultExtractionModel: string;
+  recommendedExtractionModels: RecommendedModelPreset[];
   onRefreshAll: () => Promise<void>;
 }
 
@@ -96,29 +181,70 @@ function MasterSlotCard({
   slot,
   limits,
   defaultTranslationModel,
+  defaultExtractionModel,
+  recommendedExtractionModels,
   onRefreshAll,
 }: MasterSlotCardProps) {
   const [mode, setMode] = useState<SlotInputMode>("upload");
   const [titleInput, setTitleInput] = useState(slot.title ?? "");
   const [pasteText, setPasteText] = useState("");
   const [translateModel, setTranslateModel] = useState("");
+  const [selectedExtractionPreset, setSelectedExtractionPreset] = useState<string>(
+    defaultExtractionModel,
+  );
+  const [customExtractionModel, setCustomExtractionModel] = useState("");
+  const [showReextractPanel, setShowReextractPanel] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [extracting, setExtracting] = useState(false);
   const [feedback, setFeedback] = useState<SlotFeedback | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [showRawPreview, setShowRawPreview] = useState(false);
   const [fullRawText, setFullRawText] = useState<string | null>(null);
   const [loadingRaw, setLoadingRaw] = useState(false);
+  const [showStructuredPreview, setShowStructuredPreview] = useState(false);
+  const [fullStructuredData, setFullStructuredData] = useState<Record<
+    string,
+    unknown
+  > | null>(null);
+  const [loadingStructured, setLoadingStructured] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const slotNumber = slot.slot === "pt" ? "Slot 1" : "Slot 2";
   const otherLabel = slot.other_slot === "pt" ? "Master PT-BR" : "Master EN";
   const pill = statusPillMeta(slot.status);
 
+  const activePreset = recommendedExtractionModels.find(
+    (item) => item.model === selectedExtractionPreset,
+  );
+  const effectiveExtractionModel =
+    selectedExtractionPreset === CUSTOM_MODEL_OPTION
+      ? customExtractionModel.trim()
+      : selectedExtractionPreset;
+
   useEffect(() => {
     setTitleInput(slot.title ?? "");
     setFullRawText(null);
+    setFullStructuredData(null);
   }, [slot.title, slot.updated_at, slot.content_hash]);
+
+  useEffect(() => {
+    if (
+      selectedExtractionPreset !== CUSTOM_MODEL_OPTION &&
+      recommendedExtractionModels.length > 0 &&
+      !recommendedExtractionModels.some(
+        (item) => item.model === selectedExtractionPreset,
+      )
+    ) {
+      setSelectedExtractionPreset(
+        defaultExtractionModel || recommendedExtractionModels[0].model,
+      );
+    }
+  }, [
+    defaultExtractionModel,
+    recommendedExtractionModels,
+    selectedExtractionPreset,
+  ]);
 
   const handleFileUpload = useCallback(
     async (file: File) => {
@@ -254,6 +380,69 @@ function MasterSlotCard({
     }
   }, [onRefreshAll, otherLabel, slot.label, slot.slot, translateModel]);
 
+  const handleExtractStructured = useCallback(async () => {
+    setFeedback(null);
+    if (
+      selectedExtractionPreset === CUSTOM_MODEL_OPTION &&
+      !customExtractionModel.trim()
+    ) {
+      setFeedback({
+        kind: "error",
+        text: "Informe o identificador do modelo OpenRouter personalizado antes de extrair.",
+      });
+      return;
+    }
+
+    setBusy(true);
+    setExtracting(true);
+    try {
+      const res: MasterResumeExtractResponse = await api.extractMasterResume(
+        slot.slot,
+        {
+          model: effectiveExtractionModel || undefined,
+        },
+      );
+      if (res.slot.structured_data) {
+        setFullStructuredData(res.slot.structured_data);
+      }
+      const summary = res.extraction.summary;
+      const statsNote = summary
+        ? ` (${summary.experience_count} exp · ${summary.education_count} form · ${summary.projects_count} proj · ${summary.skills_count} skills)`
+        : "";
+      const groundingNote = res.extraction.grounding.strict_checks_passed
+        ? "Verificação factual anti-alucinação: OK (contatos, datas, empresas e skills validados contra o texto fonte)."
+        : "Política anti-alucinação aplicou ajustes/avisos — revise os pontos abaixo.";
+      setFeedback({
+        kind: "ok",
+        text: `${slot.label} estruturado em ResumeData com ${res.extraction.model}${statsNote}.`,
+        warnings: res.extraction.warnings,
+        groundingNote,
+      });
+      setShowReextractPanel(false);
+      await onRefreshAll();
+    } catch (err) {
+      setFeedback({
+        kind: "error",
+        text:
+          err instanceof ApiError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : "Falha ao extrair currículo estruturado via LLM.",
+      });
+    } finally {
+      setBusy(false);
+      setExtracting(false);
+    }
+  }, [
+    customExtractionModel,
+    effectiveExtractionModel,
+    onRefreshAll,
+    selectedExtractionPreset,
+    slot.label,
+    slot.slot,
+  ]);
+
   const handleClearSlot = useCallback(async () => {
     setFeedback(null);
     setBusy(true);
@@ -261,7 +450,10 @@ function MasterSlotCard({
       await api.deleteMasterResume(slot.slot);
       setConfirmClear(false);
       setShowRawPreview(false);
+      setShowStructuredPreview(false);
+      setShowReextractPanel(false);
       setFullRawText(null);
+      setFullStructuredData(null);
       setFeedback({
         kind: "ok",
         text: `${slot.label} removido.`,
@@ -291,6 +483,9 @@ function MasterSlotCard({
       try {
         const detail = await api.getMasterResume(slot.slot);
         setFullRawText(detail.raw_text ?? slot.raw_text_preview);
+        if (detail.structured_data) {
+          setFullStructuredData(detail.structured_data);
+        }
       } catch {
         setFullRawText(slot.raw_text_preview);
       } finally {
@@ -298,6 +493,33 @@ function MasterSlotCard({
       }
     }
   }, [fullRawText, showRawPreview, slot.has_raw_text, slot.raw_text_preview, slot.slot]);
+
+  const handleToggleStructuredPreview = useCallback(async () => {
+    if (showStructuredPreview) {
+      setShowStructuredPreview(false);
+      return;
+    }
+    setShowStructuredPreview(true);
+    if (fullStructuredData === null && slot.has_structured_data) {
+      setLoadingStructured(true);
+      try {
+        const detail = await api.getMasterResume(slot.slot);
+        setFullStructuredData(detail.structured_data ?? null);
+        if (detail.raw_text) {
+          setFullRawText(detail.raw_text);
+        }
+      } catch {
+        setFullStructuredData(null);
+      } finally {
+        setLoadingStructured(false);
+      }
+    }
+  }, [
+    fullStructuredData,
+    showStructuredPreview,
+    slot.has_structured_data,
+    slot.slot,
+  ]);
 
   return (
     <section
@@ -404,6 +626,14 @@ function MasterSlotCard({
                   {slot.structured_summary.education_count} form ·{" "}
                   {slot.structured_summary.projects_count} proj ·{" "}
                   {slot.structured_summary.skills_count} skills
+                  {typeof slot.structured_summary.languages_count === "number" &&
+                  slot.structured_summary.languages_count > 0
+                    ? ` · ${slot.structured_summary.languages_count} idiom`
+                    : ""}
+                  {typeof slot.structured_summary.certifications_count === "number" &&
+                  slot.structured_summary.certifications_count > 0
+                    ? ` · ${slot.structured_summary.certifications_count} cert`
+                    : ""}
                 </span>
               </div>
             )}
@@ -416,25 +646,57 @@ function MasterSlotCard({
                   : "somente dados estruturados"}
               </span>
 
-              {slot.has_raw_text && (
-                <button
-                  type="button"
-                  onClick={() => void handleToggleRawPreview()}
-                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
-                >
-                  {showRawPreview ? (
-                    <>
-                      <EyeOff className="h-3 w-3" />
-                      <span>Ocultar texto bruto</span>
-                    </>
-                  ) : (
-                    <>
-                      <Eye className="h-3 w-3" />
-                      <span>Ver texto bruto</span>
-                    </>
-                  )}
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {slot.has_raw_text && (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleRawPreview()}
+                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
+                  >
+                    {showRawPreview ? (
+                      <>
+                        <EyeOff className="h-3 w-3" />
+                        <span>Ocultar texto bruto</span>
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="h-3 w-3" />
+                        <span>Ver texto bruto</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                {slot.has_structured_data && (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleStructuredPreview()}
+                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
+                  >
+                    <Braces className="h-3 w-3" />
+                    <span>
+                      {showStructuredPreview
+                        ? "Ocultar ResumeData"
+                        : "Ver ResumeData"}
+                    </span>
+                  </button>
+                )}
+
+                {slot.status === "ready" && slot.has_raw_text && (
+                  <button
+                    type="button"
+                    onClick={() => setShowReextractPanel((prev) => !prev)}
+                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
+                  >
+                    <Wand2 className="h-3 w-3" />
+                    <span>
+                      {showReextractPanel
+                        ? "Fechar re-extração"
+                        : "Re-extrair via LLM"}
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {showRawPreview && (
@@ -451,9 +713,163 @@ function MasterSlotCard({
                 )}
               </div>
             )}
+
+            {showStructuredPreview && (
+              <div className="mt-2 rounded-[var(--radius-control)] border border-hairline bg-canvas p-2.5">
+                {loadingStructured ? (
+                  <div className="flex items-center gap-2 text-xs text-ink-muted">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Carregando ResumeData estruturado...</span>
+                  </div>
+                ) : fullStructuredData ? (
+                  <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[0.6875rem] leading-relaxed text-ink-secondary">
+                    {JSON.stringify(fullStructuredData, null, 2)}
+                  </pre>
+                ) : (
+                  <p className="text-xs text-ink-muted">
+                    Nenhum dado estruturado disponível para este slot.
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
+
+      {/* Painel Fluxo 2: Extração Estruturada via LLM (com escolha/sugestão de modelo) */}
+      {slot.has_raw_text && (slot.status === "raw_only" || showReextractPanel) && (
+        <div
+          aria-label={`Extração estruturada para ${slot.label}`}
+          className="mt-4 space-y-3 rounded-[var(--radius-control)] border border-accent/35 bg-accent-subtle/20 p-3.5"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2">
+              <Wand2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+              <div>
+                <p className="text-xs font-semibold text-ink-primary">
+                  {slot.status === "raw_only"
+                    ? "Passo 2 — Extração Estruturada via LLM (ResumeData)"
+                    : `Re-extrair ${slot.label} a partir do texto fonte`}
+                </p>
+                <p className="mt-0.5 text-[0.75rem] text-ink-secondary">
+                  Converte o texto carregado em contato, headline, resumo, experiências,
+                  formação, projetos, skills, idiomas e certificações.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <label
+              htmlFor={`extract-model-select-${slot.slot}`}
+              className="block text-[0.75rem] font-medium text-ink-secondary"
+            >
+              Modelo OpenRouter para extração
+            </label>
+            <select
+              id={`extract-model-select-${slot.slot}`}
+              value={selectedExtractionPreset}
+              disabled={busy}
+              onChange={(e) => setSelectedExtractionPreset(e.target.value)}
+              className="w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none disabled:opacity-50"
+            >
+              {recommendedExtractionModels.map((preset) => {
+                const costLabel = formatEstimatedCost(preset.estimated_cost_usd);
+                return (
+                  <option key={preset.id} value={preset.model}>
+                    {preset.label} — {preset.model}
+                    {costLabel ? ` (${costLabel})` : ""}
+                  </option>
+                );
+              })}
+              <option value={CUSTOM_MODEL_OPTION}>
+                Outro modelo OpenRouter (personalizado)...
+              </option>
+            </select>
+
+            {activePreset && (
+              <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-1/80 px-3 py-2 text-[0.75rem]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[0.6875rem] font-medium ${tierBadgeMeta(activePreset.tier).cls}`}
+                  >
+                    {tierBadgeMeta(activePreset.tier).label}
+                  </span>
+                  <code className="font-mono text-[0.6875rem] text-ink-primary">
+                    {activePreset.model}
+                  </code>
+                  {activePreset.estimated_cost_usd !== null && (
+                    <span className="font-mono text-[0.6875rem] text-ink-muted">
+                      {formatEstimatedCost(activePreset.estimated_cost_usd)}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-ink-secondary">{activePreset.description}</p>
+              </div>
+            )}
+
+            {selectedExtractionPreset === CUSTOM_MODEL_OPTION && (
+              <div>
+                <label
+                  htmlFor={`extract-model-custom-${slot.slot}`}
+                  className="block text-[0.75rem] font-medium text-ink-secondary"
+                >
+                  ID do modelo OpenRouter personalizado
+                </label>
+                <input
+                  id={`extract-model-custom-${slot.slot}`}
+                  type="text"
+                  value={customExtractionModel}
+                  disabled={busy}
+                  onChange={(e) => setCustomExtractionModel(e.target.value)}
+                  placeholder="Ex.: google/gemini-2.5-pro ou anthropic/claude-sonnet-4.5"
+                  className="mt-1 w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 font-mono text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-start gap-2 text-[0.75rem] text-ink-muted">
+            <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-ok" />
+            <span>
+              Política estrita anti-alucinação ativa: preserva datas literais, empresas,
+              instituições, contatos e tecnologias exatamente como no documento fonte.
+            </span>
+          </div>
+
+          {slot.status === "ready" && (
+            <div className="flex items-start gap-2 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/10 px-2.5 py-2 text-[0.75rem] text-status-warn">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                Re-extrair substituirá os dados estruturados atuais de {slot.label} usando o
+                texto fonte salvo.
+              </span>
+            </div>
+          )}
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleExtractStructured()}
+              className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-3.5 py-1.5 text-xs font-medium text-accent-contrast transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {extracting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Wand2 className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {extracting
+                  ? "Extraindo ResumeData com IA..."
+                  : slot.status === "ready"
+                    ? "Re-extrair currículo (LLM)"
+                    : "Extrair currículo estruturado (LLM)"}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Seletor de modo de entrada (Fluxo 1) */}
       <div className="mt-4">
@@ -700,11 +1116,19 @@ function MasterSlotCard({
               <input
                 id={`translate-model-${slot.slot}`}
                 type="text"
+                list={`recommended-models-list-${slot.slot}`}
                 value={translateModel}
                 onChange={(e) => setTranslateModel(e.target.value)}
                 placeholder={`Padrão: ${defaultTranslationModel}`}
                 className="mt-1 w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 font-mono text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
               />
+              <datalist id={`recommended-models-list-${slot.slot}`}>
+                {recommendedExtractionModels.map((preset) => (
+                  <option key={preset.id} value={preset.model}>
+                    {preset.label}
+                  </option>
+                ))}
+              </datalist>
             </div>
 
             <div className="flex justify-end">
@@ -748,6 +1172,11 @@ function MasterSlotCard({
             )}
             <div className="min-w-0 space-y-1">
               <p className="font-medium">{feedback.text}</p>
+              {feedback.groundingNote && (
+                <p className="text-[0.75rem] text-ink-secondary">
+                  {feedback.groundingNote}
+                </p>
+              )}
               {feedback.warnings && feedback.warnings.length > 0 && (
                 <ul className="list-disc space-y-0.5 pl-4 text-[0.75rem] text-status-warn">
                   {feedback.warnings.map((w, idx) => (
@@ -759,15 +1188,6 @@ function MasterSlotCard({
           </div>
         </div>
       )}
-
-      {/* Aviso de transição para Fluxo 2 */}
-      {slot.status === "raw_only" && (
-        <p className="mt-3 border-t border-hairline pt-3 text-[0.75rem] text-ink-muted">
-          Texto salvo em <code className="font-mono">jobs.db</code>. Na próxima etapa
-          (Fluxo 2), este texto será estruturado em <code className="font-mono">ResumeData</code>{" "}
-          via LLM para renderização no template nativo.
-        </p>
-      )}
     </section>
   );
 }
@@ -777,6 +1197,11 @@ export function MasterResumesPage() {
   const [readyCount, setReadyCount] = useState(0);
   const [limits, setLimits] = useState<MasterResumesLimits>(DEFAULT_LIMITS);
   const [defaultModel, setDefaultModel] = useState("google/gemini-2.5-flash");
+  const [defaultExtractionModel, setDefaultExtractionModel] = useState(
+    "google/gemini-2.5-flash",
+  );
+  const [recommendedExtractionModels, setRecommendedExtractionModels] =
+    useState<RecommendedModelPreset[]>(DEFAULT_EXTRACTION_MODELS);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -788,6 +1213,15 @@ export function MasterResumesPage() {
       setReadyCount(data.ready_count);
       setLimits(data.limits);
       setDefaultModel(data.default_translation_model);
+      if (data.default_extraction_model) {
+        setDefaultExtractionModel(data.default_extraction_model);
+      }
+      if (
+        Array.isArray(data.recommended_extraction_models) &&
+        data.recommended_extraction_models.length > 0
+      ) {
+        setRecommendedExtractionModels(data.recommended_extraction_models);
+      }
     } catch (err) {
       setError(
         err instanceof ApiError
@@ -858,6 +1292,8 @@ export function MasterResumesPage() {
                 slot={slot}
                 limits={limits}
                 defaultTranslationModel={defaultModel}
+                defaultExtractionModel={defaultExtractionModel}
+                recommendedExtractionModels={recommendedExtractionModels}
                 onRefreshAll={loadSlots}
               />
             ))}

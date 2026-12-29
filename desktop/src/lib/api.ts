@@ -22,6 +22,8 @@ import type {
   JobListResponse,
   LlmUsageEventsResponse,
   MasterResumeDeleteResponse,
+  MasterResumeExtractRequest,
+  MasterResumeExtractResponse,
   MasterResumeIngestResponse,
   MasterResumePasteRequest,
   MasterResumeSlot,
@@ -29,12 +31,14 @@ import type {
   MasterResumeTranslateRequest,
   MasterResumeTranslateResponse,
   MasterResumesListResponse,
+  OnboardingModelTask,
   OpenRouterCreditsResponse,
   PipelineCancelResponse,
   PipelineRunRequest,
   PipelineStatusResponse,
   PlatformsResponse,
   PublicSettings,
+  RecommendedModelsResponse,
   ReexportJobPdfResponse,
   RestartServiceResponse,
   ServicesHealth,
@@ -430,6 +434,17 @@ export function saveProfile(
 // Master Resumes (FUT-2 — Slots PT-BR e EN)
 // ---------------------------------------------------------------------------
 
+export function getRecommendedModels(
+  task: OnboardingModelTask = "resume_extraction",
+  signal?: AbortSignal,
+): Promise<RecommendedModelsResponse> {
+  return apiRequest<RecommendedModelsResponse>(
+    "/api/onboarding/recommended-models",
+    { signal },
+    { task },
+  );
+}
+
 export function listMasterResumes(
   signal?: AbortSignal,
 ): Promise<MasterResumesListResponse> {
@@ -479,6 +494,21 @@ export function pasteMasterResume(
 ): Promise<MasterResumeIngestResponse> {
   return apiRequest<MasterResumeIngestResponse>(
     `/api/master-resumes/${encodeURIComponent(slot)}/paste`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export function extractMasterResume(
+  slot: MasterResumeSlotId,
+  payload: MasterResumeExtractRequest = {},
+  signal?: AbortSignal,
+): Promise<MasterResumeExtractResponse> {
+  return apiRequest<MasterResumeExtractResponse>(
+    `/api/master-resumes/${encodeURIComponent(slot)}/extract`,
     {
       method: "POST",
       body: payload,
@@ -757,10 +787,12 @@ export const api = {
   getSessionArtifact,
   getProfile,
   saveProfile,
+  getRecommendedModels,
   listMasterResumes,
   getMasterResume,
   uploadMasterResume,
   pasteMasterResume,
+  extractMasterResume,
   translateMasterResume,
   deleteMasterResume,
   getSettings,
