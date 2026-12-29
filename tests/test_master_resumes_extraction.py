@@ -295,7 +295,6 @@ class TestMasterResumeExtractionApi(unittest.TestCase):
             DB_PATH=self._db_path,
             CHROMIUM_USER_DATA_DIR=root / "chromium_profile",
             OPENROUTER_API_KEY="sk-or-test-key",
-            RESUMEMATCHER_BACKEND_DIR=root / "nonexistent_rm_backend",
         )
         with JobRepository(self._db_path):
             pass
@@ -419,7 +418,6 @@ class TestMasterResumeExtractionApi(unittest.TestCase):
             DB_PATH=self._db_path,
             CHROMIUM_USER_DATA_DIR=self._settings.CHROMIUM_USER_DATA_DIR,
             OPENROUTER_API_KEY="",
-            RESUMEMATCHER_BACKEND_DIR=self._settings.RESUMEMATCHER_BACKEND_DIR,
         )
         client = self._make_client(openai_client=None, settings=settings_no_key)
         client.post(

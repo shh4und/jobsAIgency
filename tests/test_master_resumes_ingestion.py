@@ -405,7 +405,6 @@ class TestMasterResumesApi(unittest.TestCase):
             DB_PATH=self._db_path,
             CHROMIUM_USER_DATA_DIR=root / "chromium_profile",
             OPENROUTER_API_KEY="sk-or-test-key",
-            RESUMEMATCHER_BACKEND_DIR=root / "nonexistent_rm_backend",
         )
         with JobRepository(self._db_path):
             pass

@@ -162,7 +162,6 @@ class Settings(BaseSettings):
     DATA_DIR: Path = PROJECT_ROOT / "data"
     DB_PATH: Path = PROJECT_ROOT / "data" / "jobs.db"
     PROFILE_PATH: Path = PROJECT_ROOT / "data" / "perfil.json"
-    BASE_CV_PATH: Path = PROJECT_ROOT / "data" / "base_cv.md"
     RESUMES_DIR: Path = PROJECT_ROOT / "data" / "resumes"
     SESSION_LOGS_ENABLED: bool = True
     SESSION_LOGS_DIR: Path = PROJECT_ROOT / "data" / "logs" / "sessions"
@@ -178,8 +177,6 @@ class Settings(BaseSettings):
         PROJECT_ROOT.parent / "Resume-Matcher" / "apps" / "backend"
     )
     RESUMEMATCHER_MODEL: str | None = "anthropic/claude-haiku-5.5"
-    RESUMEMATCHER_MASTER_RESUME_ID_PT: str | None = None
-    RESUMEMATCHER_MASTER_RESUME_ID_EN: str | None = None
     RESUMEMATCHER_PROMPT_ID: Literal["nudge", "keywords", "full", "heavy"] = "nudge"
     RESUMEMATCHER_ENABLE_INTERVIEW_PREP: bool = False
     RESUMEMATCHER_FRONTEND_URL: str = "http://127.0.0.1:3000"
@@ -252,7 +249,6 @@ class Settings(BaseSettings):
         "DATA_DIR",
         "DB_PATH",
         "PROFILE_PATH",
-        "BASE_CV_PATH",
         "RESUMES_DIR",
         "SESSION_LOGS_DIR",
         "RESUMEMATCHER_BACKEND_DIR",

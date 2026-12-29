@@ -32,8 +32,8 @@ from src.config import (
     load_profile,
 )
 from src.db import JobRepository
+from src.resume.engine.language import detect_job_language
 from src.resume.engine.llm_client import NativeResumeLLMClient
-from src.resume.engine.migration import migrate_from_resume_matcher_db
 from src.resume.engine.renderer import DEFAULT_TEMPLATE_SETTINGS, NativePdfRenderer
 from src.resume.engine.schemas import has_meaningful_resume_content
 from src.resume.engine.tailor import tailor_resume
@@ -108,30 +108,7 @@ class NativeResumeEngine:
             assert master is not None
             return master
 
-        # Fallback automático: tenta importar uma única vez do resume_matcher.db legado se existir
-        legacy_db = (
-            self._settings.RESUMEMATCHER_BACKEND_DIR / "data" / "resume_matcher.db"
-        )
-        if master is None and legacy_db.is_file():
-            logger.info(
-                "master_resumes[%s] ausente em jobs.db; importando automaticamente do banco legado",
-                normalized_slot,
-            )
-            migrate_from_resume_matcher_db(
-                source_db_path=legacy_db,
-                target_db_path=self._settings.DB_PATH,
-                preferred_pt_id=self._settings.RESUMEMATCHER_MASTER_RESUME_ID_PT,
-                preferred_en_id=self._settings.RESUMEMATCHER_MASTER_RESUME_ID_EN,
-                dry_run=False,
-                create_backup=False,
-                import_tailored=False,
-            )
-            master = repository.get_master_resume(normalized_slot)
-            if self._is_master_ready(master):
-                assert master is not None
-                return master
-
-        # Se existir o outro slot estruturado e revisado, faz fallback seguro para ele antes de falhar
+        # Se existir o outro slot estruturado e revisado, faz fallback seguro antes de falhar
         other_slot = "pt" if normalized_slot == "en" else "en"
         fallback = repository.get_master_resume(other_slot)
         if self._is_master_ready(fallback):
@@ -154,7 +131,15 @@ class NativeResumeEngine:
         ):
             raise ResumeMatcherError(
                 "Seu Master CV foi extraído, mas ainda está aguardando revisão. "
-                "Revise o template na aba Currículos Master e clique em 'Marcar como Pronto'."
+                "Revise o template na aba Currículos Master e clique em 'Salvar & Marcar como Pronto'."
+            )
+
+        if (master is not None and str(master.get("raw_text") or "").strip()) or (
+            fallback is not None and str(fallback.get("raw_text") or "").strip()
+        ):
+            raise ResumeMatcherError(
+                "Seu Master CV foi carregado, mas ainda não foi extraído para JSON estruturado. "
+                "Execute a extração na aba Currículos Master e clique em 'Salvar & Marcar como Pronto'."
             )
 
         raise ResumeMatcherError(
@@ -192,7 +177,6 @@ class NativeResumeEngine:
             _write_and_validate_pdf,
             build_resume_pdf_filename,
             clean_jd_for_tailoring,
-            detect_job_language,
             sanitize_headline_title,
         )
 
@@ -336,31 +320,15 @@ class NativeResumeEngine:
             _cleanup_obsolete_pdf,
             _write_and_validate_pdf,
             build_resume_pdf_filename,
-            detect_job_language,
         )
 
         tailored = repository.get_tailored_resume_by_job(job.id)
         if tailored is None:
-            # Tenta recuperar por tailored_resume_id legado em ats_details
+            # Tenta recuperar por tailored_resume_id registrado em ats_details
             ats_details = job.ats_details if isinstance(job.ats_details, dict) else {}
             legacy_id = str(ats_details.get("tailored_resume_id") or "").strip()
             if legacy_id:
                 tailored = repository.get_tailored_resume(legacy_id)
-            if tailored is None:
-                legacy_db = (
-                    self._settings.RESUMEMATCHER_BACKEND_DIR / "data" / "resume_matcher.db"
-                )
-                if legacy_id and legacy_db.is_file():
-                    migrate_from_resume_matcher_db(
-                        source_db_path=legacy_db,
-                        target_db_path=self._settings.DB_PATH,
-                        preferred_pt_id=self._settings.RESUMEMATCHER_MASTER_RESUME_ID_PT,
-                        preferred_en_id=self._settings.RESUMEMATCHER_MASTER_RESUME_ID_EN,
-                        dry_run=False,
-                        create_backup=False,
-                        import_tailored=True,
-                    )
-                    tailored = repository.get_tailored_resume_by_job(job.id)
 
         if tailored is None:
             raise ValueError(
@@ -443,7 +411,6 @@ class NativeResumeEngine:
             ResumeBuildReport,
             _norm_company_key,
             _precheck_job_expired,
-            detect_job_language,
             sanitize_headline_title,
         )
 

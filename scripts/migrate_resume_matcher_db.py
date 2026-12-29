@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -52,6 +53,18 @@ def main() -> int:
         action="store_true",
         help="Importa apenas os Master CVs (PT/EN), ignorando tailored_resumes.",
     )
+    parser.add_argument(
+        "--pt-id",
+        type=str,
+        default=None,
+        help="UUID explícito do Master CV em PT-BR no banco legado (opcional).",
+    )
+    parser.add_argument(
+        "--en-id",
+        type=str,
+        default=None,
+        help="UUID explícito do Master CV em EN no banco legado (opcional).",
+    )
     args = parser.parse_args()
 
     settings = get_settings()
@@ -59,12 +72,14 @@ def main() -> int:
         settings.RESUMEMATCHER_BACKEND_DIR / "data" / "resume_matcher.db"
     )
     target_db = args.target_db or settings.DB_PATH
+    preferred_pt_id = args.pt_id or os.getenv("RESUMEMATCHER_MASTER_RESUME_ID_PT") or None
+    preferred_en_id = args.en_id or os.getenv("RESUMEMATCHER_MASTER_RESUME_ID_EN") or None
 
     report = migrate_from_resume_matcher_db(
         source_db_path=source_db,
         target_db_path=target_db,
-        preferred_pt_id=settings.RESUMEMATCHER_MASTER_RESUME_ID_PT,
-        preferred_en_id=settings.RESUMEMATCHER_MASTER_RESUME_ID_EN,
+        preferred_pt_id=preferred_pt_id,
+        preferred_en_id=preferred_en_id,
         dry_run=args.dry_run,
         create_backup=not args.no_backup,
         import_tailored=not args.masters_only,

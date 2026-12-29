@@ -22,6 +22,7 @@ from src.resume.engine.ingestion import (
     resume_data_to_raw_text,
 )
 from src.resume.engine.keyword_forcing import force_keywords, keyword_placements
+from src.resume.engine.language import detect_job_language
 from src.resume.engine.llm_client import NativeResumeLLMClient, parse_llm_json
 from src.resume.engine.model_recommendations import (
     RecommendedModelPreset,
@@ -115,6 +116,7 @@ __all__ = [
     "calculate_keyword_match",
     "compute_ats_score",
     "compute_title_match",
+    "detect_job_language",
     "detect_resume_language",
     "extract_job_keywords",
     "extract_master_resume",

@@ -160,7 +160,6 @@ def _make_settings(tmp_dir: Path) -> Settings:
         DATA_DIR=tmp_dir,
         DB_PATH=tmp_dir / "jobs.db",
         PROFILE_PATH=tmp_dir / "perfil.json",
-        BASE_CV_PATH=tmp_dir / "base_cv.md",
         RESUMES_DIR=tmp_dir / "resumes",
         BUILD_CV_PRECHECK_EXPIRED=False,
         TAILORING_MODEL="anthropic/claude-haiku-5.5",

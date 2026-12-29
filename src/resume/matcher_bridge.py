@@ -830,177 +830,13 @@ def build_pdf_query_params(
     }
 
 
-_PT_LANG_TOKENS: frozenset[str] = frozenset(
-    {
-        "para",
-        "com",
-        "você",
-        "voce",
-        "nosso",
-        "nossa",
-        "nossos",
-        "nossas",
-        "sobre",
-        "vaga",
-        "requisitos",
-        "responsabilidades",
-        "experiência",
-        "experiencia",
-        "conhecimento",
-        "conhecimentos",
-        "benefícios",
-        "beneficios",
-        "atuação",
-        "atuacao",
-        "desenvolvimento",
-        "desenvolvedor",
-        "desenvolvedora",
-        "engenheiro",
-        "engenheira",
-        "equipe",
-        "empresa",
-        "trabalho",
-        "remoto",
-        "híbrido",
-        "hibrido",
-        "presencial",
-        "candidatura",
-        "diferenciais",
-        "desejável",
-        "desejavel",
-        "obrigatório",
-        "obrigatorio",
-        "formação",
-        "formacao",
-        "sistemas",
-        "soluções",
-        "solucoes",
-        "dados",
-        "projetos",
-        "atuar",
-        "buscamos",
-        "procuramos",
-        "oferecemos",
-        "como",
-        "pelo",
-        "pela",
-        "pelos",
-        "pelas",
-        "entre",
-        "mais",
-        "seus",
-        "suas",
-        "estamos",
-        "será",
-        "sera",
-        "fazer",
-        "parte",
-        "técnica",
-        "tecnica",
-        "técnico",
-        "tecnico",
-        "pleno",
-        "júnior",
-        "sênior",
-        "uma",
-        "não",
-        "nao",
-        "também",
-        "tambem",
-        "dos",
-        "das",
-        "nos",
-        "nas",
-        "aos",
-        "que",
-    }
+from src.resume.engine.language import (
+    _EN_LANG_TOKENS,
+    _PT_DIACRITIC_RE,
+    _PT_LANG_TOKENS,
+    _WORD_RE,
+    detect_job_language,
 )
-_EN_LANG_TOKENS: frozenset[str] = frozenset(
-    {
-        "the",
-        "and",
-        "with",
-        "you",
-        "your",
-        "our",
-        "about",
-        "role",
-        "position",
-        "requirements",
-        "responsibilities",
-        "qualifications",
-        "experience",
-        "knowledge",
-        "benefits",
-        "working",
-        "work",
-        "team",
-        "company",
-        "remote",
-        "hybrid",
-        "onsite",
-        "skills",
-        "looking",
-        "seeking",
-        "we",
-        "are",
-        "will",
-        "have",
-        "has",
-        "that",
-        "this",
-        "from",
-        "for",
-        "into",
-        "their",
-        "they",
-        "who",
-        "what",
-        "years",
-        "strong",
-        "build",
-        "building",
-        "design",
-        "develop",
-        "developing",
-        "join",
-        "apply",
-        "candidate",
-        "ability",
-        "must",
-        "preferred",
-        "should",
-        "would",
-        "can",
-        "not",
-        "all",
-        "more",
-        "other",
-        "across",
-        "using",
-        "within",
-        "through",
-    }
-)
-_WORD_RE = re.compile(r"[a-zà-ÿ]+", re.IGNORECASE)
-_PT_DIACRITIC_RE = re.compile(r"[ãõçáéíóúâêôà]")
-
-
-def detect_job_language(title: str | None, raw_jd: str | None) -> Literal["pt", "en"]:
-    """Infere se a vaga está em português (``"pt"``) ou inglês (``"en"``)."""
-    text = f"{title or ''} {raw_jd or ''}".lower()
-    tokens = _WORD_RE.findall(text)
-    if not tokens:
-        return "pt"
-
-    pt_score = sum(1 for tok in tokens if tok in _PT_LANG_TOKENS)
-    en_score = sum(1 for tok in tokens if tok in _EN_LANG_TOKENS)
-    diacritic_words = sum(1 for tok in tokens if _PT_DIACRITIC_RE.search(tok))
-    pt_score += min(diacritic_words, 5)
-
-    if en_score > pt_score and (en_score >= 3 or (en_score >= 2 and pt_score == 0)):
-        return "en"
-    return "pt"
 
 
 _HEADLINE_ACRONYM_CASE: dict[str, str] = {
@@ -2494,10 +2330,10 @@ class ResumeMatcherBridge:
         resumes: list[dict[str, Any]] = listing.get("data") or []
         masters = [r for r in resumes if r.get("is_master")]
 
-        base_cv_path = self._settings.BASE_CV_PATH
+        base_cv_path = getattr(self._settings, "BASE_CV_PATH", None)
         md_content = (
             strip_markdown_comments(base_cv_path.read_text(encoding="utf-8"))
-            if base_cv_path.exists()
+            if isinstance(base_cv_path, Path) and base_cv_path.exists()
             else ""
         )
 
@@ -2510,7 +2346,9 @@ class ResumeMatcherBridge:
                 ts = master.get("template_settings")
                 self._master_template_settings_by_id[rid] = ts if isinstance(ts, dict) else None
 
-            configured_pt = (self._settings.RESUMEMATCHER_MASTER_RESUME_ID_PT or "").strip()
+            configured_pt = (
+                getattr(self._settings, "RESUMEMATCHER_MASTER_RESUME_ID_PT", None) or ""
+            ).strip()
             pt_master = ready_by_id.get(configured_pt) if configured_pt else None
             if configured_pt and pt_master is None and ready_masters:
                 logger.warning(
@@ -2523,7 +2361,9 @@ class ResumeMatcherBridge:
                     ready_masters[0] if ready_masters else None,
                 )
 
-            configured_en = (self._settings.RESUMEMATCHER_MASTER_RESUME_ID_EN or "").strip()
+            configured_en = (
+                getattr(self._settings, "RESUMEMATCHER_MASTER_RESUME_ID_EN", None) or ""
+            ).strip()
             en_master = ready_by_id.get(configured_en) if configured_en else None
             if configured_en and en_master is None and ready_masters:
                 logger.warning(

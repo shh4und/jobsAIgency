@@ -913,8 +913,8 @@ async def _async_main(args: argparse.Namespace) -> int:
     audit_nums = tuple(args.audit_nums) if args.audit_nums else DEFAULT_AUDIT_NUMS
     paired_jobs = load_benchmark_jobs(settings.DB_PATH, audit_nums)
 
-    master_pt_id = settings.RESUMEMATCHER_MASTER_RESUME_ID_PT or DEFAULT_MASTER_ID_PT
-    master_en_id = settings.RESUMEMATCHER_MASTER_RESUME_ID_EN or DEFAULT_MASTER_ID_EN
+    master_pt_id = os.getenv("RESUMEMATCHER_MASTER_RESUME_ID_PT") or DEFAULT_MASTER_ID_PT
+    master_en_id = os.getenv("RESUMEMATCHER_MASTER_RESUME_ID_EN") or DEFAULT_MASTER_ID_EN
 
     harness = IsolatedTailoringHarness(settings, reasoning_mode=args.reasoning_mode)
     await harness.start()
