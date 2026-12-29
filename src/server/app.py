@@ -20,6 +20,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from src.config import Settings, get_settings
 from src.db import JobRepository
+from src.onboarding.profile_extractor import MAX_CONTEXT_DOCUMENTS
 from src.resume.engine.ingestion import MAX_RESUME_UPLOAD_BYTES, ResumeIngestionError
 from src.resume.matcher_bridge import ResumeMatcherError
 from src.server.events import EventHub
@@ -36,6 +37,10 @@ from src.server.master_resumes import (
     render_master_resume_preview_pdf,
     translate_master_resume_slot,
     update_master_resume_slot,
+)
+from src.server.onboarding import (
+    OnboardingConflictError,
+    extract_onboarding_profile,
 )
 from src.server.runner import PipelineConflictError, PipelineRunner
 from src.server.services import (
@@ -792,6 +797,132 @@ def create_app(
         except ValueError as exc:
             return _json_error(str(exc), status_code=400)
 
+    async def onboarding_extract_profile(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        content_type = (request.headers.get("content-type") or "").lower()
+        master_slot: str | None = None
+        resume_upload: tuple[str, bytes] | None = None
+        resume_text: str | None = None
+        context_uploads: list[tuple[str, bytes]] = []
+        context_text: str | None = None
+        model: str | None = None
+        reasoning_mode: str | None = None
+
+        form = None
+        try:
+            if "multipart/form-data" in content_type:
+                try:
+                    form = await request.form()
+                except Exception as exc:
+                    return _json_error(
+                        f"Falha ao processar formulário multipart: {exc}",
+                        status_code=400,
+                    )
+
+                def _form_str(key: str) -> str | None:
+                    val = form.get(key)
+                    if isinstance(val, str):
+                        cleaned = val.strip()
+                        return cleaned or None
+                    return None
+
+                master_slot = _form_str("master_slot")
+                raw_resume_text = form.get("resume_text")
+                if isinstance(raw_resume_text, str) and raw_resume_text.strip():
+                    resume_text = raw_resume_text
+                raw_context_text = form.get("context_text")
+                if isinstance(raw_context_text, str) and raw_context_text.strip():
+                    context_text = raw_context_text
+                model = _form_str("model")
+                reasoning_mode = _form_str("reasoning_mode")
+
+                resume_file = form.get("resume_file")
+                if resume_file is not None and hasattr(resume_file, "read"):
+                    fname = str(getattr(resume_file, "filename", "") or "")
+                    data = await resume_file.read(MAX_RESUME_UPLOAD_BYTES + 1)
+                    if len(data) > MAX_RESUME_UPLOAD_BYTES:
+                        max_mb = MAX_RESUME_UPLOAD_BYTES // (1024 * 1024)
+                        return _json_error(
+                            f"O currículo avulso excede o tamanho máximo permitido de {max_mb} MB.",
+                            status_code=413,
+                            details={"code": "file_too_large"},
+                        )
+                    resume_upload = (fname, data)
+
+                raw_context_files = [
+                    item
+                    for item in form.getlist("context_files")
+                    if item is not None and hasattr(item, "read")
+                ]
+                if len(raw_context_files) > MAX_CONTEXT_DOCUMENTS:
+                    return _json_error(
+                        f"É permitido anexar no máximo {MAX_CONTEXT_DOCUMENTS} documentos complementares.",
+                        status_code=400,
+                        details={"code": "too_many_context_documents"},
+                    )
+                for ctx_file in raw_context_files:
+                    fname = str(getattr(ctx_file, "filename", "") or "")
+                    data = await ctx_file.read(MAX_RESUME_UPLOAD_BYTES + 1)
+                    if len(data) > MAX_RESUME_UPLOAD_BYTES:
+                        max_mb = MAX_RESUME_UPLOAD_BYTES // (1024 * 1024)
+                        return _json_error(
+                            f"O documento '{fname or 'anexo'}' excede o tamanho máximo permitido de {max_mb} MB.",
+                            status_code=413,
+                            details={"code": "file_too_large"},
+                        )
+                    context_uploads.append((fname, data))
+            else:
+                body = await _read_json_body(request)
+                raw_slot = body.get("master_slot")
+                if isinstance(raw_slot, str) and raw_slot.strip():
+                    master_slot = raw_slot.strip()
+                raw_rt = body.get("resume_text")
+                if isinstance(raw_rt, str) and raw_rt.strip():
+                    resume_text = raw_rt
+                raw_ct = body.get("context_text")
+                if isinstance(raw_ct, str) and raw_ct.strip():
+                    context_text = raw_ct
+                raw_model = body.get("model")
+                if isinstance(raw_model, str) and raw_model.strip():
+                    model = raw_model.strip()
+                raw_reasoning = body.get("reasoning_mode")
+                if isinstance(raw_reasoning, str) and raw_reasoning.strip():
+                    reasoning_mode = raw_reasoning.strip()
+
+            injected_client = getattr(
+                request.app.state, "onboarding_openai_client", None
+            ) or getattr(request.app.state, "master_resume_openai_client", None)
+            with JobRepository(settings.DB_PATH) as repo:
+                result = await extract_onboarding_profile(
+                    repo,
+                    settings,
+                    master_slot=master_slot,
+                    resume_upload=resume_upload,
+                    resume_text=resume_text,
+                    context_uploads=context_uploads,
+                    context_text=context_text,
+                    model=model,
+                    reasoning_mode=reasoning_mode,
+                    openai_client=injected_client,
+                )
+            return JSONResponse(result, status_code=200)
+        except ResumeIngestionError as exc:
+            status = 413 if exc.code == "file_too_large" else 400
+            return _json_error(str(exc), status_code=status, details={"code": exc.code})
+        except OnboardingConflictError as exc:
+            return _json_error(str(exc), status_code=409)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+        except Exception as exc:
+            logger.exception("falha ao extrair perfil de onboarding")
+            return _json_error(
+                f"Falha ao extrair perfil de candidato: {exc}",
+                status_code=502,
+            )
+        finally:
+            if form is not None:
+                await form.close()
+
     async def master_resume_extract(request: Request) -> JSONResponse:
         settings = settings_provider()
         slot = request.path_params["slot"]
@@ -1047,6 +1178,11 @@ def create_app(
             "/api/onboarding/recommended-models",
             onboarding_recommended_models,
             methods=["GET"],
+        ),
+        Route(
+            "/api/onboarding/extract-profile",
+            onboarding_extract_profile,
+            methods=["POST"],
         ),
         Route("/api/master-resumes", master_resumes_list, methods=["GET"]),
         Route("/api/master-resumes/{slot:str}", master_resume_detail, methods=["GET"]),

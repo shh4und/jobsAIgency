@@ -1147,15 +1147,41 @@ def read_candidate_profile(settings: Settings) -> dict[str, Any]:
     return profile.model_dump(mode="json")
 
 
+def _backup_existing_profile(profile_path: Path, new_content: str) -> Path | None:
+    """Cria backup automático versionado antes de sobrescrever ``perfil.json``."""
+    if not profile_path.is_file():
+        return None
+    try:
+        old_content = profile_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    if old_content == new_content:
+        return None
+
+    backups_dir = profile_path.parent / "backups"
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S_%f")
+    backup_path = backups_dir / f"{profile_path.stem}_{ts}.json"
+    backup_path.write_text(old_content, encoding="utf-8")
+
+    # Mantém apenas os 10 backups mais recentes para evitar acúmulo ilimitado.
+    existing_backups = sorted(backups_dir.glob(f"{profile_path.stem}_*.json"))
+    for stale in existing_backups[:-10]:
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+    return backup_path
+
+
 def save_candidate_profile(settings: Settings, payload: dict[str, Any]) -> dict[str, Any]:
     """Valida :class:`CandidateProfile` v2 e grava ``data/perfil.json`` atomicamente."""
     profile = CandidateProfile.model_validate(payload)
     settings.PROFILE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    serialized = json.dumps(profile.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n"
+    _backup_existing_profile(settings.PROFILE_PATH, serialized)
     tmp_path = settings.PROFILE_PATH.with_suffix(".json.tmp")
-    tmp_path.write_text(
-        json.dumps(profile.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    tmp_path.write_text(serialized, encoding="utf-8")
     os.replace(tmp_path, settings.PROFILE_PATH)
     return profile.model_dump(mode="json")
 

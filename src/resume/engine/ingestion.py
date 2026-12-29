@@ -432,22 +432,25 @@ def _build_parsed_document(
     page_count: int | None,
     warnings: list[str],
     target_slot: str | None,
+    min_chars: int = MIN_RESUME_TEXT_CHARS,
+    max_chars: int = MAX_RESUME_TEXT_CHARS,
+    short_warning_chars: int | None = SHORT_RESUME_WARNING_CHARS,
 ) -> ParsedResumeDocument:
     char_count = len(raw_text)
-    if char_count < MIN_RESUME_TEXT_CHARS:
+    if char_count < min_chars:
         raise ResumeIngestionError(
-            f"O conteúdo do currículo é muito curto ({char_count} caracteres; "
-            f"mínimo {MIN_RESUME_TEXT_CHARS}).",
+            f"O conteúdo do documento é muito curto ({char_count} caracteres; "
+            f"mínimo {min_chars}).",
             code="text_too_short",
         )
-    if char_count > MAX_RESUME_TEXT_CHARS:
+    if char_count > max_chars:
         raise ResumeIngestionError(
-            f"O conteúdo do currículo excede o limite máximo de {MAX_RESUME_TEXT_CHARS:,} caracteres.",
+            f"O conteúdo do documento excede o limite máximo de {max_chars:,} caracteres.",
             code="text_too_long",
         )
 
     final_warnings = list(warnings)
-    if char_count < SHORT_RESUME_WARNING_CHARS:
+    if short_warning_chars is not None and char_count < short_warning_chars:
         final_warnings.append(
             "Texto extraído bastante curto; verifique se o currículo completo foi importado."
         )
@@ -482,8 +485,11 @@ def parse_resume_upload(
     data: bytes,
     *,
     target_slot: str | None = None,
+    min_chars: int = MIN_RESUME_TEXT_CHARS,
+    max_chars: int = MAX_RESUME_TEXT_CHARS,
+    short_warning_chars: int | None = SHORT_RESUME_WARNING_CHARS,
 ) -> ParsedResumeDocument:
-    """Valida e extrai texto de um upload de currículo (``.pdf``, ``.docx``, ``.txt``, ``.md``)."""
+    """Valida e extrai texto de um upload de currículo ou documento (``.pdf``, ``.docx``, ``.txt``, ``.md``)."""
     safe_name = sanitize_upload_filename(filename)
     if not safe_name:
         raise ResumeIngestionError(
@@ -530,6 +536,9 @@ def parse_resume_upload(
         page_count=page_count,
         warnings=warnings,
         target_slot=target_slot,
+        min_chars=min_chars,
+        max_chars=max_chars,
+        short_warning_chars=short_warning_chars,
     )
 
 

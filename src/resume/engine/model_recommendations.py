@@ -162,8 +162,8 @@ def get_recommended_models(
                     label="Recomendado (Equilíbrio JSON × Custo)",
                     tier="recommended",
                     description=(
-                        "Consolida até 3 currículos no schema de perfil com alta aderência "
-                        "a JSON estruturado e baixo custo."
+                        "Consolida seu Currículo Master + documentos/texto de contexto no "
+                        "schema de perfil com alta aderência a JSON estruturado e baixo custo."
                     ),
                     estimated_cost_usd=0.004,
                     is_default=True,
@@ -173,17 +173,20 @@ def get_recommended_models(
                     model="openai/gpt-4.1-mini",
                     label="Rápido & Estruturado (GPT-4.1 mini)",
                     tier="balanced",
-                    description="Boa consistência de schema para consolidação de experiências e skills.",
+                    description=(
+                        "Boa consistência de schema para estruturar experiências, skills "
+                        "e preferências operacionais."
+                    ),
                     estimated_cost_usd=0.005,
                 ),
                 RecommendedModelPreset(
                     id="high_precision",
                     model="anthropic/claude-sonnet-4.5",
-                    label="Alta Precisão (2–3 CVs multilíngues)",
+                    label="Alta Precisão (CV extenso + contexto detalhado)",
                     tier="high_precision",
                     description=(
-                        "Melhor deduplicação e resolução de conflitos entre múltiplos currículos "
-                        "em PT-BR e EN."
+                        "Melhor síntese quando há currículo longo combinado com documentos "
+                        "complementares e notas detalhadas de contexto."
                     ),
                     estimated_cost_usd=0.025,
                 ),
