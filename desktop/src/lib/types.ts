@@ -1230,6 +1230,71 @@ export interface MasterResumePreviewHtmlResponse {
   template_settings: ResumeTemplateSettings;
 }
 
+// ---------------------------------------------------------------------------
+// Onboarding — Profile Generation (FUT-3)
+// ---------------------------------------------------------------------------
+
+export interface ProfileExtractionSourceUsed {
+  kind: "primary_resume" | "context_document" | "context_text" | string;
+  label: string;
+  char_count: number;
+  has_structured_data?: boolean;
+  page_count?: number | null;
+}
+
+export interface ProfileGroundingReport {
+  strict_checks_passed: boolean;
+  stripped_ungrounded_fields: string[];
+  placeholder_fields_cleared: string[];
+  ungrounded_skills_removed: string[];
+}
+
+export interface EssentialFieldCheck {
+  id: string;
+  group: string;
+  label: string;
+  ok: boolean;
+  message?: string | null;
+}
+
+export interface ExtractProfileRequest {
+  master_slot?: MasterResumeSlotId | null;
+  resume_file?: File | null;
+  resume_text?: string | null;
+  context_files?: File[];
+  context_text?: string | null;
+  model?: string | null;
+}
+
+export interface OnboardingLlmUsageRecord {
+  operation?: string;
+  model?: string;
+  provider?: string | null;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  cached_tokens?: number | null;
+  reasoning_tokens?: number | null;
+  cost_usd?: number | null;
+  latency_ms?: number | null;
+  generation_id?: string | null;
+}
+
+export interface ExtractProfileResponse {
+  draft_profile: CandidateProfile;
+  missing_essential_fields: string[];
+  essential_checks: EssentialFieldCheck[];
+  warnings: string[];
+  grounding: ProfileGroundingReport;
+  sources_used: ProfileExtractionSourceUsed[];
+  model: string;
+  llm_usage: OnboardingLlmUsageRecord[];
+  limits?: {
+    max_context_documents: number;
+    max_context_text_chars: number;
+    max_file_bytes: number;
+  };
+}
+
 export interface ExpiringJobsAlertPayload {
   count: number;
   within_hours: number;

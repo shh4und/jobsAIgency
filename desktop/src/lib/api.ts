@@ -13,6 +13,8 @@ import type {
   CreateManualJobResponse,
   DismissDuplicateResponse,
   EditableSettingsPatch,
+  ExtractProfileRequest,
+  ExtractProfileResponse,
   FormQuestionListQuery,
   FormQuestionListResponse,
   FormQuestionRecord,
@@ -449,6 +451,41 @@ export function getRecommendedModels(
   );
 }
 
+export async function extractOnboardingProfile(
+  payload: ExtractProfileRequest,
+  signal?: AbortSignal,
+): Promise<ExtractProfileResponse> {
+  const form = new FormData();
+  if (payload.master_slot) {
+    form.append("master_slot", payload.master_slot);
+  }
+  if (payload.resume_file) {
+    form.append("resume_file", payload.resume_file, payload.resume_file.name);
+  }
+  if (payload.resume_text && payload.resume_text.trim()) {
+    form.append("resume_text", payload.resume_text);
+  }
+  for (const file of payload.context_files ?? []) {
+    form.append("context_files", file, file.name);
+  }
+  if (payload.context_text && payload.context_text.trim()) {
+    form.append("context_text", payload.context_text);
+  }
+  if (payload.model && payload.model.trim()) {
+    form.append("model", payload.model.trim());
+  }
+
+  const response = await fetch(buildUrl("/api/onboarding/extract-profile"), {
+    method: "POST",
+    body: form,
+    signal,
+  });
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  return (await response.json()) as ExtractProfileResponse;
+}
+
 export function listMasterResumes(
   signal?: AbortSignal,
 ): Promise<MasterResumesListResponse> {
@@ -857,6 +894,7 @@ export const api = {
   getProfile,
   saveProfile,
   getRecommendedModels,
+  extractOnboardingProfile,
   listMasterResumes,
   getMasterResume,
   uploadMasterResume,

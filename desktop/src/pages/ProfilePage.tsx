@@ -12,10 +12,14 @@ import {
   Save,
   ShieldAlert,
   Sliders,
+  Sparkles,
   X,
 } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
+import { evaluateEssentialProfileFields } from "@/lib/profileValidation";
 import { Select } from "../components/Select";
+import { ProfileAiGeneratorPanel } from "../components/ProfileAiGeneratorPanel";
+import { ProfileReviewChecklist } from "../components/ProfileReviewChecklist";
 import {
   DEFAULT_DIVERSITY_INFO,
   IsoDateInput,
@@ -25,6 +29,7 @@ import {
 import type {
   CandidateProfile,
   ContractType,
+  ExtractProfileResponse,
   SeniorityLevel,
   UnknownAnswerPolicy,
   WorkModel,
@@ -434,6 +439,11 @@ export function ProfilePage() {
   const [profileSaving, setProfileSaving] = useState<boolean>(false);
   const [profileError, setProfileError] = useState<ParsedApiError | null>(null);
   const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
+  const [showAiGenerator, setShowAiGenerator] = useState<boolean>(false);
+  const [aiDraftMeta, setAiDraftMeta] = useState<ExtractProfileResponse | null>(
+    null,
+  );
+  const [reviewConfirmed, setReviewConfirmed] = useState<boolean>(false);
 
   const loadProfileData = useCallback(async (signal?: AbortSignal) => {
     setProfileLoading(true);
@@ -474,9 +484,34 @@ export function ProfilePage() {
 
   const profileIsDirty = useMemo(() => {
     if (!profile && !profileJsonText) return false;
-    if (profileMissing) return true;
+    if (profileMissing || aiDraftMeta !== null) return true;
     return profileJsonText.trim() !== profileBaselineJson.trim();
-  }, [profile, profileJsonText, profileBaselineJson, profileMissing]);
+  }, [profile, profileJsonText, profileBaselineJson, profileMissing, aiDraftMeta]);
+
+  const essentialChecks = useMemo(
+    () => (profile ? evaluateEssentialProfileFields(profile) : []),
+    [profile],
+  );
+  const hasMissingEssentials = useMemo(
+    () => essentialChecks.some((item) => !item.ok),
+    [essentialChecks],
+  );
+  const isReviewGated = aiDraftMeta !== null;
+  const saveBlockedByReview =
+    isReviewGated && (hasMissingEssentials || !reviewConfirmed);
+
+  const handleDraftGenerated = useCallback((result: ExtractProfileResponse) => {
+    const normalized = normalizeProfile(result.draft_profile);
+    setProfile(normalized);
+    setProfileJsonText(JSON.stringify(normalized, null, 2));
+    setProfileJsonError(null);
+    setProfileError(null);
+    setProfileSuccess(null);
+    setProfileMode("form");
+    setAiDraftMeta(result);
+    setReviewConfirmed(false);
+    setShowAiGenerator(false);
+  }, []);
 
   const updateProfile = useCallback(
     (updater: (prev: CandidateProfile) => CandidateProfile) => {
@@ -565,6 +600,7 @@ export function ProfilePage() {
   };
 
   const handleSaveProfile = async () => {
+    if (saveBlockedByReview) return;
     setProfileError(null);
     setProfileSuccess(null);
 
@@ -592,6 +628,7 @@ export function ProfilePage() {
       payload = normalizeProfile(profile);
     }
 
+    const hadExistingProfile = !profileMissing && Boolean(profileBaselineJson);
     setProfileSaving(true);
     try {
       const saved = await api.saveProfile(payload);
@@ -602,8 +639,12 @@ export function ProfilePage() {
       setProfileBaselineJson(formatted);
       setProfileMissing(false);
       setProfileJsonError(null);
+      setAiDraftMeta(null);
+      setReviewConfirmed(false);
       setProfileSuccess(
-        "Perfil validado e salvo com sucesso em data/perfil.json.",
+        hadExistingProfile
+          ? "Perfil validado e salvo com sucesso em data/perfil.json (backup automático preservado em data/backups/)."
+          : "Perfil validado e salvo com sucesso em data/perfil.json.",
       );
     } catch (err) {
       setProfileError(parseApiError(err));
@@ -613,6 +654,8 @@ export function ProfilePage() {
   };
 
   const handleDiscardProfile = () => {
+    setAiDraftMeta(null);
+    setReviewConfirmed(false);
     if (!profileBaselineJson) {
       setProfile(null);
       setProfileJsonText("");
@@ -698,6 +741,22 @@ export function ProfilePage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAiGenerator((prev) => !prev)}
+                disabled={profileLoading || profileSaving}
+                className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
+                  showAiGenerator
+                    ? "border-accent bg-accent-subtle text-ink-primary"
+                    : "border-accent/50 bg-surface-1 text-accent hover:bg-accent-subtle/50"
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>
+                  {showAiGenerator ? "Ocultar gerador IA" : "Gerar perfil com IA"}
+                </span>
+              </button>
+
               {profile && (
                 <div className="inline-flex rounded-[var(--radius-control)] border border-hairline bg-surface-1 p-0.5">
                   <button
@@ -760,6 +819,14 @@ export function ProfilePage() {
             />
           )}
 
+          {showAiGenerator && (
+            <ProfileAiGeneratorPanel
+              hasExistingProfile={!profileMissing && Boolean(profileBaselineJson)}
+              onDraftGenerated={handleDraftGenerated}
+              onClose={() => setShowAiGenerator(false)}
+            />
+          )}
+
           {profileLoading ? (
             <div className="space-y-4">
               {Array.from({ length: 3 }).map((_, idx) => (
@@ -782,11 +849,19 @@ export function ProfilePage() {
                   ? "Crie um perfil inicial baseado no schema CandidateProfile v2, preencha seus dados e salve para gravar em data/perfil.json."
                   : "Corrija o arquivo existente ou inicialize um novo modelo para sobrescrever após validação."}
               </p>
-              <div className="mt-4 flex items-center justify-center gap-2">
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAiGenerator(true)}
+                  className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-3.5 py-2 text-xs font-semibold text-canvas transition hover:bg-accent/90"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Gerar perfil com IA (Master CV + Contexto)</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleCreateInitialProfile}
-                  className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3.5 py-2 text-xs font-semibold text-canvas transition hover:bg-ink-primary/90"
+                  className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-3.5 py-2 text-xs font-semibold text-ink-primary transition hover:bg-surface-3"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   <span>Criar perfil inicial</span>
@@ -795,7 +870,17 @@ export function ProfilePage() {
             </div>
           ) : (
             <>
-              {profileMissing && (
+              {aiDraftMeta && (
+                <ProfileReviewChecklist
+                  draftMeta={aiDraftMeta}
+                  checks={essentialChecks}
+                  confirmed={reviewConfirmed}
+                  onConfirmedChange={setReviewConfirmed}
+                  onRegenerateClick={() => setShowAiGenerator(true)}
+                />
+              )}
+
+              {profileMissing && !aiDraftMeta && (
                 <div className="rounded-[var(--radius-card)] border border-status-warn/40 bg-status-warn/10 px-3.5 py-2.5 text-xs text-status-warn">
                   Modo rascunho: o arquivo <code>data/perfil.json</code> será
                   criado ao clicar em <strong>Salvar perfil</strong>.
@@ -2088,9 +2173,21 @@ export function ProfilePage() {
                     <span className="text-status-warn">
                       Corrija a sintaxe JSON antes de salvar.
                     </span>
+                  ) : isReviewGated && hasMissingEssentials ? (
+                    <span className="text-status-warn">
+                      Complete os campos essenciais pendentes no checklist antes
+                      de confirmar e salvar.
+                    </span>
+                  ) : isReviewGated && !reviewConfirmed ? (
+                    <span className="text-status-warn">
+                      Marque a confirmação de revisão no checklist acima para
+                      habilitar o salvamento.
+                    </span>
                   ) : profileIsDirty ? (
                     <span className="text-accent">
-                      Alterações não salvas em data/perfil.json.
+                      {isReviewGated
+                        ? "Rascunho revisado e pronto para confirmar e salvar em data/perfil.json."
+                        : "Alterações não salvas em data/perfil.json."}
                     </span>
                   ) : (
                     <span>Perfil sincronizado com data/perfil.json.</span>
@@ -2114,6 +2211,7 @@ export function ProfilePage() {
                     disabled={
                       profileSaving ||
                       Boolean(profileJsonError) ||
+                      saveBlockedByReview ||
                       (!profileIsDirty && !profileMissing)
                     }
                     className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3.5 py-1.5 text-xs font-semibold text-canvas transition hover:bg-ink-primary/90 disabled:cursor-not-allowed disabled:opacity-45"
@@ -2124,7 +2222,11 @@ export function ProfilePage() {
                       <Save className="h-3.5 w-3.5" />
                     )}
                     <span>
-                      {profileSaving ? "Validando e salvando..." : "Salvar perfil"}
+                      {profileSaving
+                        ? "Validando e salvando..."
+                        : isReviewGated
+                          ? "Confirmar e Salvar Perfil"
+                          : "Salvar perfil"}
                     </span>
                   </button>
                 </div>
