@@ -9,6 +9,7 @@ import {
   FileText,
   FileUp,
   Languages,
+  LayoutPanelLeft,
   Loader2,
   RefreshCw,
   ShieldCheck,
@@ -17,14 +18,22 @@ import {
   Wand2,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  FALLBACK_DEFAULT_TEMPLATE_SETTINGS,
+  FALLBACK_TEMPLATE_PRESETS,
+  MasterResumeEditor,
+} from "../components/MasterResumeEditor";
 import { ApiError, api } from "../lib/api";
 import type {
   MasterResumeExtractResponse,
   MasterResumeIngestResponse,
   MasterResumeSlot,
+  MasterResumeSlotId,
   MasterResumeTranslateResponse,
   MasterResumesLimits,
   RecommendedModelPreset,
+  ResumeTemplateSettings,
+  TemplatePreset,
 } from "../lib/types";
 
 type SlotInputMode = "upload" | "paste" | "translate";
@@ -155,6 +164,11 @@ function statusPillMeta(status: MasterResumeSlot["status"]): {
         label: "Pronto",
         cls: "border-status-ok/35 bg-status-ok/12 text-status-ok",
       };
+    case "needs_review":
+      return {
+        label: "Aguardando revisão",
+        cls: "border-status-warn/40 bg-status-warn/15 text-status-warn",
+      };
     case "raw_only":
       return {
         label: "Entrada carregada",
@@ -174,6 +188,8 @@ interface MasterSlotCardProps {
   defaultTranslationModel: string;
   defaultExtractionModel: string;
   recommendedExtractionModels: RecommendedModelPreset[];
+  openingEditor: boolean;
+  onOpenEditor: (slotId: MasterResumeSlotId) => Promise<void>;
   onRefreshAll: () => Promise<void>;
 }
 
@@ -183,6 +199,8 @@ function MasterSlotCard({
   defaultTranslationModel,
   defaultExtractionModel,
   recommendedExtractionModels,
+  openingEditor,
+  onOpenEditor,
   onRefreshAll,
 }: MasterSlotCardProps) {
   const [mode, setMode] = useState<SlotInputMode>("upload");
@@ -670,6 +688,26 @@ function MasterSlotCard({
                 {slot.has_structured_data && (
                   <button
                     type="button"
+                    disabled={openingEditor}
+                    onClick={() => void onOpenEditor(slot.slot)}
+                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle/40 px-2.5 py-0.5 text-[0.6875rem] font-medium text-accent transition-colors hover:bg-accent-subtle disabled:opacity-50"
+                  >
+                    {openingEditor ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <LayoutPanelLeft className="h-3 w-3" />
+                    )}
+                    <span>
+                      {slot.status === "needs_review"
+                        ? "Revisar Template"
+                        : "Editar Template & PDF"}
+                    </span>
+                  </button>
+                )}
+
+                {slot.has_structured_data && (
+                  <button
+                    type="button"
                     onClick={() => void handleToggleStructuredPreview()}
                     className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
                   >
@@ -682,20 +720,21 @@ function MasterSlotCard({
                   </button>
                 )}
 
-                {slot.status === "ready" && slot.has_raw_text && (
-                  <button
-                    type="button"
-                    onClick={() => setShowReextractPanel((prev) => !prev)}
-                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
-                  >
-                    <Wand2 className="h-3 w-3" />
-                    <span>
-                      {showReextractPanel
-                        ? "Fechar re-extração"
-                        : "Re-extrair via LLM"}
-                    </span>
-                  </button>
-                )}
+                {(slot.status === "ready" || slot.status === "needs_review") &&
+                  slot.has_raw_text && (
+                    <button
+                      type="button"
+                      onClick={() => setShowReextractPanel((prev) => !prev)}
+                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
+                    >
+                      <Wand2 className="h-3 w-3" />
+                      <span>
+                        {showReextractPanel
+                          ? "Fechar re-extração"
+                          : "Re-extrair via LLM"}
+                      </span>
+                    </button>
+                  )}
               </div>
             </div>
 
@@ -735,6 +774,43 @@ function MasterSlotCard({
           </div>
         )}
       </div>
+
+      {/* Painel Fluxo 3: Aguardando revisão do template antes de liberar para build-cv */}
+      {slot.status === "needs_review" && (
+        <div
+          aria-label={`Revisão pendente para ${slot.label}`}
+          className="mt-4 space-y-2.5 rounded-[var(--radius-control)] border border-status-warn/40 bg-status-warn/10 p-3.5"
+        >
+          <div className="flex items-start gap-2">
+            <LayoutPanelLeft className="mt-0.5 h-4 w-4 shrink-0 text-status-warn" />
+            <div className="space-y-0.5">
+              <p className="text-xs font-semibold text-ink-primary">
+                Passo 3 — Adaptação ao Template & Revisão Pendente
+              </p>
+              <p className="text-[0.75rem] text-ink-secondary">
+                Revise o currículo no template <code className="font-mono">swiss-single</code>,
+                reordene seções/blocos por arraste e confira o preview PDF antes de marcar
+                como <strong>Pronto</strong> para o <code className="font-mono">build-cv</code>.
+              </p>
+            </div>
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={openingEditor}
+              onClick={() => void onOpenEditor(slot.slot)}
+              className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-3.5 py-1.5 text-xs font-medium text-accent-contrast transition-opacity hover:opacity-90 disabled:opacity-50"
+            >
+              {openingEditor ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <LayoutPanelLeft className="h-3.5 w-3.5" />
+              )}
+              <span>Revisar Template & Marcar como Pronto</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Painel Fluxo 2: Extração Estruturada via LLM (com escolha/sugestão de modelo) */}
       {slot.has_raw_text && (slot.status === "raw_only" || showReextractPanel) && (
@@ -1195,6 +1271,7 @@ function MasterSlotCard({
 export function MasterResumesPage() {
   const [slots, setSlots] = useState<MasterResumeSlot[]>([]);
   const [readyCount, setReadyCount] = useState(0);
+  const [needsReviewCount, setNeedsReviewCount] = useState(0);
   const [limits, setLimits] = useState<MasterResumesLimits>(DEFAULT_LIMITS);
   const [defaultModel, setDefaultModel] = useState("google/gemini-2.5-flash");
   const [defaultExtractionModel, setDefaultExtractionModel] = useState(
@@ -1202,6 +1279,15 @@ export function MasterResumesPage() {
   );
   const [recommendedExtractionModels, setRecommendedExtractionModels] =
     useState<RecommendedModelPreset[]>(DEFAULT_EXTRACTION_MODELS);
+  const [templatePresets, setTemplatePresets] = useState<TemplatePreset[]>(
+    FALLBACK_TEMPLATE_PRESETS,
+  );
+  const [defaultTemplateSettings, setDefaultTemplateSettings] =
+    useState<ResumeTemplateSettings>(FALLBACK_DEFAULT_TEMPLATE_SETTINGS);
+  const [activeEditorSlot, setActiveEditorSlot] =
+    useState<MasterResumeSlot | null>(null);
+  const [openingEditorSlotId, setOpeningEditorSlotId] =
+    useState<MasterResumeSlotId | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -1211,6 +1297,7 @@ export function MasterResumesPage() {
       const data = await api.listMasterResumes();
       setSlots(data.slots);
       setReadyCount(data.ready_count);
+      setNeedsReviewCount(data.needs_review_count ?? 0);
       setLimits(data.limits);
       setDefaultModel(data.default_translation_model);
       if (data.default_extraction_model) {
@@ -1221,6 +1308,12 @@ export function MasterResumesPage() {
         data.recommended_extraction_models.length > 0
       ) {
         setRecommendedExtractionModels(data.recommended_extraction_models);
+      }
+      if (Array.isArray(data.template_presets) && data.template_presets.length > 0) {
+        setTemplatePresets(data.template_presets);
+      }
+      if (data.default_template_settings) {
+        setDefaultTemplateSettings(data.default_template_settings);
       }
     } catch (err) {
       setError(
@@ -1237,24 +1330,69 @@ export function MasterResumesPage() {
     void loadSlots();
   }, [loadSlots]);
 
+  const handleOpenEditor = useCallback(async (slotId: MasterResumeSlotId) => {
+    setOpeningEditorSlotId(slotId);
+    setError(null);
+    try {
+      const detail = await api.getMasterResume(slotId);
+      setActiveEditorSlot(detail);
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Não foi possível abrir o editor do currículo Master.",
+      );
+    } finally {
+      setOpeningEditorSlotId(null);
+    }
+  }, []);
+
+  if (activeEditorSlot) {
+    return (
+      <MasterResumeEditor
+        key={`${activeEditorSlot.slot}-${activeEditorSlot.updated_at ?? "draft"}`}
+        slot={activeEditorSlot}
+        templatePresets={templatePresets}
+        defaultTemplateSettings={defaultTemplateSettings}
+        onClose={() => {
+          setActiveEditorSlot(null);
+          void loadSlots();
+        }}
+        onSaved={async (updated) => {
+          setActiveEditorSlot(updated);
+          await loadSlots();
+        }}
+      />
+    );
+  }
+
   return (
     <div className="h-full overflow-y-auto px-6 py-5">
       <div className="mx-auto max-w-6xl space-y-5">
         {/* Resumo superior */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border border-hairline bg-surface-1 px-5 py-3.5">
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-xs font-semibold text-ink-primary">
                 {readyCount}/2 slots prontos
               </span>
+              {needsReviewCount > 0 && (
+                <>
+                  <span className="text-ink-muted">·</span>
+                  <span className="font-mono text-xs font-medium text-status-warn">
+                    {needsReviewCount} aguardando revisão
+                  </span>
+                </>
+              )}
               <span className="text-ink-muted">·</span>
               <span className="text-xs text-ink-secondary">
                 Roteamento automático por idioma da vaga (<code className="font-mono">build-cv</code>)
               </span>
             </div>
             <p className="mt-0.5 text-xs text-ink-muted">
-              Carregue seus currículos base em Português e Inglês via upload (.pdf, .docx,
-              .txt, .md), colagem direta ou tradução fiel entre slots.
+              Carregue seus currículos base em Português e Inglês, extraia com IA e revise
+              o template <code className="font-mono">swiss-single</code> lado a lado com
+              o preview PDF antes de marcar como Pronto.
             </p>
           </div>
 
@@ -1294,6 +1432,8 @@ export function MasterResumesPage() {
                 defaultTranslationModel={defaultModel}
                 defaultExtractionModel={defaultExtractionModel}
                 recommendedExtractionModels={recommendedExtractionModels}
+                openingEditor={openingEditorSlotId === slot.slot}
+                onOpenEditor={handleOpenEditor}
                 onRefreshAll={loadSlots}
               />
             ))}

@@ -23,6 +23,9 @@ const {
   pasteMasterResumeMock,
   extractMasterResumeMock,
   translateMasterResumeMock,
+  updateMasterResumeMock,
+  previewMasterResumeHtmlMock,
+  previewMasterResumePdfMock,
   deleteMasterResumeMock,
 } = vi.hoisted(() => ({
   listMasterResumesMock: vi.fn(),
@@ -31,7 +34,28 @@ const {
   pasteMasterResumeMock: vi.fn(),
   extractMasterResumeMock: vi.fn(),
   translateMasterResumeMock: vi.fn(),
+  updateMasterResumeMock: vi.fn(),
+  previewMasterResumeHtmlMock: vi.fn(),
+  previewMasterResumePdfMock: vi.fn(),
   deleteMasterResumeMock: vi.fn(),
+}));
+
+vi.mock("../components/PdfViewer", () => ({
+  PdfViewer: ({
+    pdfBytes,
+    url,
+  }: {
+    pdfBytes?: Uint8Array | null;
+    url?: string;
+  }) => (
+    <div
+      data-testid="mock-pdf-viewer"
+      data-bytes-len={pdfBytes ? pdfBytes.byteLength : 0}
+      data-url={url ?? ""}
+    >
+      PDF Preview Mock
+    </div>
+  ),
 }));
 
 vi.mock("../lib/api", () => ({
@@ -49,6 +73,9 @@ vi.mock("../lib/api", () => ({
     pasteMasterResume: pasteMasterResumeMock,
     extractMasterResume: extractMasterResumeMock,
     translateMasterResume: translateMasterResumeMock,
+    updateMasterResume: updateMasterResumeMock,
+    previewMasterResumeHtml: previewMasterResumeHtmlMock,
+    previewMasterResumePdf: previewMasterResumePdfMock,
     deleteMasterResume: deleteMasterResumeMock,
   },
 }));
@@ -441,6 +468,247 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
     await waitFor(() => {
       expect(getMasterResumeMock).toHaveBeenCalledWith("pt");
       expect(within(ptCard).getByText(/"maria@example.com"/)).toBeTruthy();
+    });
+  });
+
+  it("opens split-screen template & drag-and-drop review editor for needs_review slot, previews PDF/HTML, and marks slot Ready (FUT-2 Fluxo 3)", async () => {
+    const ptNeedsReviewSlot: MasterResumeSlot = {
+      ...ptReadySlot,
+      status: "needs_review",
+      is_reviewed: false,
+      structured_data: {
+        personalInfo: {
+          name: "Maria Silva",
+          title: "Engenheira de Software",
+          email: "maria@example.com",
+          phone: "+55 11 99999-0000",
+          location: "São Paulo, Brasil",
+        },
+        summary: "Especialista em Python e sistemas distribuídos.",
+        workExperience: [
+          {
+            id: 1,
+            title: "Engenheira Backend",
+            company: "Acme Tecnologia",
+            location: "São Paulo",
+            years: "2022 - Atual",
+            description: ["Criou APIs em FastAPI."],
+            descriptionStyles: ["bullet"],
+            condensed: false,
+          },
+        ],
+        education: [
+          {
+            id: 1,
+            institution: "USP",
+            degree: "Ciência da Computação",
+            years: "2017 - 2021",
+            description: null,
+          },
+        ],
+        personalProjects: [
+          {
+            id: 1,
+            name: "OpenMonitor",
+            role: "Criadora",
+            years: "2024",
+            github: "https://github.com/mariasilva/openmonitor",
+            website: null,
+            description: ["Dashboard de observabilidade."],
+            descriptionStyles: ["bullet"],
+          },
+        ],
+        additional: {
+          technicalSkills: ["Linguagens: Python, TypeScript"],
+          languages: ["Português (Nativo)"],
+          certificationsTraining: [],
+          awards: [],
+        },
+        sectionMeta: [
+          {
+            id: "personalInfo",
+            key: "personalInfo",
+            displayName: "Informações Pessoais",
+            sectionType: "personalInfo",
+            isDefault: true,
+            isVisible: true,
+            order: 0,
+          },
+          {
+            id: "summary",
+            key: "summary",
+            displayName: "Resumo",
+            sectionType: "text",
+            isDefault: true,
+            isVisible: true,
+            order: 1,
+          },
+          {
+            id: "workExperience",
+            key: "workExperience",
+            displayName: "Experiência",
+            sectionType: "itemList",
+            isDefault: true,
+            isVisible: true,
+            order: 2,
+          },
+          {
+            id: "education",
+            key: "education",
+            displayName: "Formação",
+            sectionType: "itemList",
+            isDefault: true,
+            isVisible: true,
+            order: 3,
+          },
+          {
+            id: "personalProjects",
+            key: "personalProjects",
+            displayName: "Projetos",
+            sectionType: "itemList",
+            isDefault: true,
+            isVisible: true,
+            order: 4,
+          },
+          {
+            id: "additional",
+            key: "additional",
+            displayName: "Habilidades e Prêmios",
+            sectionType: "stringList",
+            isDefault: true,
+            isVisible: true,
+            order: 5,
+          },
+        ],
+        customSections: {},
+      },
+    };
+
+    listMasterResumesMock.mockResolvedValue({
+      ...baseListResponse,
+      slots: [ptNeedsReviewSlot, enEmptySlot],
+      ready_count: 0,
+      needs_review_count: 1,
+    });
+    getMasterResumeMock.mockResolvedValueOnce(ptNeedsReviewSlot);
+    previewMasterResumePdfMock.mockResolvedValue(
+      new Uint8Array([37, 80, 68, 70, 45, 49, 46, 52]),
+    );
+    previewMasterResumeHtmlMock.mockResolvedValue({
+      slot: "pt",
+      html: "<!DOCTYPE html><html><body><h1>Maria Silva</h1></body></html>",
+      template_settings: {
+        template: "swiss-single",
+        pageSize: "A4",
+        margins: { top: 10, bottom: 10, left: 10, right: 10 },
+        spacing: { section: 3, item: 2, lineHeight: 3 },
+        fontSize: {
+          base: 2,
+          headerScale: 3,
+          headerFont: "sans-serif",
+          bodyFont: "sans-serif",
+        },
+        compactMode: false,
+        showContactIcons: true,
+        accentColor: "green",
+        linkStyle: "url",
+        listStyle: {
+          skills: "pills",
+          languages: "comma",
+          certifications: "pills",
+          awards: "pills",
+        },
+        photoSide: "right",
+      },
+    });
+    updateMasterResumeMock.mockResolvedValueOnce({
+      saved: true,
+      slot: {
+        ...ptNeedsReviewSlot,
+        status: "ready",
+        is_reviewed: true,
+      },
+    });
+
+    render(<MasterResumesPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText("1 aguardando revisão")).toBeTruthy();
+    });
+
+    const ptCard = screen.getByRole("region", { name: "Master PT-BR" });
+    expect(within(ptCard).getByText("Aguardando revisão")).toBeTruthy();
+
+    // Abre o editor split-screen
+    fireEvent.click(
+      within(ptCard).getByRole("button", {
+        name: /Revisar Template & Marcar como Pronto/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByLabelText("Editor de template e revisão para Master PT-BR"),
+      ).toBeTruthy();
+    });
+
+    // Preview PDF é renderizado via PdfViewer
+    await waitFor(
+      () => {
+        expect(previewMasterResumePdfMock).toHaveBeenCalled();
+        expect(screen.getByTestId("mock-pdf-viewer")).toBeTruthy();
+      },
+      { timeout: 2500 },
+    );
+
+    // Reordena seção Projetos para cima (antes de Formação)
+    fireEvent.click(screen.getByRole("button", { name: "Subir seção Projetos" }));
+
+    // Aplica preset de estilo Moderno Sans na aba Template
+    fireEvent.click(
+      screen.getByRole("tab", { name: /Template \(swiss-single\)/i }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Moderno Sans/i }));
+
+    // Alterna para Preview HTML instantâneo
+    fireEvent.click(
+      screen.getByRole("tab", { name: /Preview HTML \(instantâneo\)/i }),
+    );
+    await waitFor(
+      () => {
+        expect(previewMasterResumeHtmlMock).toHaveBeenCalled();
+        expect(
+          screen.getByTitle("Preview HTML ao vivo de Master PT-BR"),
+        ).toBeTruthy();
+      },
+      { timeout: 2000 },
+    );
+
+    // Salva e marca como Pronto
+    fireEvent.click(
+      screen.getByRole("button", { name: /Salvar & Marcar como Pronto/i }),
+    );
+
+    await waitFor(() => {
+      expect(updateMasterResumeMock).toHaveBeenCalledWith(
+        "pt",
+        expect.objectContaining({
+          mark_ready: true,
+          template_settings: expect.objectContaining({
+            accentColor: "green",
+            linkStyle: "url",
+          }),
+          structured_data: expect.objectContaining({
+            sectionMeta: expect.arrayContaining([
+              expect.objectContaining({ key: "personalProjects", order: 3 }),
+              expect.objectContaining({ key: "education", order: 4 }),
+            ]),
+          }),
+        }),
+      );
+      expect(screen.getByRole("status").textContent).toContain(
+        "marcado como Pronto",
+      );
     });
   });
 });

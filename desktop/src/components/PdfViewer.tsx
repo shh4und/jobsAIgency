@@ -19,7 +19,9 @@ export type PdfZoomMode = "fit-width" | "custom";
 
 interface PdfViewerProps {
   /** URL of the PDF (served by the local backend). */
-  url: string;
+  url?: string;
+  /** Optional in-memory PDF bytes (used for live unsaved previews). */
+  pdfBytes?: Uint8Array | null;
   /** Tailwind classes for the scrollable container (height, etc.). */
   className?: string;
   /** Stretch to fill a flex-column parent. */
@@ -34,6 +36,7 @@ interface PdfViewerProps {
  */
 export function PdfViewer({
   url,
+  pdfBytes,
   className = "h-[560px]",
   fill = false,
 }: PdfViewerProps) {
@@ -95,23 +98,32 @@ export function PdfViewer({
 
     (async () => {
       try {
-        const response = await fetch(url, {
-          method: "GET",
-          cache: "no-store",
-          headers: {
-            Accept: "application/pdf",
-            "Cache-Control": "no-cache",
-            Pragma: "no-cache",
-          },
-          signal: abortController.signal,
-        });
-        if (!response.ok) {
-          throw new Error(`Falha ao carregar o PDF (HTTP ${response.status}).`);
+        let dataBytes: Uint8Array;
+        if (pdfBytes && pdfBytes.byteLength > 0) {
+          dataBytes = pdfBytes.slice();
+        } else if (url) {
+          const response = await fetch(url, {
+            method: "GET",
+            cache: "no-store",
+            headers: {
+              Accept: "application/pdf",
+              "Cache-Control": "no-cache",
+              Pragma: "no-cache",
+            },
+            signal: abortController.signal,
+          });
+          if (!response.ok) {
+            throw new Error(`Falha ao carregar o PDF (HTTP ${response.status}).`);
+          }
+          const buffer = await response.arrayBuffer();
+          if (cancelled) return;
+          dataBytes = new Uint8Array(buffer);
+        } else {
+          setStatus("loading");
+          return;
         }
-        const buffer = await response.arrayBuffer();
-        if (cancelled) return;
 
-        loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
+        loadingTask = pdfjsLib.getDocument({ data: dataBytes });
         const loadedDoc = await loadingTask.promise;
         if (cancelled) {
           void loadingTask.destroy();
@@ -153,7 +165,7 @@ export function PdfViewer({
         containerRef.current.innerHTML = "";
       }
     };
-  }, [url]);
+  }, [url, pdfBytes]);
 
   const effectiveScale = useMemo(() => {
     if (zoomMode === "custom") {
@@ -236,7 +248,7 @@ export function PdfViewer({
   return (
     <div
       data-testid="pdf-viewer"
-      data-pdf-url={url}
+      data-pdf-url={url ?? "inline-bytes"}
       data-zoom-mode={zoomMode}
       data-scale={effectiveScale.toFixed(2)}
       className={`flex min-h-0 flex-col ${fill ? "flex-1" : ""}`}

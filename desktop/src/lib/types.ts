@@ -903,8 +903,152 @@ export interface ExpiringJobItem {
 // ---------------------------------------------------------------------------
 
 export type MasterResumeSlotId = "pt" | "en";
-export type MasterResumeSlotStatus = "empty" | "raw_only" | "ready";
+export type MasterResumeSlotStatus =
+  | "empty"
+  | "raw_only"
+  | "needs_review"
+  | "ready";
 export type MasterResumeDetectedLanguage = "pt" | "en" | "unknown";
+
+export type ResumeSectionType =
+  | "personalInfo"
+  | "text"
+  | "itemList"
+  | "stringList";
+
+export type ResumeDescriptionStyle = "bullet" | "plain";
+
+export interface ResumePersonalInfo {
+  name: string;
+  title: string;
+  email: string;
+  phone: string;
+  location: string;
+  website?: string | null;
+  linkedin?: string | null;
+  github?: string | null;
+}
+
+export interface ResumeExperienceItem {
+  id: number;
+  title: string;
+  company: string;
+  location?: string | null;
+  years: string;
+  description: string[];
+  descriptionStyles?: ResumeDescriptionStyle[];
+  condensed?: boolean;
+}
+
+export interface ResumeEducationItem {
+  id: number;
+  institution: string;
+  degree: string;
+  years: string;
+  description?: string | null;
+}
+
+export interface ResumeProjectItem {
+  id: number;
+  name: string;
+  role: string;
+  years: string;
+  github?: string | null;
+  website?: string | null;
+  description: string[];
+  descriptionStyles?: ResumeDescriptionStyle[];
+}
+
+export interface ResumeAdditionalInfo {
+  technicalSkills: string[];
+  languages: string[];
+  certificationsTraining: string[];
+  awards: string[];
+}
+
+export interface ResumeSectionMeta {
+  id: string;
+  key: string;
+  displayName: string;
+  sectionType: ResumeSectionType;
+  isDefault: boolean;
+  isVisible: boolean;
+  order: number;
+}
+
+export interface ResumeCustomSectionItem {
+  id: number;
+  title: string;
+  subtitle?: string | null;
+  location?: string | null;
+  years: string;
+  description: string[];
+  descriptionStyles?: ResumeDescriptionStyle[];
+}
+
+export interface ResumeCustomSection {
+  sectionType: ResumeSectionType;
+  items?: ResumeCustomSectionItem[] | null;
+  strings?: string[] | null;
+  text?: string | null;
+}
+
+export interface ResumeDataModel {
+  personalInfo: ResumePersonalInfo;
+  summary: string;
+  workExperience: ResumeExperienceItem[];
+  education: ResumeEducationItem[];
+  personalProjects: ResumeProjectItem[];
+  additional: ResumeAdditionalInfo;
+  sectionMeta: ResumeSectionMeta[];
+  customSections: Record<string, ResumeCustomSection>;
+}
+
+export type ResumeFontFamily = "serif" | "sans-serif" | "mono";
+export type ResumeAccentColor = "blue" | "green" | "orange" | "red";
+export type ResumeLinkStyle = "chip" | "url" | "text";
+export type ResumeListStyleMode = "comma" | "pills";
+
+export interface ResumeTemplateSettings {
+  template: string;
+  pageSize: "A4" | "LETTER";
+  margins: {
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+  };
+  spacing: {
+    section: number;
+    item: number;
+    lineHeight: number;
+  };
+  fontSize: {
+    base: number;
+    headerScale: number;
+    headerFont: ResumeFontFamily;
+    bodyFont: ResumeFontFamily;
+  };
+  compactMode: boolean;
+  showContactIcons: boolean;
+  accentColor: ResumeAccentColor;
+  linkStyle: ResumeLinkStyle;
+  listStyle: {
+    skills: ResumeListStyleMode;
+    languages: ResumeListStyleMode;
+    certifications: ResumeListStyleMode;
+    awards: ResumeListStyleMode;
+  };
+  photoSide: "left" | "right";
+}
+
+export interface TemplatePreset {
+  id: string;
+  label: string;
+  description: string;
+  is_default: boolean;
+  settings: ResumeTemplateSettings;
+}
 
 export type OnboardingModelTask =
   | "resume_extraction"
@@ -954,6 +1098,7 @@ export interface MasterResumeSlot {
   label: string;
   description: string;
   status: MasterResumeSlotStatus;
+  is_reviewed?: boolean;
   title: string | null;
   source_filename: string | null;
   has_raw_text: boolean;
@@ -969,7 +1114,7 @@ export interface MasterResumeSlot {
   other_slot: MasterResumeSlotId;
   raw_text?: string;
   structured_data?: Record<string, unknown> | null;
-  template_settings?: Record<string, unknown> | null;
+  template_settings?: ResumeTemplateSettings | Record<string, unknown> | null;
 }
 
 export interface MasterResumesLimits {
@@ -982,10 +1127,13 @@ export interface MasterResumesLimits {
 export interface MasterResumesListResponse {
   slots: MasterResumeSlot[];
   ready_count: number;
+  needs_review_count?: number;
   limits: MasterResumesLimits;
   default_translation_model: string;
   default_extraction_model?: string;
   recommended_extraction_models?: RecommendedModelPreset[];
+  template_presets?: TemplatePreset[];
+  default_template_settings?: ResumeTemplateSettings;
 }
 
 export interface MasterResumeIngestionMeta {
@@ -1057,6 +1205,29 @@ export interface MasterResumeTranslateResponse {
 export interface MasterResumeDeleteResponse {
   deleted: boolean;
   slot: MasterResumeSlot;
+}
+
+export interface MasterResumeUpdateRequest {
+  title?: string;
+  structured_data?: ResumeDataModel | Record<string, unknown>;
+  template_settings?: ResumeTemplateSettings | Record<string, unknown>;
+  mark_ready?: boolean;
+}
+
+export interface MasterResumeUpdateResponse {
+  saved: boolean;
+  slot: MasterResumeSlot;
+}
+
+export interface MasterResumePreviewRequest {
+  structured_data?: ResumeDataModel | Record<string, unknown>;
+  template_settings?: ResumeTemplateSettings | Record<string, unknown>;
+}
+
+export interface MasterResumePreviewHtmlResponse {
+  slot: MasterResumeSlotId;
+  html: string;
+  template_settings: ResumeTemplateSettings;
 }
 
 export interface ExpiringJobsAlertPayload {

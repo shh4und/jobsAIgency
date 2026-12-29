@@ -26,10 +26,14 @@ import type {
   MasterResumeExtractResponse,
   MasterResumeIngestResponse,
   MasterResumePasteRequest,
+  MasterResumePreviewHtmlResponse,
+  MasterResumePreviewRequest,
   MasterResumeSlot,
   MasterResumeSlotId,
   MasterResumeTranslateRequest,
   MasterResumeTranslateResponse,
+  MasterResumeUpdateRequest,
+  MasterResumeUpdateResponse,
   MasterResumesListResponse,
   OnboardingModelTask,
   OpenRouterCreditsResponse,
@@ -545,6 +549,71 @@ export function deleteMasterResume(
   );
 }
 
+export function updateMasterResume(
+  slot: MasterResumeSlotId,
+  payload: MasterResumeUpdateRequest,
+  signal?: AbortSignal,
+): Promise<MasterResumeUpdateResponse> {
+  return apiRequest<MasterResumeUpdateResponse>(
+    `/api/master-resumes/${encodeURIComponent(slot)}`,
+    {
+      method: "PUT",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export function previewMasterResumeHtml(
+  slot: MasterResumeSlotId,
+  payload: MasterResumePreviewRequest = {},
+  signal?: AbortSignal,
+): Promise<MasterResumePreviewHtmlResponse> {
+  return apiRequest<MasterResumePreviewHtmlResponse>(
+    `/api/master-resumes/${encodeURIComponent(slot)}/preview-html`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export async function previewMasterResumePdf(
+  slot: MasterResumeSlotId,
+  payload: MasterResumePreviewRequest = {},
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  const response = await fetch(
+    buildUrl(`/api/master-resumes/${encodeURIComponent(slot)}/preview-pdf`),
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/pdf",
+      },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+      signal,
+    },
+  );
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  const buffer = await response.arrayBuffer();
+  return new Uint8Array(buffer);
+}
+
+export function getMasterResumePdfUrl(
+  slot: MasterResumeSlotId,
+  cacheBust?: string | number,
+): string {
+  return buildUrl(
+    `/api/master-resumes/${encodeURIComponent(slot)}/pdf`,
+    cacheBust !== undefined ? { v: String(cacheBust) } : undefined,
+  );
+}
+
 export function getSettings(signal?: AbortSignal): Promise<PublicSettings> {
   return apiRequest<PublicSettings>("/api/config/settings", { signal });
 }
@@ -794,6 +863,10 @@ export const api = {
   pasteMasterResume,
   extractMasterResume,
   translateMasterResume,
+  updateMasterResume,
+  previewMasterResumeHtml,
+  previewMasterResumePdf,
+  getMasterResumePdfUrl,
   deleteMasterResume,
   getSettings,
   patchSettings,
