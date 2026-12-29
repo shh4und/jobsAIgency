@@ -64,7 +64,7 @@ _EDITABLE_ENV_KEYS = frozenset(
         "SCRAPER_MAX_DELAY_SECONDS",
         "SCRAPER_NAV_TIMEOUT_MS",
         "TAILORING_MODEL",
-        "RESUMEMATCHER_PROMPT_ID",
+        "TAILORING_PROMPT_ID",
         "TAILORING_REASONING_MODE",
         "GMAIL_QUERY",
         "SESSION_LOGS_ENABLED",
@@ -1046,7 +1046,7 @@ def read_public_settings(settings: Settings) -> dict[str, Any]:
         "TAILORING_MODEL": (
             settings.TAILORING_MODEL or settings.RESUMEMATCHER_MODEL or ""
         ),
-        "RESUMEMATCHER_PROMPT_ID": (
+        "TAILORING_PROMPT_ID": (
             settings.TAILORING_PROMPT_ID or settings.RESUMEMATCHER_PROMPT_ID
         ),
         "TAILORING_REASONING_MODE": (

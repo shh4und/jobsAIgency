@@ -599,7 +599,7 @@ export interface PublicSettings {
   SCRAPER_MAX_DELAY_SECONDS: number;
   SCRAPER_NAV_TIMEOUT_MS: number;
   TAILORING_MODEL: string;
-  RESUMEMATCHER_PROMPT_ID: ResumeMatcherPromptId;
+  TAILORING_PROMPT_ID: ResumeMatcherPromptId;
   TAILORING_REASONING_MODE: OpenRouterReasoningMode;
   GMAIL_QUERY: string;
   SESSION_LOGS_ENABLED: boolean;

@@ -178,7 +178,7 @@ const mockPublicSettings: PublicSettings = {
   SCRAPER_MAX_DELAY_SECONDS: 5,
   SCRAPER_NAV_TIMEOUT_MS: 30000,
   TAILORING_MODEL: "anthropic/claude-haiku-5.5",
-  RESUMEMATCHER_PROMPT_ID: "full",
+  TAILORING_PROMPT_ID: "full",
   TAILORING_REASONING_MODE: "effort_none",
   GMAIL_QUERY: "is:unread job",
   SESSION_LOGS_ENABLED: true,

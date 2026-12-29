@@ -1,6 +1,6 @@
 # `job-agent`
 
-Pipeline local em Python + app desktop nativo (**Tauri v2 + React 19**) para automatizar a ingestão de alertas de vagas (Gmail), extração e limpeza de descrições (Playwright), triagem em múltiplos estágios (regras determinísticas + TypeSafe Jev + LLM via OpenRouter), geração de currículos PDF adaptados bilíngues PT-BR/EN ([Resume-Matcher](../Resume-Matcher)) e preenchimento assistido de candidaturas (`browser-use` com playbooks modulares por ATS, visão computacional e Human-in-the-Loop obrigatório).
+Pipeline local em Python + app desktop nativo (**Tauri v2 + React 19**) para automatizar a ingestão de alertas de vagas (Gmail), extração e limpeza de descrições (Playwright), triagem em múltiplos estágios (regras determinísticas + TypeSafe Jev + LLM via OpenRouter), geração nativa de currículos PDF adaptados bilíngues PT-BR/EN (`src/resume/engine/`, `master_resumes` em `jobs.db` + template `swiss-single`) e preenchimento assistido de candidaturas (`browser-use` com playbooks modulares por ATS, visão computacional e Human-in-the-Loop obrigatório).
 
 > Para detalhes técnicos completos, arquitetura, API REST/WebSocket e inventário de módulos, veja [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Para validações práticas, dívidas técnicas e backlog, veja [docs/CHECKLIST.md](docs/CHECKLIST.md).
 
@@ -16,23 +16,20 @@ Pipeline local em Python + app desktop nativo (**Tauri v2 + React 19**) para aut
   - `httpx`, `openai`, `pydantic`, `pydantic-settings`, `python-dotenv`
   - `google-api-python-client`, `google-auth-oauthlib` (Gmail API OAuth2)
   - `mcp` (servidor `MCPServer` em transporte `stdio`)
-  - `starlette`, `uvicorn`, `websockets` (servidor local REST/WebSocket na porta `8788`, proxy local no-think e checagem de sessão ATS via CDP)
+  - `pypdf`, `python-docx` (ingestão de currículos `.pdf`/`.docx`/`.txt`/`.md` nos 2 slots de Currículos Master)
+  - `starlette`, `uvicorn`, `websockets` (servidor local REST/WebSocket na porta `8788` e checagem de sessão ATS via CDP)
   - `Pillow` (normalização de imagens do Jev; presente via ambiente `uv`)
-- **Proxy local OpenRouter no-think:** [`scripts/openrouter_nothink_proxy.py`](scripts/openrouter_nothink_proxy.py) (iniciado automaticamente na porta `8787` antes do Resume-Matcher e com registro de custos em `data/openrouter_proxy_usage.jsonl`).
 
 ### Dependências do App Desktop (`desktop/`)
 - **Node.js / npm** (React 19, TypeScript, Vite, Tailwind CSS v4, `@tanstack/react-virtual`, `pdfjs-dist`, `lucide-react` e fontes offline `@fontsource`).
 - **Rust / Cargo + Tauri v2** (shell nativo `desktop/src-tauri` com sidecar automático do backend Python em `127.0.0.1:8788`, notificações nativas e `tauri-plugin-opener`).
 
-### Dependências externas (serviços, binários e repositório irmão)
+### Dependências externas (serviços e binários)
 - **Conta OpenRouter (`OPENROUTER_API_KEY`):**
-  - Chat Completions para triagem (`TRIAGE_MODEL`), adaptação de CV (`RESUMEMATCHER_MODEL`) e agente de navegador multimodal (`BROWSER_AGENT_MODEL`);
+  - Chat Completions para triagem (`TRIAGE_MODEL`), adaptação/extração de CV (`TAILORING_MODEL`) e agente de navegador multimodal (`BROWSER_AGENT_MODEL`);
   - Decisions API (`/api/alpha/decisions`) para **TypeSafe Jev** (`~typesafe/jev-latest`).
 - **Google Cloud / Gmail API:** credencial OAuth2 Desktop App (`credentials.json`) e caixa com marcador configurado em `GMAIL_QUERY` (padrão `label:vagas is:unread`).
-- **Chromium instalado localmente:** executável (`/usr/bin/chromium` ou Chromium do Playwright via `uv run playwright install chromium`) com perfil persistente autenticado nos portais (LinkedIn, Glassdoor, Indeed, Gupy, Sólides, Jobbol, InfoJobs). Suporta reuso automático via CDP (`BROWSER_CDP_PORT=9222` / `DevToolsActivePort`).
-- **Resume-Matcher (repositório irmão) + Node.js/npm:**
-  - Esperado por padrão em `../Resume-Matcher` (`apps/backend` via `uv run app` na porta `8000` e `apps/frontend` via `npm run start`/`dev` na porta `3000`).
-  - Configure `api_base` no Resume-Matcher para `http://127.0.0.1:8787/api/v1` para que o proxy force reasoning desativado (`OPENROUTER_PROXY_REASONING_MODE`) e registre telemetria de custos.
+- **Chromium instalado localmente:** executável (`/usr/bin/chromium` ou Chromium do Playwright via `uv run playwright install chromium`) com perfil persistente autenticado nos portais (LinkedIn, Glassdoor, Indeed, Gupy, Sólides, Jobbol, InfoJobs) e renderização local de PDFs `swiss-single`. Suporta reuso automático via CDP (`BROWSER_CDP_PORT=9222` / `DevToolsActivePort`).
 
 ---
 
@@ -62,7 +59,7 @@ npm --prefix desktop install
 
 1. Coloque o arquivo OAuth Desktop App baixado do Google Cloud Console em `credentials.json` na raiz do projeto (escopo usado: `gmail.modify`). Na primeira execução de `ingest`, o navegador abrirá para autorizar e gerará `token.json`.
 2. Crie `data/perfil.json` seguindo o schema v2 de `CandidateProfile` em [`src/config.py`](src/config.py) (inclua `personal.zip_code`, `personal.phone` em formato E.164 ex.: `+5579999999999`, `tech_stack`, `salary`, `location`, `diversity`, `target_seniority` e `strict_constraints`). Você também pode editá-lo visualmente na página **Perfil** do App Desktop.
-3. Opcionalmente, adicione seu currículo base em Markdown em `data/base_cv.md` ou configure `RESUMEMATCHER_MASTER_RESUME_ID_PT` e `RESUMEMATCHER_MASTER_RESUME_ID_EN` no `.env` para roteamento bilíngue automático no `build-cv`.
+3. Cadastre seus 2 **Currículos Master (`PT-BR` e `EN`)** na aba **Currículos Master** do App Desktop (upload `.pdf`/`.docx`/`.txt`/`.md`, colagem ou tradução entre slots → extração estruturada via LLM → revisão no template `swiss-single`). Eles ficam persistidos diretamente em `data/jobs.db` (`master_resumes`) para roteamento bilíngue automático no `build-cv`.
 4. Abra o perfil persistente do Chromium configurado em `CHROMIUM_USER_DATA_DIR` (ou pelo botão **Abrir Chromium** da interface desktop, que já habilita a porta CDP `9222`) e faça login manualmente nos portais desejados antes da primeira execução.
 
 ### 2.3. Variáveis de Ambiente (`.env`)
@@ -110,20 +107,11 @@ SCRAPER_MIN_DELAY_SECONDS=3.0
 SCRAPER_MAX_DELAY_SECONDS=8.0
 SCRAPER_NAV_TIMEOUT_MS=45000
 
-# Resume-Matcher & Proxy Local No-Think
-RESUMEMATCHER_URL=http://127.0.0.1:8000
-RESUMEMATCHER_BACKEND_DIR=../Resume-Matcher/apps/backend
-RESUMEMATCHER_FRONTEND_URL=http://127.0.0.1:3000
-RESUMEMATCHER_FRONTEND_DIR=../Resume-Matcher/apps/frontend
-RESUMEMATCHER_AUTOSTART_FRONTEND=true
-RESUMEMATCHER_MODEL=anthropic/claude-haiku-5.5
-RESUMEMATCHER_PROMPT_ID=nudge                   # nudge | keywords | full | heavy
-# RESUMEMATCHER_MASTER_RESUME_ID_PT=<uuid-pt>
-# RESUMEMATCHER_MASTER_RESUME_ID_EN=<uuid-en>
+# Motor Nativo de Currículos (tailoring direto via OpenRouter + PDF Playwright local)
+TAILORING_MODEL=anthropic/claude-haiku-5.5
+TAILORING_PROMPT_ID=nudge                       # nudge | keywords | full | heavy
+TAILORING_REASONING_MODE=effort_none            # effort_none | enabled_false | off
 BUILD_CV_PRECHECK_EXPIRED=true
-OPENROUTER_PROXY_AUTOSTART=true
-OPENROUTER_PROXY_URL=http://127.0.0.1:8787
-OPENROUTER_PROXY_REASONING_MODE=effort_none     # effort_none | enabled_false
 
 # Gmail, Câmbio e Logs
 GMAIL_QUERY=label:vagas is:unread

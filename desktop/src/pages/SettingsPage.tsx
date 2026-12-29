@@ -145,7 +145,7 @@ interface EnvFormDraft {
   SCRAPER_MAX_DELAY_SECONDS: string;
   SCRAPER_NAV_TIMEOUT_MS: string;
   TAILORING_MODEL: string;
-  RESUMEMATCHER_PROMPT_ID: ResumeMatcherPromptId;
+  TAILORING_PROMPT_ID: ResumeMatcherPromptId;
   TAILORING_REASONING_MODE: OpenRouterReasoningMode;
   GMAIL_QUERY: string;
   SESSION_LOGS_ENABLED: boolean;
@@ -186,7 +186,7 @@ function publicSettingsToDraft(s: PublicSettings): EnvFormDraft {
     SCRAPER_MAX_DELAY_SECONDS: String(s.SCRAPER_MAX_DELAY_SECONDS),
     SCRAPER_NAV_TIMEOUT_MS: String(s.SCRAPER_NAV_TIMEOUT_MS),
     TAILORING_MODEL: s.TAILORING_MODEL,
-    RESUMEMATCHER_PROMPT_ID: s.RESUMEMATCHER_PROMPT_ID,
+    TAILORING_PROMPT_ID: s.TAILORING_PROMPT_ID,
     TAILORING_REASONING_MODE: s.TAILORING_REASONING_MODE,
     GMAIL_QUERY: s.GMAIL_QUERY,
     SESSION_LOGS_ENABLED: s.SESSION_LOGS_ENABLED,
@@ -1574,17 +1574,17 @@ export function SettingsPage({
 
                       <div>
                         <label className="block text-xs font-medium text-ink-secondary">
-                          RESUMEMATCHER_PROMPT_ID
+                          TAILORING_PROMPT_ID
                         </label>
                         <Select
-                          value={envDraft.RESUMEMATCHER_PROMPT_ID}
+                          value={envDraft.TAILORING_PROMPT_ID}
                           onChange={(e) =>
                             setEnvField(
-                              "RESUMEMATCHER_PROMPT_ID",
+                              "TAILORING_PROMPT_ID",
                               e.target.value as ResumeMatcherPromptId,
                             )
                           }
-                          className={`mt-1.5 ${inputBaseClass(envDirtySet.has("RESUMEMATCHER_PROMPT_ID"))}`}
+                          className={`mt-1.5 ${inputBaseClass(envDirtySet.has("TAILORING_PROMPT_ID"))}`}
                         >
                           <option value="nudge">nudge (ajustes leves)</option>
                           <option value="keywords">

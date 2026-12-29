@@ -215,7 +215,7 @@ const mockSettings: PublicSettings = {
   SCRAPER_MAX_DELAY_SECONDS: 5,
   SCRAPER_NAV_TIMEOUT_MS: 30000,
   TAILORING_MODEL: "anthropic/claude-haiku-5.5",
-  RESUMEMATCHER_PROMPT_ID: "nudge",
+  TAILORING_PROMPT_ID: "nudge",
   TAILORING_REASONING_MODE: "effort_none",
   GMAIL_QUERY: "label:vagas is:unread",
   SESSION_LOGS_ENABLED: true,
