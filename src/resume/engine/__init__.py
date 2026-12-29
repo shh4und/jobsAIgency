@@ -1,6 +1,12 @@
 """Motor nativo de currículos do job-agent (schemas, tailoring, ATS, migração e PDF)."""
 
 from src.resume.engine.ats import WEIGHTS, compute_ats_score, compute_title_match
+from src.resume.engine.extractor import (
+    ExtractionGroundingReport,
+    MasterExtractionResult,
+    extract_master_resume,
+    verify_and_sanitize_extraction,
+)
 from src.resume.engine.ingestion import (
     ALLOWED_RESUME_EXTENSIONS,
     MAX_RESUME_UPLOAD_BYTES,
@@ -17,6 +23,11 @@ from src.resume.engine.ingestion import (
 )
 from src.resume.engine.keyword_forcing import force_keywords, keyword_placements
 from src.resume.engine.llm_client import NativeResumeLLMClient, parse_llm_json
+from src.resume.engine.model_recommendations import (
+    RecommendedModelPreset,
+    get_recommended_models,
+    normalize_model_task,
+)
 from src.resume.engine.migration import MigrationReport, migrate_from_resume_matcher_db
 from src.resume.engine.renderer import (
     DEFAULT_TEMPLATE_SETTINGS,
@@ -77,15 +88,18 @@ __all__ = [
     "ATSSubScores",
     "DEFAULT_SECTION_DISPLAY_NAMES",
     "DEFAULT_TEMPLATE_SETTINGS",
+    "ExtractionGroundingReport",
     "ImproveDiffResult",
     "MAX_RESUME_UPLOAD_BYTES",
     "MONTH_PATTERN",
+    "MasterExtractionResult",
     "MasterTranslationResult",
     "MigrationReport",
     "NativePdfRenderer",
     "NativeResumeEngine",
     "NativeResumeLLMClient",
     "ParsedResumeDocument",
+    "RecommendedModelPreset",
     "ResumeChange",
     "ResumeData",
     "ResumeIngestionError",
@@ -100,18 +114,21 @@ __all__ = [
     "compute_title_match",
     "detect_resume_language",
     "extract_job_keywords",
+    "extract_master_resume",
     "extract_text_from_docx",
     "extract_text_from_pdf",
     "extract_text_from_plain",
     "finalize_ai_resume",
     "force_keywords",
     "format_date_range",
+    "get_recommended_models",
     "grounding_review_warnings",
     "group_skills",
     "keyword_in_text",
     "keyword_placements",
     "migrate_from_resume_matcher_db",
     "normalize_extracted_text",
+    "normalize_model_task",
     "normalize_resume_data",
     "normalize_skill_key",
     "normalize_template_settings",
@@ -131,4 +148,5 @@ __all__ = [
     "tailor_resume",
     "translate_master_resume",
     "validate_master_alignment",
+    "verify_and_sanitize_extraction",
 ]
