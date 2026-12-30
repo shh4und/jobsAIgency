@@ -353,11 +353,13 @@ class NativeResumeEngine:
             .startswith("en")
             else "pt"
         )
-        template_settings = (
-            tailored.get("template_settings")
-            if isinstance(tailored.get("template_settings"), dict)
-            else DEFAULT_TEMPLATE_SETTINGS
-        )
+        master_for_slot = repository.get_master_resume(effective_lang)
+        if master_for_slot and isinstance(master_for_slot.get("template_settings"), dict):
+            template_settings = master_for_slot["template_settings"]
+        elif isinstance(tailored.get("template_settings"), dict):
+            template_settings = tailored["template_settings"]
+        else:
+            template_settings = DEFAULT_TEMPLATE_SETTINGS
 
         pdf_bytes = await self._pdf_renderer.render_resume_pdf_bytes(
             structured,

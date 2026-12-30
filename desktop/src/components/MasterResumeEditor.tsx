@@ -78,32 +78,57 @@ export const FALLBACK_TEMPLATE_PRESETS: TemplatePreset[] = [
     id: "compact_one_page",
     label: "Compacto 1 Página",
     description:
-      "Densidade otimizada para caber em 1 página A4 com margens enxutas (8mm) e títulos serifados.",
+      "Densidade máxima (margens 8mm, fonte 11px, modo compacto) com títulos serifados, corpo sans-serif e links em chip azul.",
     is_default: true,
-    settings: FALLBACK_DEFAULT_TEMPLATE_SETTINGS,
+    settings: {
+      ...FALLBACK_DEFAULT_TEMPLATE_SETTINGS,
+      spacing: { section: 2, item: 2, lineHeight: 2 },
+      fontSize: {
+        base: 1,
+        headerScale: 2,
+        headerFont: "serif",
+        bodyFont: "sans-serif",
+      },
+      compactMode: true,
+    },
   },
   {
     id: "classic_swiss",
     label: "Clássico Suíço",
     description:
-      "Respiro editorial equilibrado (margens 12mm, modo confortável) para 1 a 2 páginas.",
+      "Editorial amplo 100% serifado (margens 14mm, fonte 13.5px, espaçamento confortável e links discretos) para 1 a 2 páginas.",
     is_default: false,
     settings: {
       ...FALLBACK_DEFAULT_TEMPLATE_SETTINGS,
-      margins: { top: 12, bottom: 12, left: 12, right: 12 },
-      spacing: { section: 3, item: 3, lineHeight: 3 },
+      margins: { top: 14, bottom: 14, left: 14, right: 14 },
+      spacing: { section: 4, item: 3, lineHeight: 4 },
+      fontSize: {
+        base: 3,
+        headerScale: 4,
+        headerFont: "serif",
+        bodyFont: "serif",
+      },
       compactMode: false,
+      showContactIcons: false,
+      linkStyle: "text",
+      listStyle: {
+        skills: "comma",
+        languages: "comma",
+        certifications: "comma",
+        awards: "comma",
+      },
     },
   },
   {
     id: "modern_sans",
     label: "Moderno Sans",
     description:
-      "Visual técnico 100% sans-serif com skills em pílulas, links diretos e destaque verde.",
+      "Visual técnico contemporâneo 100% sans-serif com skills em pílulas, URLs diretas e destaque em verde esmeralda.",
     is_default: false,
     settings: {
       ...FALLBACK_DEFAULT_TEMPLATE_SETTINGS,
       margins: { top: 10, bottom: 10, left: 10, right: 10 },
+      spacing: { section: 3, item: 2, lineHeight: 3 },
       fontSize: {
         base: 2,
         headerScale: 3,
@@ -111,6 +136,7 @@ export const FALLBACK_TEMPLATE_PRESETS: TemplatePreset[] = [
         bodyFont: "sans-serif",
       },
       compactMode: false,
+      showContactIcons: true,
       accentColor: "green",
       linkStyle: "url",
       listStyle: {
@@ -439,7 +465,31 @@ function settingsEqual(
   a: ResumeTemplateSettings,
   b: ResumeTemplateSettings,
 ): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+  const na = coerceTemplateSettings(a, FALLBACK_DEFAULT_TEMPLATE_SETTINGS);
+  const nb = coerceTemplateSettings(b, FALLBACK_DEFAULT_TEMPLATE_SETTINGS);
+  return (
+    na.pageSize === nb.pageSize &&
+    na.compactMode === nb.compactMode &&
+    na.showContactIcons === nb.showContactIcons &&
+    na.accentColor === nb.accentColor &&
+    na.linkStyle === nb.linkStyle &&
+    na.photoSide === nb.photoSide &&
+    na.margins.top === nb.margins.top &&
+    na.margins.bottom === nb.margins.bottom &&
+    na.margins.left === nb.margins.left &&
+    na.margins.right === nb.margins.right &&
+    na.spacing.section === nb.spacing.section &&
+    na.spacing.item === nb.spacing.item &&
+    na.spacing.lineHeight === nb.spacing.lineHeight &&
+    na.fontSize.base === nb.fontSize.base &&
+    na.fontSize.headerScale === nb.fontSize.headerScale &&
+    na.fontSize.headerFont === nb.fontSize.headerFont &&
+    na.fontSize.bodyFont === nb.fontSize.bodyFont &&
+    na.listStyle.skills === nb.listStyle.skills &&
+    na.listStyle.languages === nb.listStyle.languages &&
+    na.listStyle.certifications === nb.listStyle.certifications &&
+    na.listStyle.awards === nb.listStyle.awards
+  );
 }
 
 const ACCENT_SWATCHES: Array<{
@@ -541,6 +591,26 @@ export function MasterResumeEditor({
   } | null>(null);
 
   const previewAbortRef = useRef<AbortController | null>(null);
+  const previewSeqRef = useRef(0);
+  const [pdfEnginePref, setPdfEnginePref] = useState<"auto" | "typst" | "playwright">("auto");
+
+  useEffect(() => {
+    if (typeof api?.getSettings !== "function") return;
+    let active = true;
+    api
+      .getSettings()
+      .then((s) => {
+        if (active && s?.PDF_ENGINE) {
+          setPdfEnginePref(s.PDF_ENGINE);
+        }
+      })
+      .catch(() => {
+        // fallback padrão "auto"
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Keep JSON textarea synced when entering JSON tab
   useEffect(() => {
@@ -570,9 +640,11 @@ export function MasterResumeEditor({
 
   // Trigger live HTML or PDF preview with debounce (instant ~15ms via Typst Rust inside Tauri)
   useEffect(() => {
-    const runningInTauri = isTauri();
+    const useTauriTypst = isTauri() && pdfEnginePref !== "playwright";
     const debounceMs =
-      previewMode === "html" ? 220 : runningInTauri ? 140 : 650;
+      previewMode === "html" ? 200 : useTauriTypst ? 110 : 550;
+    const seq = ++previewSeqRef.current;
+
     const timer = window.setTimeout(() => {
       previewAbortRef.current?.abort();
       const controller = new AbortController();
@@ -591,12 +663,12 @@ export function MasterResumeEditor({
             controller.signal,
           )
           .then((res) => {
-            if (!controller.signal.aborted) {
+            if (!controller.signal.aborted && seq === previewSeqRef.current) {
               setPreviewHtml(res.html);
             }
           })
           .catch((err) => {
-            if (controller.signal.aborted) return;
+            if (controller.signal.aborted || seq !== previewSeqRef.current) return;
             setHtmlError(
               err instanceof ApiError
                 ? err.message
@@ -606,7 +678,7 @@ export function MasterResumeEditor({
             );
           })
           .finally(() => {
-            if (!controller.signal.aborted) {
+            if (!controller.signal.aborted && seq === previewSeqRef.current) {
               setHtmlLoading(false);
             }
           });
@@ -615,7 +687,7 @@ export function MasterResumeEditor({
         setPdfError(null);
         const renderPdf = async () => {
           const started = performance.now();
-          if (runningInTauri) {
+          if (useTauriTypst) {
             try {
               const localBytes = await renderResumePdfTypst({
                 resumeData,
@@ -624,7 +696,7 @@ export function MasterResumeEditor({
               });
               if (localBytes && localBytes.byteLength > 0) {
                 const ms = Math.max(1, Math.round(performance.now() - started));
-                if (!controller.signal.aborted) {
+                if (!controller.signal.aborted && seq === previewSeqRef.current) {
                   setPdfBytes(localBytes);
                   setPdfEngineBadge(`Typst Rust · ${ms} ms`);
                 }
@@ -643,15 +715,19 @@ export function MasterResumeEditor({
             controller.signal,
           );
           const ms = Math.max(1, Math.round(performance.now() - started));
-          if (!controller.signal.aborted) {
+          if (!controller.signal.aborted && seq === previewSeqRef.current) {
             setPdfBytes(bytes);
-            setPdfEngineBadge(`Backend · ${ms} ms`);
+            setPdfEngineBadge(
+              pdfEnginePref === "playwright"
+                ? `Playwright · ${ms} ms`
+                : `Backend · ${ms} ms`,
+            );
           }
         };
 
         void renderPdf()
           .catch((err) => {
-            if (controller.signal.aborted) return;
+            if (controller.signal.aborted || seq !== previewSeqRef.current) return;
             setPdfError(
               err instanceof ApiError
                 ? err.message
@@ -661,7 +737,7 @@ export function MasterResumeEditor({
             );
           })
           .finally(() => {
-            if (!controller.signal.aborted) {
+            if (!controller.signal.aborted && seq === previewSeqRef.current) {
               setPdfLoading(false);
             }
           });
@@ -671,7 +747,14 @@ export function MasterResumeEditor({
     return () => {
       window.clearTimeout(timer);
     };
-  }, [previewMode, resumeData, templateSettings, slot.slot, previewNonce]);
+  }, [
+    previewMode,
+    resumeData,
+    templateSettings,
+    slot.slot,
+    previewNonce,
+    pdfEnginePref,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -2511,7 +2594,10 @@ export function MasterResumeEditor({
                       type="button"
                       onClick={() =>
                         updateTemplate(() =>
-                          structuredClone(effectiveDefaultSettings),
+                          coerceTemplateSettings(
+                            effectiveDefaultSettings,
+                            FALLBACK_DEFAULT_TEMPLATE_SETTINGS,
+                          ),
                         )
                       }
                       className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[0.6875rem] text-ink-secondary hover:text-ink-primary"
@@ -2532,7 +2618,12 @@ export function MasterResumeEditor({
                           key={preset.id}
                           type="button"
                           onClick={() =>
-                            updateTemplate(() => structuredClone(preset.settings))
+                            updateTemplate(() =>
+                              coerceTemplateSettings(
+                                preset.settings,
+                                effectiveDefaultSettings,
+                              ),
+                            )
                           }
                           className={`flex flex-col rounded-[var(--radius-control)] border p-3 text-left transition-colors ${
                             active

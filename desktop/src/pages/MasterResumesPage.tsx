@@ -1,11 +1,9 @@
 import {
   AlertCircle,
   AlertTriangle,
-  Braces,
   CheckCircle2,
   ClipboardPaste,
-  Eye,
-  EyeOff,
+  Download,
   FileText,
   FileUp,
   Languages,
@@ -23,7 +21,9 @@ import {
   FALLBACK_TEMPLATE_PRESETS,
   MasterResumeEditor,
 } from "../components/MasterResumeEditor";
+import { PdfViewer } from "../components/PdfViewer";
 import { ApiError, api } from "../lib/api";
+import { isTauri, renderResumePdfTypst } from "../lib/tauri";
 import type {
   MasterResumeExtractResponse,
   MasterResumeIngestResponse,
@@ -32,6 +32,7 @@ import type {
   MasterResumeTranslateResponse,
   MasterResumesLimits,
   RecommendedModelPreset,
+  ResumeDataModel,
   ResumeTemplateSettings,
   TemplatePreset,
 } from "../lib/types";
@@ -217,15 +218,10 @@ function MasterSlotCard({
   const [extracting, setExtracting] = useState(false);
   const [feedback, setFeedback] = useState<SlotFeedback | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [showRawPreview, setShowRawPreview] = useState(false);
-  const [fullRawText, setFullRawText] = useState<string | null>(null);
-  const [loadingRaw, setLoadingRaw] = useState(false);
-  const [showStructuredPreview, setShowStructuredPreview] = useState(false);
-  const [fullStructuredData, setFullStructuredData] = useState<Record<
-    string,
-    unknown
-  > | null>(null);
-  const [loadingStructured, setLoadingStructured] = useState(false);
+  const [inlinePdfBytes, setInlinePdfBytes] = useState<Uint8Array | null>(null);
+  const [inlinePdfEngineBadge, setInlinePdfEngineBadge] = useState<string | null>(null);
+  const [inlinePdfLoading, setInlinePdfLoading] = useState(false);
+  const [inlinePdfFallbackUrl, setInlinePdfFallbackUrl] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const slotNumber = slot.slot === "pt" ? "Slot 1" : "Slot 2";
@@ -242,9 +238,73 @@ function MasterSlotCard({
 
   useEffect(() => {
     setTitleInput(slot.title ?? "");
-    setFullRawText(null);
-    setFullStructuredData(null);
   }, [slot.title, slot.updated_at, slot.content_hash]);
+
+  // Renderiza o PDF do Master CV diretamente ao abrir a tela (Typst Rust no Tauri ou URL do backend)
+  useEffect(() => {
+    if (!slot.has_structured_data) {
+      setInlinePdfBytes(null);
+      setInlinePdfFallbackUrl(null);
+      setInlinePdfEngineBadge(null);
+      setInlinePdfLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    const cacheKey = slot.content_hash || slot.updated_at || Date.now();
+    const backendUrl =
+      typeof api?.getMasterResumePdfUrl === "function"
+        ? api.getMasterResumePdfUrl(slot.slot, cacheKey)
+        : null;
+
+    if (!isTauri()) {
+      setInlinePdfBytes(null);
+      setInlinePdfFallbackUrl(backendUrl);
+      setInlinePdfEngineBadge(null);
+      setInlinePdfLoading(false);
+      return;
+    }
+
+    setInlinePdfLoading(true);
+    setInlinePdfFallbackUrl(null);
+
+    (async () => {
+      try {
+        const started = performance.now();
+        const detail = await api.getMasterResume(slot.slot);
+        if (cancelled) return;
+        const structured = detail.structured_data as unknown as ResumeDataModel | null;
+        if (structured && typeof structured === "object") {
+          const bytes = await renderResumePdfTypst({
+            resumeData: structured,
+            templateSettings:
+              (detail.template_settings as ResumeTemplateSettings | undefined) ??
+              undefined,
+            lang: slot.slot,
+          });
+          if (!cancelled && bytes && bytes.byteLength > 0) {
+            const ms = Math.max(1, Math.round(performance.now() - started));
+            setInlinePdfBytes(bytes);
+            setInlinePdfEngineBadge(`Typst Rust · ${ms} ms`);
+            setInlinePdfLoading(false);
+            return;
+          }
+        }
+      } catch {
+        // Fallback transparente para a URL de PDF do backend
+      }
+      if (!cancelled) {
+        setInlinePdfBytes(null);
+        setInlinePdfFallbackUrl(backendUrl);
+        setInlinePdfEngineBadge(null);
+        setInlinePdfLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [slot.slot, slot.has_structured_data, slot.updated_at, slot.content_hash]);
 
   useEffect(() => {
     if (
@@ -301,7 +361,6 @@ function MasterSlotCard({
           res.ingestion.page_count !== null
             ? ` · ${res.ingestion.page_count} pág.`
             : "";
-        setFullRawText(res.slot.raw_text ?? res.ingestion.raw_text);
         setFeedback({
           kind: "ok",
           text: `Arquivo "${res.ingestion.source_filename ?? file.name}" carregado (${res.ingestion.word_count} palavras${pagesNote}).`,
@@ -345,7 +404,6 @@ function MasterSlotCard({
         text: trimmed,
         title: titleInput.trim() || undefined,
       });
-      setFullRawText(res.slot.raw_text ?? res.ingestion.raw_text);
       setPasteText("");
       setFeedback({
         kind: "ok",
@@ -376,7 +434,6 @@ function MasterSlotCard({
         await api.translateMasterResume(slot.slot, {
           model: translateModel.trim() || undefined,
         });
-      setFullRawText(res.slot.raw_text ?? null);
       setFeedback({
         kind: "ok",
         text: `${slot.label} gerado a partir de ${otherLabel} com ${res.translation.model}.`,
@@ -420,9 +477,6 @@ function MasterSlotCard({
           model: effectiveExtractionModel || undefined,
         },
       );
-      if (res.slot.structured_data) {
-        setFullStructuredData(res.slot.structured_data);
-      }
       const summary = res.extraction.summary;
       const statsNote = summary
         ? ` (${summary.experience_count} exp · ${summary.education_count} form · ${summary.projects_count} proj · ${summary.skills_count} skills)`
@@ -467,11 +521,9 @@ function MasterSlotCard({
     try {
       await api.deleteMasterResume(slot.slot);
       setConfirmClear(false);
-      setShowRawPreview(false);
-      setShowStructuredPreview(false);
       setShowReextractPanel(false);
-      setFullRawText(null);
-      setFullStructuredData(null);
+      setInlinePdfBytes(null);
+      setInlinePdfFallbackUrl(null);
       setFeedback({
         kind: "ok",
         text: `${slot.label} removido.`,
@@ -490,54 +542,28 @@ function MasterSlotCard({
     }
   }, [onRefreshAll, slot.label, slot.slot]);
 
-  const handleToggleRawPreview = useCallback(async () => {
-    if (showRawPreview) {
-      setShowRawPreview(false);
-      return;
-    }
-    setShowRawPreview(true);
-    if (fullRawText === null && slot.has_raw_text) {
-      setLoadingRaw(true);
-      try {
-        const detail = await api.getMasterResume(slot.slot);
-        setFullRawText(detail.raw_text ?? slot.raw_text_preview);
-        if (detail.structured_data) {
-          setFullStructuredData(detail.structured_data);
-        }
-      } catch {
-        setFullRawText(slot.raw_text_preview);
-      } finally {
-        setLoadingRaw(false);
+  const handleDownloadInlinePdf = useCallback(async () => {
+    try {
+      let bytes = inlinePdfBytes;
+      if (!bytes && inlinePdfFallbackUrl) {
+        const res = await fetch(inlinePdfFallbackUrl, { cache: "no-store" });
+        if (!res.ok) return;
+        bytes = new Uint8Array(await res.arrayBuffer());
       }
+      if (!bytes) return;
+      const blob = new Blob([bytes.slice()], { type: "application/pdf" });
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = `master_${slot.slot}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch {
+      // falha silenciosa no download
     }
-  }, [fullRawText, showRawPreview, slot.has_raw_text, slot.raw_text_preview, slot.slot]);
-
-  const handleToggleStructuredPreview = useCallback(async () => {
-    if (showStructuredPreview) {
-      setShowStructuredPreview(false);
-      return;
-    }
-    setShowStructuredPreview(true);
-    if (fullStructuredData === null && slot.has_structured_data) {
-      setLoadingStructured(true);
-      try {
-        const detail = await api.getMasterResume(slot.slot);
-        setFullStructuredData(detail.structured_data ?? null);
-        if (detail.raw_text) {
-          setFullRawText(detail.raw_text);
-        }
-      } catch {
-        setFullStructuredData(null);
-      } finally {
-        setLoadingStructured(false);
-      }
-    }
-  }, [
-    fullStructuredData,
-    showStructuredPreview,
-    slot.has_structured_data,
-    slot.slot,
-  ]);
+  }, [inlinePdfBytes, inlinePdfFallbackUrl, slot.slot]);
 
   return (
     <section
@@ -656,124 +682,92 @@ function MasterSlotCard({
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <span className="font-mono text-[0.6875rem] text-ink-muted">
-                Texto fonte:{" "}
-                {slot.has_raw_text
-                  ? `${slot.raw_text_length.toLocaleString("pt-BR")} caracteres`
-                  : "somente dados estruturados"}
-              </span>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                {slot.has_raw_text && (
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleRawPreview()}
-                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
-                  >
-                    {showRawPreview ? (
-                      <>
-                        <EyeOff className="h-3 w-3" />
-                        <span>Ocultar texto bruto</span>
-                      </>
-                    ) : (
-                      <>
-                        <Eye className="h-3 w-3" />
-                        <span>Ver texto bruto</span>
-                      </>
-                    )}
-                  </button>
-                )}
-
-                {slot.has_structured_data && (
-                  <button
-                    type="button"
-                    disabled={openingEditor}
-                    onClick={() => void onOpenEditor(slot.slot)}
-                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle/40 px-2.5 py-0.5 text-[0.6875rem] font-medium text-accent transition-colors hover:bg-accent-subtle disabled:opacity-50"
-                  >
-                    {openingEditor ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <LayoutPanelLeft className="h-3 w-3" />
-                    )}
-                    <span>
-                      {slot.status === "needs_review"
-                        ? "Revisar Template"
-                        : "Editar Template & PDF"}
-                    </span>
-                  </button>
-                )}
-
-                {slot.has_structured_data && (
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleStructuredPreview()}
-                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
-                  >
-                    <Braces className="h-3 w-3" />
-                    <span>
-                      {showStructuredPreview
-                        ? "Ocultar ResumeData"
-                        : "Ver ResumeData"}
-                    </span>
-                  </button>
-                )}
-
-                {(slot.status === "ready" || slot.status === "needs_review") &&
-                  slot.has_raw_text && (
-                    <button
-                      type="button"
-                      onClick={() => setShowReextractPanel((prev) => !prev)}
-                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
-                    >
-                      <Wand2 className="h-3 w-3" />
-                      <span>
-                        {showReextractPanel
-                          ? "Fechar re-extração"
-                          : "Re-extrair via LLM"}
-                      </span>
-                    </button>
+            <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
+              {slot.has_structured_data && (
+                <button
+                  type="button"
+                  disabled={openingEditor}
+                  onClick={() => void onOpenEditor(slot.slot)}
+                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle/40 px-2.5 py-0.5 text-[0.6875rem] font-medium text-accent transition-colors hover:bg-accent-subtle disabled:opacity-50"
+                >
+                  {openingEditor ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <LayoutPanelLeft className="h-3 w-3" />
                   )}
-              </div>
+                  <span>
+                    {slot.status === "needs_review"
+                      ? "Revisar Template"
+                      : "Editar Template & PDF"}
+                  </span>
+                </button>
+              )}
+
+              {(slot.status === "ready" || slot.status === "needs_review") &&
+                slot.has_raw_text && (
+                  <button
+                    type="button"
+                    onClick={() => setShowReextractPanel((prev) => !prev)}
+                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
+                  >
+                    <Wand2 className="h-3 w-3" />
+                    <span>
+                      {showReextractPanel
+                        ? "Fechar re-extração"
+                        : "Re-extrair via LLM"}
+                    </span>
+                  </button>
+                )}
             </div>
-
-            {showRawPreview && (
-              <div className="mt-2 rounded-[var(--radius-control)] border border-hairline bg-canvas p-2.5">
-                {loadingRaw ? (
-                  <div className="flex items-center gap-2 text-xs text-ink-muted">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    <span>Carregando texto extraído...</span>
-                  </div>
-                ) : (
-                  <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[0.6875rem] leading-relaxed text-ink-secondary">
-                    {fullRawText ?? slot.raw_text_preview}
-                  </pre>
-                )}
-              </div>
-            )}
-
-            {showStructuredPreview && (
-              <div className="mt-2 rounded-[var(--radius-control)] border border-hairline bg-canvas p-2.5">
-                {loadingStructured ? (
-                  <div className="flex items-center gap-2 text-xs text-ink-muted">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    <span>Carregando ResumeData estruturado...</span>
-                  </div>
-                ) : fullStructuredData ? (
-                  <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[0.6875rem] leading-relaxed text-ink-secondary">
-                    {JSON.stringify(fullStructuredData, null, 2)}
-                  </pre>
-                ) : (
-                  <p className="text-xs text-ink-muted">
-                    Nenhum dado estruturado disponível para este slot.
-                  </p>
-                )}
-              </div>
-            )}
           </div>
         )}
       </div>
+
+      {/* Preview PDF inline direto no card do Master CV */}
+      {slot.has_structured_data && (
+        <div
+          aria-label={`Preview PDF de ${slot.label}`}
+          className="mt-4 overflow-hidden rounded-[var(--radius-control)] border border-hairline bg-surface-2/40"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-surface-1 px-3 py-2">
+            <div className="flex items-center gap-2">
+              <FileText className="h-3.5 w-3.5 text-accent" />
+              <span className="text-xs font-medium text-ink-primary">
+                Preview do Currículo (PDF)
+              </span>
+              {inlinePdfEngineBadge && !inlinePdfLoading && (
+                <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[0.65rem] text-ink-muted">
+                  {inlinePdfEngineBadge}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {(inlinePdfBytes || inlinePdfFallbackUrl) && (
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadInlinePdf()}
+                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
+                >
+                  <Download className="h-3 w-3" />
+                  <span>Baixar PDF</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {inlinePdfLoading ? (
+            <div className="flex h-[480px] items-center justify-center gap-2 text-xs text-ink-muted">
+              <Loader2 className="h-4 w-4 animate-spin text-accent" />
+              <span>Renderizando PDF...</span>
+            </div>
+          ) : inlinePdfBytes ? (
+            <PdfViewer pdfBytes={inlinePdfBytes} className="h-[480px]" />
+          ) : inlinePdfFallbackUrl ? (
+            <PdfViewer url={inlinePdfFallbackUrl} className="h-[480px]" />
+          ) : null}
+        </div>
+      )}
 
       {/* Painel Fluxo 3: Aguardando revisão do template antes de liberar para build-cv */}
       {slot.status === "needs_review" && (

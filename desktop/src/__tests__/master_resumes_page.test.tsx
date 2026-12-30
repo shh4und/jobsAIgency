@@ -76,6 +76,8 @@ vi.mock("../lib/api", () => ({
     updateMasterResume: updateMasterResumeMock,
     previewMasterResumeHtml: previewMasterResumeHtmlMock,
     previewMasterResumePdf: previewMasterResumePdfMock,
+    getMasterResumePdfUrl: (slot: string, v?: string | number) =>
+      `/api/master-resumes/${slot}/pdf${v ? `?v=${v}` : ""}`,
     deleteMasterResume: deleteMasterResumeMock,
   },
 }));
@@ -198,14 +200,12 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
     expect((ptTranslateTab as HTMLButtonElement).disabled).toBe(true);
     expect((enTranslateTab as HTMLButtonElement).disabled).toBe(false);
 
-    // Preview de texto bruto sob demanda
-    fireEvent.click(within(ptCard).getByRole("button", { name: "Ver texto bruto" }));
-    await waitFor(() => {
-      expect(getMasterResumeMock).toHaveBeenCalledWith("pt");
-      expect(
-        within(ptCard).getByText(/texto completo/i),
-      ).toBeTruthy();
-    });
+    // PDF do Master CV é exibido diretamente no card ao abrir a página,
+    // e botões redundantes "Ver texto bruto" / "Ver ResumeData" foram removidos.
+    expect(within(ptCard).getByTestId("mock-pdf-viewer")).toBeTruthy();
+    expect(within(ptCard).queryByRole("button", { name: "Ver texto bruto" })).toBeNull();
+    expect(within(ptCard).queryByRole("button", { name: "Ver ResumeData" })).toBeNull();
+    expect(within(enCard).queryByTestId("mock-pdf-viewer")).toBeNull();
   });
 
   it("uploads a valid PDF file and rejects unsupported extensions client-side", async () => {
@@ -456,19 +456,10 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
       expect(status).toContain("Rust");
     });
 
-    // Verifica visualização sob demanda de ResumeData no slot PT pronto
+    // Slot PT pronto exibe PDF inline sem botão "Ver ResumeData"
     const ptCard = screen.getByRole("region", { name: "Master PT-BR" });
-    getMasterResumeMock.mockResolvedValueOnce({
-      ...ptReadySlot,
-      structured_data: {
-        personalInfo: { name: "Maria Silva", email: "maria@example.com" },
-      },
-    });
-    fireEvent.click(within(ptCard).getByRole("button", { name: "Ver ResumeData" }));
-    await waitFor(() => {
-      expect(getMasterResumeMock).toHaveBeenCalledWith("pt");
-      expect(within(ptCard).getByText(/"maria@example.com"/)).toBeTruthy();
-    });
+    expect(within(ptCard).getByTestId("mock-pdf-viewer")).toBeTruthy();
+    expect(within(ptCard).queryByRole("button", { name: "Ver ResumeData" })).toBeNull();
   });
 
   it("opens split-screen template & drag-and-drop review editor for needs_review slot, previews PDF/HTML, and marks slot Ready (FUT-2 Fluxo 3)", async () => {

@@ -142,18 +142,18 @@ SWISS_TEMPLATE_PRESETS: list[dict[str, Any]] = [
         "id": "compact_one_page",
         "label": "Compacto 1 Página",
         "description": (
-            "Densidade otimizada para caber em 1 página A4 com margens enxutas (8mm), "
-            "títulos serifados e corpo sans-serif limpo."
+            "Densidade máxima (margens 8mm, fonte 11px, modo compacto) com títulos "
+            "serifados, corpo sans-serif e links em chip azul."
         ),
         "is_default": True,
         "settings": {
             "template": "swiss-single",
             "pageSize": "A4",
             "margins": {"top": 8, "bottom": 8, "left": 8, "right": 8},
-            "spacing": {"section": 3, "item": 2, "lineHeight": 3},
+            "spacing": {"section": 2, "item": 2, "lineHeight": 2},
             "fontSize": {
-                "base": 2,
-                "headerScale": 3,
+                "base": 1,
+                "headerScale": 2,
                 "headerFont": "serif",
                 "bodyFont": "sans-serif",
             },
@@ -174,30 +174,30 @@ SWISS_TEMPLATE_PRESETS: list[dict[str, Any]] = [
         "id": "classic_swiss",
         "label": "Clássico Suíço",
         "description": (
-            "Respiro editorial equilibrado (margens 12mm, modo confortável), "
-            "títulos serifados e leitura elegante para currículos de 1 a 2 páginas."
+            "Editorial amplo 100% serifado (margens 14mm, fonte 13.5px, espaçamento "
+            "confortável e links discretos) para 1 a 2 páginas."
         ),
         "is_default": False,
         "settings": {
             "template": "swiss-single",
             "pageSize": "A4",
-            "margins": {"top": 12, "bottom": 12, "left": 12, "right": 12},
-            "spacing": {"section": 3, "item": 3, "lineHeight": 3},
+            "margins": {"top": 14, "bottom": 14, "left": 14, "right": 14},
+            "spacing": {"section": 4, "item": 3, "lineHeight": 4},
             "fontSize": {
-                "base": 2,
-                "headerScale": 3,
+                "base": 3,
+                "headerScale": 4,
                 "headerFont": "serif",
-                "bodyFont": "sans-serif",
+                "bodyFont": "serif",
             },
             "compactMode": False,
-            "showContactIcons": True,
+            "showContactIcons": False,
             "accentColor": "blue",
-            "linkStyle": "chip",
+            "linkStyle": "text",
             "listStyle": {
                 "skills": "comma",
                 "languages": "comma",
-                "certifications": "pills",
-                "awards": "pills",
+                "certifications": "comma",
+                "awards": "comma",
             },
             "photoSide": "right",
         },
@@ -207,7 +207,7 @@ SWISS_TEMPLATE_PRESETS: list[dict[str, Any]] = [
         "label": "Moderno Sans",
         "description": (
             "Visual técnico contemporâneo 100% sans-serif com skills em pílulas, "
-            "links diretos e destaque em verde esmeralda."
+            "URLs diretas e destaque em verde esmeralda."
         ),
         "is_default": False,
         "settings": {

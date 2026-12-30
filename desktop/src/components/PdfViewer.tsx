@@ -42,6 +42,8 @@ export function PdfViewer({
 }: PdfViewerProps) {
   const scrollHostRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const loadSeqRef = useRef(0);
+  const renderSeqRef = useRef(0);
   const [doc, setDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
@@ -83,12 +85,13 @@ export function PdfViewer({
 
   // Load PDF document & measure natural width of first page at scale=1
   useEffect(() => {
+    const seq = ++loadSeqRef.current;
     let cancelled = false;
     const abortController = new AbortController();
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
 
     if (containerRef.current) {
-      containerRef.current.innerHTML = "";
+      containerRef.current.replaceChildren();
     }
     setDoc(null);
     setPageCount(0);
@@ -116,7 +119,7 @@ export function PdfViewer({
             throw new Error(`Falha ao carregar o PDF (HTTP ${response.status}).`);
           }
           const buffer = await response.arrayBuffer();
-          if (cancelled) return;
+          if (cancelled || seq !== loadSeqRef.current) return;
           dataBytes = new Uint8Array(buffer);
         } else {
           setStatus("loading");
@@ -125,7 +128,7 @@ export function PdfViewer({
 
         loadingTask = pdfjsLib.getDocument({ data: dataBytes });
         const loadedDoc = await loadingTask.promise;
-        if (cancelled) {
+        if (cancelled || seq !== loadSeqRef.current) {
           void loadingTask.destroy();
           return;
         }
@@ -133,7 +136,7 @@ export function PdfViewer({
         let naturalWidth: number | null = null;
         if (loadedDoc.numPages > 0) {
           const firstPage = await loadedDoc.getPage(1);
-          if (cancelled) {
+          if (cancelled || seq !== loadSeqRef.current) {
             void loadingTask.destroy();
             return;
           }
@@ -143,11 +146,19 @@ export function PdfViewer({
           }
         }
 
+        if (cancelled || seq !== loadSeqRef.current) {
+          void loadingTask.destroy();
+          return;
+        }
         setBasePageWidth(naturalWidth);
         setPageCount(loadedDoc.numPages);
         setDoc(loadedDoc);
       } catch (err) {
-        if (cancelled || (err instanceof Error && err.name === "AbortError")) {
+        if (
+          cancelled ||
+          seq !== loadSeqRef.current ||
+          (err instanceof Error && err.name === "AbortError")
+        ) {
           return;
         }
         setStatus("error");
@@ -162,7 +173,7 @@ export function PdfViewer({
         void loadingTask.destroy();
       }
       if (containerRef.current) {
-        containerRef.current.innerHTML = "";
+        containerRef.current.replaceChildren();
       }
     };
   }, [url, pdfBytes]);
@@ -182,16 +193,17 @@ export function PdfViewer({
     const container = containerRef.current;
     if (!doc || !container) return;
 
+    const rSeq = ++renderSeqRef.current;
     let cancelled = false;
     let activeRenderTask: pdfjsLib.RenderTask | null = null;
-    container.innerHTML = "";
+    container.replaceChildren();
 
     (async () => {
       try {
         const ratio = window.devicePixelRatio || 1;
         for (let n = 1; n <= doc.numPages; n += 1) {
           const page = await doc.getPage(n);
-          if (cancelled) return;
+          if (cancelled || rSeq !== renderSeqRef.current) return;
           const viewport = page.getViewport({ scale: effectiveScale });
           const canvas = document.createElement("canvas");
           canvas.width = Math.floor(viewport.width * ratio);
@@ -210,12 +222,13 @@ export function PdfViewer({
           activeRenderTask = renderTask;
           await renderTask.promise;
           activeRenderTask = null;
-          if (cancelled) return;
+          if (cancelled || rSeq !== renderSeqRef.current) return;
         }
-        if (!cancelled) setStatus("ready");
+        if (!cancelled && rSeq === renderSeqRef.current) setStatus("ready");
       } catch (err) {
         if (
           cancelled ||
+          rSeq !== renderSeqRef.current ||
           (err instanceof Error && err.name === "RenderingCancelledException")
         ) {
           return;
@@ -228,7 +241,7 @@ export function PdfViewer({
     return () => {
       cancelled = true;
       activeRenderTask?.cancel?.();
-      container.innerHTML = "";
+      container.replaceChildren();
     };
   }, [doc, effectiveScale]);
 
