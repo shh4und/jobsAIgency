@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Loader2, Maximize2, Minus, Plus } from "lucide-react";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
@@ -26,6 +26,10 @@ interface PdfViewerProps {
   className?: string;
   /** Stretch to fill a flex-column parent. */
   fill?: boolean;
+  /** Optional leading content rendered inside the unified top toolbar (left side). */
+  headerLeading?: ReactNode;
+  /** Optional trailing controls rendered inside the unified top toolbar (right of zoom). */
+  headerTrailing?: ReactNode;
 }
 
 /**
@@ -39,6 +43,8 @@ export function PdfViewer({
   pdfBytes,
   className = "h-[560px]",
   fill = false,
+  headerLeading,
+  headerTrailing,
 }: PdfViewerProps) {
   const scrollHostRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -332,11 +338,22 @@ export function PdfViewer({
       data-scale={effectiveScale.toFixed(2)}
       className={`flex min-h-0 flex-col ${fill ? "flex-1" : ""}`}
     >
-      <div className="flex items-center justify-end gap-1.5 border-b border-hairline bg-surface-1 px-3 py-1.5">
-        {pageCount > 0 && (
-          <span className="tabular-nums-mono mr-auto text-[0.6875rem] text-ink-meta">
-            {pageCount} página{pageCount === 1 ? "" : "s"}
-          </span>
+      <div className="flex min-h-9 shrink-0 items-center justify-end gap-1.5 border-b border-hairline bg-surface-1 px-3 py-1.5">
+        {headerLeading ? (
+          <div className="mr-auto flex min-w-0 items-center gap-2">
+            {headerLeading}
+            {pageCount > 0 && (
+              <span className="tabular-nums-mono shrink-0 text-[0.6875rem] text-ink-meta">
+                {pageCount} página{pageCount === 1 ? "" : "s"}
+              </span>
+            )}
+          </div>
+        ) : (
+          pageCount > 0 && (
+            <span className="tabular-nums-mono mr-auto text-[0.6875rem] text-ink-meta">
+              {pageCount} página{pageCount === 1 ? "" : "s"}
+            </span>
+          )
         )}
         <button
           type="button"
@@ -373,6 +390,7 @@ export function PdfViewer({
         >
           <Plus className="h-3 w-3" />
         </button>
+        {headerTrailing}
       </div>
       <div
         ref={scrollHostRef}
