@@ -1,6 +1,11 @@
 """Motor nativo de currículos do job-agent (schemas, tailoring, ATS, migração e PDF)."""
 
 from src.resume.engine.ats import WEIGHTS, compute_ats_score, compute_title_match
+from src.resume.engine.cover_letter import (
+    CoverLetterResult,
+    generate_cover_letter,
+    sanitize_cover_letter_text,
+)
 from src.resume.engine.extractor import (
     ExtractionGroundingReport,
     MasterExtractionResult,
@@ -20,6 +25,13 @@ from src.resume.engine.ingestion import (
     parse_resume_pasted_text,
     parse_resume_upload,
     resume_data_to_raw_text,
+)
+from src.resume.engine.interview_prep import (
+    InterviewPrepData,
+    InterviewPrepQuestion,
+    InterviewPrepResult,
+    InterviewPrepSkillGap,
+    generate_interview_prep,
 )
 from src.resume.engine.keyword_forcing import force_keywords, keyword_placements
 from src.resume.engine.language import detect_job_language
@@ -89,10 +101,15 @@ __all__ = [
     "ALLOWED_RESUME_EXTENSIONS",
     "ATSScoreRecord",
     "ATSSubScores",
+    "CoverLetterResult",
     "DEFAULT_SECTION_DISPLAY_NAMES",
     "DEFAULT_TEMPLATE_SETTINGS",
     "ExtractionGroundingReport",
     "ImproveDiffResult",
+    "InterviewPrepData",
+    "InterviewPrepQuestion",
+    "InterviewPrepResult",
+    "InterviewPrepSkillGap",
     "MAX_RESUME_UPLOAD_BYTES",
     "MONTH_PATTERN",
     "MasterExtractionResult",
@@ -126,6 +143,8 @@ __all__ = [
     "finalize_ai_resume",
     "force_keywords",
     "format_date_range",
+    "generate_cover_letter",
+    "generate_interview_prep",
     "get_recommended_models",
     "get_template_presets",
     "grounding_review_warnings",
@@ -151,6 +170,7 @@ __all__ = [
     "resolve_pdf_options",
     "restore_original_dates",
     "resume_data_to_raw_text",
+    "sanitize_cover_letter_text",
     "tailor_resume",
     "translate_master_resume",
     "validate_master_alignment",

@@ -26,6 +26,8 @@ The following files under `src/resume/engine/` adapt schemas, templates, determi
 - `src/resume/engine/keyword_forcing.py` — Derived from `apps/backend/app/services/keyword_forcing.py`; adapted to direct OpenRouter LLM client.
 - `src/resume/engine/prompts.py` — Derived from `apps/backend/app/prompts/templates.py`, `refinement.py`, and `writing.py`; trimmed to core tailoring and keyword-extraction prompts.
 - `src/resume/engine/tailor.py` — Derived from `apps/backend/app/services/improver.py`, `refiner.py`, and `tailoring.py`; consolidated into a linear async pipeline calling OpenRouter directly without external HTTP services or proxy processes.
+- `src/resume/engine/cover_letter.py` — Derived from `apps/backend/app/services/cover_letter.py` and `apps/backend/app/prompts/templates.py`; adapted for native execution over `(tailored_resume, raw_jd)` with OpenRouter usage tracking and anti-hallucination constraints.
+- `src/resume/engine/interview_prep.py` — Derived from `apps/backend/app/services/interview_prep.py`, `apps/backend/app/prompts/templates.py`, and `apps/backend/app/schemas/models.py`; adapted for native execution over `(tailored_resume, raw_jd)` with ATS missing-keyword focus and OpenRouter usage tracking.
 
 ### Trademark Notice
 

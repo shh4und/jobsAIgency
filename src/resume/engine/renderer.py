@@ -1701,6 +1701,121 @@ def render_swiss_single_html(
     )
 
 
+def render_cover_letter_html(
+    cover_letter: str,
+    *,
+    personal_info: dict[str, Any] | None = None,
+    job_title: str | None = None,
+    company: str | None = None,
+    template_settings: dict[str, Any] | None = None,
+    lang: str = "pt",
+) -> str:
+    """Renderiza uma Cover Letter em HTML editorial compatível com o estilo ``swiss-single``."""
+    cfg = normalize_template_settings(template_settings)
+    accent_primary, _ = ACCENT_COLOR_MAP[cfg["accentColor"]]
+    header_font = FONT_FAMILY_MAP[cfg["fontSize"]["headerFont"]]
+    body_font = FONT_FAMILY_MAP[cfg["fontSize"]["bodyFont"]]
+    html_lang = "en" if str(lang or "").lower().startswith("en") else "pt-BR"
+
+    pi = personal_info if isinstance(personal_info, dict) else {}
+    name = str(pi.get("name") or "").strip()
+    title = str(pi.get("title") or "").strip()
+    contact_parts: list[str] = []
+    for key in ("email", "phone", "location", "linkedin", "github", "website"):
+        val = str(pi.get(key) or "").strip()
+        if val:
+            contact_parts.append(html.escape(val))
+
+    paragraphs = [
+        p.strip()
+        for p in re.split(r"\n\s*\n", (cover_letter or "").strip())
+        if p.strip()
+    ]
+    body_html = "".join(
+        f"<p>{html.escape(p).replace(chr(10), '<br />')}</p>" for p in paragraphs
+    )
+    subtitle_parts = [s.strip() for s in (job_title or "", company or "") if s and s.strip()]
+    ref_line = (
+        f'<div class="cl-ref">{html.escape(" · ".join(subtitle_parts))}</div>'
+        if subtitle_parts
+        else ""
+    )
+    header_html = ""
+    if name or contact_parts:
+        header_html = (
+            '<header class="cl-header">'
+            + (f'<h1 class="cl-name">{html.escape(name)}</h1>' if name else "")
+            + (f'<div class="cl-title">{html.escape(title)}</div>' if title else "")
+            + (
+                f'<div class="cl-contacts">{" &bull; ".join(contact_parts)}</div>'
+                if contact_parts
+                else ""
+            )
+            + "</header>"
+        )
+
+    doc_title = html.escape(
+        f"{name} - Cover Letter" if name else "Cover Letter"
+    )
+    css = f"""
+    * {{ box-sizing: border-box; }}
+    html, body {{
+      margin: 0;
+      padding: 0;
+      background: #ffffff;
+      color: #111827;
+      font-family: {body_font};
+      font-size: 10.5pt;
+      line-height: 1.55;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }}
+    .cl-shell {{ width: 100%; }}
+    .cl-header {{
+      border-bottom: 1.5pt solid {accent_primary};
+      padding-bottom: 10pt;
+      margin-bottom: 16pt;
+    }}
+    .cl-name {{
+      margin: 0;
+      font-family: {header_font};
+      font-size: 20pt;
+      font-weight: 700;
+      color: #0f172a;
+      line-height: 1.15;
+    }}
+    .cl-title {{
+      margin-top: 2pt;
+      font-size: 10.5pt;
+      color: {accent_primary};
+      font-weight: 600;
+    }}
+    .cl-contacts {{
+      margin-top: 6pt;
+      font-size: 8.5pt;
+      color: #475569;
+    }}
+    .cl-ref {{
+      margin-bottom: 14pt;
+      font-size: 9pt;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #64748b;
+    }}
+    .cl-body p {{
+      margin: 0 0 11pt 0;
+      text-align: left;
+    }}
+    """
+    return (
+        f'<!DOCTYPE html><html lang="{html_lang}"><head><meta charset="utf-8" />'
+        f"<title>{doc_title}</title><style>{css}</style></head><body>"
+        f'<div class="cl-shell">{header_html}{ref_line}<main class="cl-body">{body_html}</main></div>'
+        "</body></html>"
+    )
+
+
 def resolve_pdf_options(template_settings: dict[str, Any] | None = None) -> dict[str, Any]:
     """Calcula argumentos ``page.pdf(...)`` do Playwright a partir de ``template_settings``."""
     cfg = normalize_template_settings(template_settings)
@@ -1718,10 +1833,18 @@ def resolve_pdf_options(template_settings: dict[str, Any] | None = None) -> dict
 
 
 class NativePdfRenderer:
-    """Gerencia Chromium headless via Playwright para renderizar PDFs ``swiss-single``."""
+    """Gerencia renderização de PDF ``swiss-single`` (Typst Rust ou Playwright Chromium)."""
 
-    def __init__(self, *, chromium_executable_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        chromium_executable_path: Path | None = None,
+        pdf_engine: str = "auto",
+        typst_pdf_bin: Path | None = None,
+    ) -> None:
         self._executable_path = chromium_executable_path
+        self._pdf_engine = (pdf_engine or "auto").strip().lower()
+        self._typst_pdf_bin = typst_pdf_bin
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
 
@@ -1773,6 +1896,30 @@ class NativePdfRenderer:
         )
         return await self.render_html_to_pdf_bytes(
             html_doc, template_settings=template_settings
+        )
+
+    async def render_cover_letter_pdf_bytes(
+        self,
+        cover_letter: str,
+        *,
+        personal_info: dict[str, Any] | None = None,
+        job_title: str | None = None,
+        company: str | None = None,
+        template_settings: dict[str, Any] | None = None,
+        lang: str = "pt",
+    ) -> bytes:
+        html_doc = render_cover_letter_html(
+            cover_letter,
+            personal_info=personal_info,
+            job_title=job_title,
+            company=company,
+            template_settings=template_settings,
+            lang=lang,
+        )
+        cl_settings = normalize_template_settings(template_settings)
+        cl_settings["margins"] = {"top": 18, "bottom": 18, "left": 18, "right": 18}
+        return await self.render_html_to_pdf_bytes(
+            html_doc, template_settings=cl_settings
         )
 
     async def aclose(self) -> None:

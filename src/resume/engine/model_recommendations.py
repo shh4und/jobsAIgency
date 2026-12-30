@@ -12,6 +12,8 @@ OnboardingModelTask = Literal[
     "resume_translation",
     "profile_extraction",
     "question_drafting",
+    "cover_letter",
+    "interview_prep",
 ]
 
 VALID_ONBOARDING_MODEL_TASKS: frozenset[str] = frozenset(
@@ -20,6 +22,8 @@ VALID_ONBOARDING_MODEL_TASKS: frozenset[str] = frozenset(
         "resume_translation",
         "profile_extraction",
         "question_drafting",
+        "cover_letter",
+        "interview_prep",
     }
 )
 
@@ -189,6 +193,81 @@ def get_recommended_models(
                         "complementares e notas detalhadas de contexto."
                     ),
                     estimated_cost_usd=0.025,
+                ),
+            ]
+        )
+    elif normalized_task == "cover_letter":
+        presets.extend(
+            [
+                RecommendedModelPreset(
+                    id="recommended",
+                    model="google/gemini-2.5-flash",
+                    label="Recomendado (Redação Natural × Custo)",
+                    tier="recommended",
+                    description=(
+                        "Carta concisa, natural e ancorada nos fatos do currículo adaptado "
+                        "em PT-BR ou EN (~$0,002 por carta)."
+                    ),
+                    estimated_cost_usd=0.002,
+                    is_default=True,
+                    supports_json_mode=False,
+                ),
+                RecommendedModelPreset(
+                    id="high_precision",
+                    model="anthropic/claude-sonnet-4.5",
+                    label="Alta Qualidade Editorial (Claude Sonnet 4.5)",
+                    tier="high_precision",
+                    description=(
+                        "Excelente tom executivo e narrativa fluida sem clichês de IA "
+                        "para vagas prioritárias."
+                    ),
+                    estimated_cost_usd=0.015,
+                    supports_json_mode=False,
+                ),
+                RecommendedModelPreset(
+                    id="balanced_openai",
+                    model="openai/gpt-4.1-mini",
+                    label="Equilibrado (GPT-4.1 mini)",
+                    tier="balanced",
+                    description="Carta direta e objetiva com boa fidelidade às evidências do CV.",
+                    estimated_cost_usd=0.003,
+                    supports_json_mode=False,
+                ),
+            ]
+        )
+    elif normalized_task == "interview_prep":
+        presets.extend(
+            [
+                RecommendedModelPreset(
+                    id="recommended",
+                    model="google/gemini-2.5-flash",
+                    label="Recomendado (Preparação Estruturada × Custo)",
+                    tier="recommended",
+                    description=(
+                        "Gera perguntas técnicas, follow-ups de projetos, gaps e talking points "
+                        "em JSON confiável com baixo custo (~$0,004)."
+                    ),
+                    estimated_cost_usd=0.004,
+                    is_default=True,
+                ),
+                RecommendedModelPreset(
+                    id="high_precision",
+                    model="anthropic/claude-sonnet-4.5",
+                    label="Alta Profundidade Técnica (Claude Sonnet 4.5)",
+                    tier="high_precision",
+                    description=(
+                        "Ideal para entrevistas sênior/staff com tradeoffs arquiteturais "
+                        "e perguntas comportamentais aprofundadas."
+                    ),
+                    estimated_cost_usd=0.022,
+                ),
+                RecommendedModelPreset(
+                    id="balanced_openai",
+                    model="openai/gpt-4.1-mini",
+                    label="Equilibrado (GPT-4.1 mini)",
+                    tier="balanced",
+                    description="Boa cobertura de perguntas e aderência estrita ao schema JSON.",
+                    estimated_cost_usd=0.005,
                 ),
             ]
         )

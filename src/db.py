@@ -170,21 +170,27 @@ CREATE TABLE IF NOT EXISTS master_resumes (
 );
 
 CREATE TABLE IF NOT EXISTS tailored_resumes (
-    id                 TEXT PRIMARY KEY,
-    job_id             TEXT NOT NULL UNIQUE,
-    master_slot        TEXT NOT NULL CHECK (master_slot IN ('pt', 'en')),
-    language           TEXT NOT NULL,
-    prompt_id          TEXT,
-    model              TEXT,
-    headline_applied   TEXT,
-    structured_json    TEXT NOT NULL,
-    template_settings  TEXT,
-    job_keywords_json  TEXT,
-    ats_score          REAL,
-    ats_details_json   TEXT,
-    warnings_json      TEXT,
-    created_at         TEXT NOT NULL,
-    updated_at         TEXT NOT NULL
+    id                        TEXT PRIMARY KEY,
+    job_id                    TEXT NOT NULL UNIQUE,
+    master_slot               TEXT NOT NULL CHECK (master_slot IN ('pt', 'en')),
+    language                  TEXT NOT NULL,
+    prompt_id                 TEXT,
+    model                     TEXT,
+    headline_applied          TEXT,
+    structured_json           TEXT NOT NULL,
+    template_settings         TEXT,
+    job_keywords_json         TEXT,
+    ats_score                 REAL,
+    ats_details_json          TEXT,
+    warnings_json             TEXT,
+    cover_letter              TEXT,
+    cover_letter_model        TEXT,
+    cover_letter_updated_at   TEXT,
+    interview_prep_json       TEXT,
+    interview_prep_model      TEXT,
+    interview_prep_updated_at TEXT,
+    created_at                TEXT NOT NULL,
+    updated_at                TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_tailored_resumes_job_id ON tailored_resumes (job_id);
 """
@@ -192,13 +198,26 @@ CREATE INDEX IF NOT EXISTS idx_tailored_resumes_job_id ON tailored_resumes (job_
 
 def _ensure_resume_engine_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(_RESUME_ENGINE_SCHEMA)
-    existing_cols = {
+    existing_master_cols = {
         info["name"] for info in conn.execute("PRAGMA table_info(master_resumes)").fetchall()
     }
-    if "is_reviewed" not in existing_cols:
+    if "is_reviewed" not in existing_master_cols:
         conn.execute(
             "ALTER TABLE master_resumes ADD COLUMN is_reviewed INTEGER NOT NULL DEFAULT 1"
         )
+    existing_tailored_cols = {
+        info["name"] for info in conn.execute("PRAGMA table_info(tailored_resumes)").fetchall()
+    }
+    for col_name, col_ddl in (
+        ("cover_letter", "TEXT"),
+        ("cover_letter_model", "TEXT"),
+        ("cover_letter_updated_at", "TEXT"),
+        ("interview_prep_json", "TEXT"),
+        ("interview_prep_model", "TEXT"),
+        ("interview_prep_updated_at", "TEXT"),
+    ):
+        if col_name not in existing_tailored_cols:
+            conn.execute(f"ALTER TABLE tailored_resumes ADD COLUMN {col_name} {col_ddl}")
 
 POSTED_AT_SOURCE_PRIORITY: dict[str, int] = {
     "json_ld": 100,
@@ -2338,6 +2357,89 @@ class JobRepository:
         ).fetchall()
         return [_row_to_tailored_resume(r) for r in rows]
 
+    def save_tailored_cover_letter(
+        self,
+        job_id: str,
+        cover_letter: str | None,
+        *,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        """Persiste ou atualiza a cover letter vinculada ao currículo adaptado de ``job_id``."""
+        existing = self.get_tailored_resume_by_job(job_id)
+        if existing is None:
+            raise KeyError(f"Currículo adaptado não encontrado para job_id={job_id!r}")
+        now = utcnow().isoformat()
+        cleaned = (cover_letter or "").strip() or None
+        effective_model = _clean_opt(model) if cleaned is not None else None
+        effective_updated = now if cleaned is not None else None
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                UPDATE tailored_resumes
+                SET cover_letter = ?,
+                    cover_letter_model = COALESCE(?, cover_letter_model),
+                    cover_letter_updated_at = ?,
+                    updated_at = ?
+                WHERE job_id = ?
+                """,
+                (
+                    cleaned,
+                    effective_model,
+                    effective_updated,
+                    now,
+                    job_id,
+                ),
+            )
+            if cleaned is None:
+                conn.execute(
+                    "UPDATE tailored_resumes SET cover_letter_model = NULL WHERE job_id = ?",
+                    (job_id,),
+                )
+        updated = self.get_tailored_resume_by_job(job_id)
+        assert updated is not None
+        return updated
+
+    def save_tailored_interview_prep(
+        self,
+        job_id: str,
+        interview_prep: dict[str, Any] | None,
+        *,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        """Persiste ou atualiza o Interview Prep estruturado vinculado a ``job_id``."""
+        existing = self.get_tailored_resume_by_job(job_id)
+        if existing is None:
+            raise KeyError(f"Currículo adaptado não encontrado para job_id={job_id!r}")
+        now = utcnow().isoformat()
+        prep_json = (
+            json.dumps(interview_prep, ensure_ascii=False)
+            if interview_prep is not None
+            else None
+        )
+        effective_model = _clean_opt(model) if prep_json is not None else None
+        effective_updated = now if prep_json is not None else None
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                UPDATE tailored_resumes
+                SET interview_prep_json = ?,
+                    interview_prep_model = ?,
+                    interview_prep_updated_at = ?,
+                    updated_at = ?
+                WHERE job_id = ?
+                """,
+                (
+                    prep_json,
+                    effective_model,
+                    effective_updated,
+                    now,
+                    job_id,
+                ),
+            )
+        updated = self.get_tailored_resume_by_job(job_id)
+        assert updated is not None
+        return updated
+
 
 def record_usage_best_effort(
     db_path: Path | None,
@@ -2670,6 +2772,23 @@ def _row_to_master_resume(row: sqlite3.Row) -> dict[str, Any]:
 
 def _row_to_tailored_resume(row: sqlite3.Row) -> dict[str, Any]:
     structured = _parse_json_or_none(row["structured_json"])
+    keys = set(row.keys())
+    cover_letter = row["cover_letter"] if "cover_letter" in keys else None
+    cover_letter_model = row["cover_letter_model"] if "cover_letter_model" in keys else None
+    cover_letter_updated_at = (
+        row["cover_letter_updated_at"] if "cover_letter_updated_at" in keys else None
+    )
+    raw_interview_prep = (
+        _parse_json_or_none(row["interview_prep_json"])
+        if "interview_prep_json" in keys
+        else None
+    )
+    interview_prep_model = (
+        row["interview_prep_model"] if "interview_prep_model" in keys else None
+    )
+    interview_prep_updated_at = (
+        row["interview_prep_updated_at"] if "interview_prep_updated_at" in keys else None
+    )
     return {
         "id": row["id"],
         "job_id": row["job_id"],
@@ -2684,6 +2803,12 @@ def _row_to_tailored_resume(row: sqlite3.Row) -> dict[str, Any]:
         "ats_score": float(row["ats_score"]) if row["ats_score"] is not None else None,
         "ats_details": _parse_json_or_none(row["ats_details_json"]),
         "warnings": _parse_json_or_none(row["warnings_json"]) or [],
+        "cover_letter": cover_letter,
+        "cover_letter_model": cover_letter_model,
+        "cover_letter_updated_at": cover_letter_updated_at,
+        "interview_prep": raw_interview_prep if isinstance(raw_interview_prep, dict) else None,
+        "interview_prep_model": interview_prep_model,
+        "interview_prep_updated_at": interview_prep_updated_at,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }

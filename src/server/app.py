@@ -23,6 +23,14 @@ from src.db import JobRepository
 from src.onboarding.profile_extractor import MAX_CONTEXT_DOCUMENTS
 from src.resume.engine.ingestion import MAX_RESUME_UPLOAD_BYTES, ResumeIngestionError
 from src.resume.matcher_bridge import ResumeMatcherError
+from src.server.career_kit import (
+    CareerKitConflictError,
+    generate_job_cover_letter,
+    generate_job_interview_prep,
+    get_job_career_kit,
+    render_job_cover_letter_pdf,
+    save_job_cover_letter,
+)
 from src.server.events import EventHub
 from src.server.master_resumes import (
     MasterResumeConflictError,
@@ -384,6 +392,141 @@ def create_app(
             {"job_id": job_id, "action": "pdf_reexported", "summary": db_summary},
         )
         return JSONResponse(result)
+
+    async def job_career_kit_get(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        job_id = request.path_params["job_id"]
+        try:
+            payload = get_job_career_kit(settings, job_id)
+            return JSONResponse(payload)
+        except FileNotFoundError as exc:
+            return _json_error(str(exc), status_code=404)
+
+    async def job_cover_letter_generate(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        job_id = request.path_params["job_id"]
+        try:
+            body = await _read_json_body(request)
+            model = body.get("model")
+            language = body.get("language")
+            custom_instructions = body.get("custom_instructions")
+            injected_client = getattr(request.app.state, "career_kit_openai_client", None)
+            payload = await generate_job_cover_letter(
+                settings,
+                job_id,
+                model=str(model) if model is not None else None,
+                language=str(language) if language is not None else None,
+                custom_instructions=(
+                    str(custom_instructions) if custom_instructions is not None else None
+                ),
+                openai_client=injected_client,
+            )
+            event_hub.publish(
+                "db_updated",
+                {"job_id": job_id, "action": "cover_letter_generated"},
+            )
+            return JSONResponse(payload)
+        except FileNotFoundError as exc:
+            return _json_error(str(exc), status_code=404)
+        except CareerKitConflictError as exc:
+            return _json_error(str(exc), status_code=409)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+        except Exception as exc:
+            logger.exception("Falha ao gerar cover letter para job_id=%s", job_id)
+            return _json_error(
+                f"Falha ao gerar carta de apresentação: {exc}", status_code=502
+            )
+
+    async def job_cover_letter_save(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        job_id = request.path_params["job_id"]
+        try:
+            body = await _read_json_body(request)
+            if "cover_letter" not in body:
+                return _json_error("Campo 'cover_letter' é obrigatório.", status_code=400)
+            payload = save_job_cover_letter(
+                settings,
+                job_id,
+                cover_letter=str(body.get("cover_letter") or ""),
+            )
+            event_hub.publish(
+                "db_updated",
+                {"job_id": job_id, "action": "cover_letter_saved"},
+            )
+            return JSONResponse(payload)
+        except FileNotFoundError as exc:
+            return _json_error(str(exc), status_code=404)
+        except CareerKitConflictError as exc:
+            return _json_error(str(exc), status_code=409)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def job_cover_letter_pdf(request: Request) -> Response:
+        settings = settings_provider()
+        job_id = request.path_params["job_id"]
+        try:
+            body = await _read_json_body(request)
+            raw_cl = body.get("cover_letter")
+            injected_renderer = getattr(request.app.state, "career_kit_pdf_renderer", None)
+            pdf_bytes, filename = await render_job_cover_letter_pdf(
+                settings,
+                job_id,
+                cover_letter=str(raw_cl) if raw_cl is not None else None,
+                pdf_renderer=injected_renderer,
+            )
+            return Response(
+                content=pdf_bytes,
+                media_type="application/pdf",
+                headers={
+                    "Content-Disposition": f'inline; filename="{filename}"',
+                    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                },
+            )
+        except FileNotFoundError as exc:
+            return _json_error(str(exc), status_code=404)
+        except CareerKitConflictError as exc:
+            return _json_error(str(exc), status_code=409)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+        except Exception as exc:
+            logger.exception("Falha ao renderizar PDF de cover letter para job_id=%s", job_id)
+            return _json_error(
+                f"Falha ao renderizar PDF da carta de apresentação: {exc}",
+                status_code=503,
+            )
+
+    async def job_interview_prep_generate(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        job_id = request.path_params["job_id"]
+        try:
+            body = await _read_json_body(request)
+            model = body.get("model")
+            language = body.get("language")
+            injected_client = getattr(request.app.state, "career_kit_openai_client", None)
+            payload = await generate_job_interview_prep(
+                settings,
+                job_id,
+                model=str(model) if model is not None else None,
+                language=str(language) if language is not None else None,
+                openai_client=injected_client,
+            )
+            event_hub.publish(
+                "db_updated",
+                {"job_id": job_id, "action": "interview_prep_generated"},
+            )
+            return JSONResponse(payload)
+        except FileNotFoundError as exc:
+            return _json_error(str(exc), status_code=404)
+        except CareerKitConflictError as exc:
+            return _json_error(str(exc), status_code=409)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+        except Exception as exc:
+            logger.exception("Falha ao gerar interview prep para job_id=%s", job_id)
+            return _json_error(
+                f"Falha ao gerar preparação para entrevista: {exc}", status_code=502
+            )
 
     async def pipeline_status(_request: Request) -> JSONResponse:
         return JSONResponse(task_runner.get_status())
@@ -1162,6 +1305,27 @@ def create_app(
         ),
         Route("/api/jobs/{job_id:str}/pdf", get_job_pdf, methods=["GET"]),
         Route("/api/jobs/{job_id:str}/pdf/reexport", reexport_job_pdf, methods=["POST"]),
+        Route("/api/jobs/{job_id:str}/career-kit", job_career_kit_get, methods=["GET"]),
+        Route(
+            "/api/jobs/{job_id:str}/cover-letter/generate",
+            job_cover_letter_generate,
+            methods=["POST"],
+        ),
+        Route(
+            "/api/jobs/{job_id:str}/cover-letter",
+            job_cover_letter_save,
+            methods=["PUT"],
+        ),
+        Route(
+            "/api/jobs/{job_id:str}/cover-letter/pdf",
+            job_cover_letter_pdf,
+            methods=["POST"],
+        ),
+        Route(
+            "/api/jobs/{job_id:str}/interview-prep/generate",
+            job_interview_prep_generate,
+            methods=["POST"],
+        ),
         Route("/api/pipeline/status", pipeline_status, methods=["GET"]),
         Route("/api/pipeline/run", pipeline_run, methods=["POST"]),
         Route("/api/pipeline/cancel", pipeline_cancel, methods=["POST"]),

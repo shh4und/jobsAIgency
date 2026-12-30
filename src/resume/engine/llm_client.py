@@ -359,3 +359,66 @@ class NativeResumeLLMClient:
                     raise
 
         raise RuntimeError(f"Falha na chamada LLM ({operation}): {last_exc}")
+
+    async def complete_text(
+        self,
+        *,
+        prompt: str,
+        system_prompt: str,
+        operation: str,
+        max_tokens: int = 2048,
+        temperature: float = 0.4,
+    ) -> str:
+        """Executa uma chamada de texto livre na OpenRouter com fallback de reasoning e custo em jobs.db."""
+        use_reasoning_override = self._reasoning_mode in ("effort_none", "enabled_false")
+        last_exc: Exception | None = None
+
+        for attempt in range(1, _MAX_ATTEMPTS + 1):
+            kwargs: dict[str, Any] = {
+                "model": self._model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+
+            extra_body: dict[str, Any] = {"usage": {"include": True}}
+            if use_reasoning_override:
+                extra_body["reasoning"] = (
+                    {"enabled": False}
+                    if self._reasoning_mode == "enabled_false"
+                    else {"effort": "none"}
+                )
+            kwargs["extra_body"] = extra_body
+
+            try:
+                started = time.perf_counter()
+                completion = await self._client.chat.completions.create(**kwargs)
+                latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
+                usage = self._extract_usage(
+                    completion,
+                    operation=operation,
+                    model=self._model,
+                    latency_ms=latency_ms,
+                )
+                self._record_usage(usage)
+
+                content = (completion.choices[0].message.content or "").strip()
+                if not content:
+                    raise ValueError("LLM retornou resposta de texto vazia")
+                return content
+            except BadRequestError as exc:
+                err_lower = str(exc).lower()
+                if use_reasoning_override and "reasoning" in err_lower:
+                    use_reasoning_override = False
+                    last_exc = exc
+                    continue
+                raise
+            except ValueError as exc:
+                last_exc = exc
+                if attempt >= _MAX_ATTEMPTS:
+                    raise
+
+        raise RuntimeError(f"Falha na chamada LLM ({operation}): {last_exc}")
