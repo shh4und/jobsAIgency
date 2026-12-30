@@ -111,12 +111,13 @@ ACCENT_COLOR_MAP: dict[str, tuple[str, str]] = {
     "green": ("#15803D", "#DCFCE7"),
     "orange": ("#EA580C", "#FED7AA"),
     "red": ("#DC2626", "#FEE2E2"),
+    "neutral": ("#1F2937", "#E5E7EB"),
 }
 
 DEFAULT_TEMPLATE_SETTINGS: dict[str, Any] = {
     "template": "swiss-single",
     "pageSize": "A4",
-    "margins": {"top": 8, "bottom": 8, "left": 8, "right": 8},
+    "margins": {"top": 10, "bottom": 10, "left": 10, "right": 10},
     "spacing": {"section": 3, "item": 2, "lineHeight": 3},
     "fontSize": {
         "base": 2,
@@ -124,13 +125,13 @@ DEFAULT_TEMPLATE_SETTINGS: dict[str, Any] = {
         "headerFont": "serif",
         "bodyFont": "sans-serif",
     },
-    "compactMode": True,
+    "compactMode": False,
     "showContactIcons": True,
-    "accentColor": "blue",
-    "linkStyle": "chip",
+    "accentColor": "neutral",
+    "linkStyle": "url",
     "listStyle": {
-        "skills": "comma",
-        "languages": "comma",
+        "skills": "pills",
+        "languages": "pills",
         "certifications": "pills",
         "awards": "pills",
     },
@@ -139,31 +140,28 @@ DEFAULT_TEMPLATE_SETTINGS: dict[str, Any] = {
 
 SWISS_TEMPLATE_PRESETS: list[dict[str, Any]] = [
     {
-        "id": "compact_one_page",
-        "label": "Compacto 1 Página",
-        "description": (
-            "Densidade máxima (margens 8mm, fonte 11px, modo compacto) com títulos "
-            "serifados, corpo sans-serif e links em chip azul."
-        ),
+        "id": "default",
+        "label": "Padrão",
+        "description": "",
         "is_default": True,
         "settings": {
             "template": "swiss-single",
             "pageSize": "A4",
-            "margins": {"top": 8, "bottom": 8, "left": 8, "right": 8},
-            "spacing": {"section": 2, "item": 2, "lineHeight": 2},
+            "margins": {"top": 10, "bottom": 10, "left": 10, "right": 10},
+            "spacing": {"section": 3, "item": 2, "lineHeight": 3},
             "fontSize": {
-                "base": 1,
-                "headerScale": 2,
+                "base": 2,
+                "headerScale": 3,
                 "headerFont": "serif",
                 "bodyFont": "sans-serif",
             },
-            "compactMode": True,
+            "compactMode": False,
             "showContactIcons": True,
-            "accentColor": "blue",
-            "linkStyle": "chip",
+            "accentColor": "neutral",
+            "linkStyle": "url",
             "listStyle": {
-                "skills": "comma",
-                "languages": "comma",
+                "skills": "pills",
+                "languages": "pills",
                 "certifications": "pills",
                 "awards": "pills",
             },
@@ -173,10 +171,7 @@ SWISS_TEMPLATE_PRESETS: list[dict[str, Any]] = [
     {
         "id": "classic_swiss",
         "label": "Clássico Suíço",
-        "description": (
-            "Editorial amplo 100% serifado (margens 14mm, fonte 13.5px, espaçamento "
-            "confortável e links discretos) para 1 a 2 páginas."
-        ),
+        "description": "",
         "is_default": False,
         "settings": {
             "template": "swiss-single",
@@ -191,7 +186,7 @@ SWISS_TEMPLATE_PRESETS: list[dict[str, Any]] = [
             },
             "compactMode": False,
             "showContactIcons": False,
-            "accentColor": "blue",
+            "accentColor": "neutral",
             "linkStyle": "text",
             "listStyle": {
                 "skills": "comma",
@@ -205,10 +200,7 @@ SWISS_TEMPLATE_PRESETS: list[dict[str, Any]] = [
     {
         "id": "modern_sans",
         "label": "Moderno Sans",
-        "description": (
-            "Visual técnico contemporâneo 100% sans-serif com skills em pílulas, "
-            "URLs diretas e destaque em verde esmeralda."
-        ),
+        "description": "",
         "is_default": False,
         "settings": {
             "template": "swiss-single",
@@ -227,7 +219,7 @@ SWISS_TEMPLATE_PRESETS: list[dict[str, Any]] = [
             "linkStyle": "url",
             "listStyle": {
                 "skills": "pills",
-                "languages": "comma",
+                "languages": "pills",
                 "certifications": "pills",
                 "awards": "pills",
             },
@@ -837,7 +829,11 @@ def _render_contact_detail(
     ):
         final_prefix = "https://"
 
-    href = final_prefix + raw_val
+    if final_prefix == "tel:":
+        tel_clean = re.sub(r"[^0-9+]", "", raw_val)
+        href = f"tel:{tel_clean or raw_val}"
+    else:
+        href = final_prefix + raw_val
     is_link = final_prefix.startswith(("http", "mailto:", "tel:"))
 
     display = raw_val
@@ -1100,7 +1096,7 @@ html, body {
   color: var(--resume-text-primary);
   letter-spacing: -0.025em;
   text-transform: uppercase;
-  margin-bottom: 0.25rem;
+  margin-bottom: 0.55rem;
 }
 
 .resume-title {
@@ -1149,12 +1145,10 @@ html, body {
 
 .resume-link {
   color: var(--resume-text-primary);
-  text-decoration: none;
-  overflow-wrap: anywhere;
-}
-
-.resume-link:hover {
+  font-weight: 500;
   text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
 }
 
 .resume-section {

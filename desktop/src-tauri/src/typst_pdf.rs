@@ -222,44 +222,44 @@ fn normalize_settings(raw: Option<&Value>) -> NormalizedSettings {
     };
 
     let margins = raw.and_then(|v| v.get("margins"));
-    let margin_top_mm = clamp_i64(get_i64(margins, "top", 8), 5, 25) as f64;
-    let margin_bottom_mm = clamp_i64(get_i64(margins, "bottom", 8), 5, 25) as f64;
-    let margin_left_mm = clamp_i64(get_i64(margins, "left", 8), 5, 25) as f64;
-    let margin_right_mm = clamp_i64(get_i64(margins, "right", 8), 5, 25) as f64;
+    let margin_top_mm = clamp_i64(get_i64(margins, "top", 10), 5, 25) as f64;
+    let margin_bottom_mm = clamp_i64(get_i64(margins, "bottom", 10), 5, 25) as f64;
+    let margin_left_mm = clamp_i64(get_i64(margins, "left", 10), 5, 25) as f64;
+    let margin_right_mm = clamp_i64(get_i64(margins, "right", 10), 5, 25) as f64;
 
-    let compact = get_bool(raw, "compactMode", true);
+    let compact = get_bool(raw, "compactMode", false);
     let spacing = raw.and_then(|v| v.get("spacing"));
     let section_lvl = clamp_i64(get_i64(spacing, "section", 3), 1, 5);
     let item_lvl = clamp_i64(get_i64(spacing, "item", 2), 1, 5);
     let lh_lvl = clamp_i64(get_i64(spacing, "lineHeight", 3), 1, 5);
 
     let section_pt_base = match section_lvl {
-        1 => 7.0,
-        2 => 9.5,
-        3 => 12.0,
-        4 => 15.0,
-        _ => 18.0,
+        1 => 6.0,
+        2 => 8.5,
+        3 => 11.5,
+        4 => 14.5,
+        _ => 17.5,
     };
     let item_pt_base = match item_lvl {
-        1 => 4.5,
-        2 => 6.5,
-        3 => 9.0,
-        4 => 11.5,
-        _ => 14.0,
+        1 => 3.5,
+        2 => 5.5,
+        3 => 8.0,
+        4 => 10.5,
+        _ => 13.0,
     };
     let base_lh: f64 = match lh_lvl {
-        1 => 1.18,
-        2 => 1.28,
-        3 => 1.38,
-        4 => 1.48,
-        _ => 1.58,
+        1 => 1.15,
+        2 => 1.25,
+        3 => 1.35,
+        4 => 1.45,
+        _ => 1.55,
     };
 
     let mult: f64 = if compact { 0.72 } else { 1.0 };
     let lh_mult: f64 = if compact { 0.92 } else { 1.0 };
     let effective_lh: f64 = base_lh * lh_mult;
     let line_leading_em = (effective_lh - 0.80_f64).clamp(0.36, 0.95);
-    let bullet_gap_pt = if compact { 2.0 } else { 3.2 };
+    let bullet_gap_pt = if compact { 2.0 } else { 3.0 };
 
     let font_cfg = raw.and_then(|v| v.get("fontSize"));
     let base_lvl = clamp_i64(get_i64(font_cfg, "base", 2), 1, 5);
@@ -290,19 +290,20 @@ fn normalize_settings(raw: Option<&Value>) -> NormalizedSettings {
     let header_font = get_str(font_cfg, "headerFont", "serif");
     let body_font = get_str(font_cfg, "bodyFont", "sans-serif");
 
-    let accent = get_str(raw, "accentColor", "blue").to_lowercase();
+    let accent = get_str(raw, "accentColor", "neutral").to_lowercase();
     let (accent_hex, accent_light_hex) = match accent.as_str() {
+        "blue" => ("#1D4ED8", "#DBEAFE"),
         "green" => ("#15803D", "#DCFCE7"),
         "orange" => ("#EA580C", "#FED7AA"),
         "red" => ("#DC2626", "#FEE2E2"),
-        _ => ("#1D4ED8", "#DBEAFE"),
+        _ => ("#1F2937", "#E5E7EB"),
     };
 
     let show_contact_icons = get_bool(raw, "showContactIcons", true);
-    let link_style = get_str(raw, "linkStyle", "chip").to_lowercase();
+    let link_style = get_str(raw, "linkStyle", "url").to_lowercase();
     let list_style = raw.and_then(|v| v.get("listStyle"));
-    let list_skills = get_str(list_style, "skills", "comma").to_lowercase();
-    let list_languages = get_str(list_style, "languages", "comma").to_lowercase();
+    let list_skills = get_str(list_style, "skills", "pills").to_lowercase();
+    let list_languages = get_str(list_style, "languages", "pills").to_lowercase();
     let list_certifications = get_str(list_style, "certifications", "pills").to_lowercase();
     let list_awards = get_str(list_style, "awards", "pills").to_lowercase();
 
@@ -387,7 +388,11 @@ fn extract_href_attr(attrs: &str) -> Option<String> {
     };
     let decoded = decode_html_entities(raw_url.trim());
     let low = decoded.to_ascii_lowercase();
-    if low.starts_with("https://") || low.starts_with("http://") || low.starts_with("mailto:") {
+    if low.starts_with("https://")
+        || low.starts_with("http://")
+        || low.starts_with("mailto:")
+        || low.starts_with("tel:")
+    {
         Some(decoded)
     } else {
         None
@@ -437,7 +442,7 @@ fn render_inline_html(input: &str) -> String {
                             while stack.len() > pos {
                                 let popped = stack.pop().unwrap();
                                 match popped {
-                                    "a" => out.push_str("]]]"),
+                                    "a" => out.push_str("]]#h(1.5pt)#ext_icon]"),
                                     _ => out.push(']'),
                                 }
                             }
@@ -457,7 +462,7 @@ fn render_inline_html(input: &str) -> String {
                     "a" if !self_closing => {
                         if let Some(href) = extract_href_attr(attrs) {
                             out.push_str(&format!(
-                                "#link({})[#underline[#text(fill: accent)[",
+                                "#link({})[#underline(offset: 2pt, stroke: 0.65pt + link_ul)[#text(fill: link_fg, weight: \"medium\")[",
                                 typst_str(&href)
                             ));
                             stack.push("a");
@@ -503,7 +508,7 @@ fn render_inline_html(input: &str) -> String {
 
     while let Some(popped) = stack.pop() {
         match popped {
-            "a" => out.push_str("]]]"),
+            "a" => out.push_str("]]#h(1.5pt)#ext_icon]"),
             _ => out.push(']'),
         }
     }
@@ -573,6 +578,7 @@ fn normalize_url(raw: &str) -> String {
     if trimmed.starts_with("http://")
         || trimmed.starts_with("https://")
         || trimmed.starts_with("mailto:")
+        || trimmed.starts_with("tel:")
     {
         trimmed.to_string()
     } else {
@@ -582,15 +588,42 @@ fn normalize_url(raw: &str) -> String {
 
 fn display_url(raw: &str) -> String {
     let s = raw.trim();
-    let stripped = s
-        .strip_prefix("https://")
-        .or_else(|| s.strip_prefix("http://"))
-        .unwrap_or(s);
-    stripped
-        .strip_prefix("www.")
-        .unwrap_or(stripped)
-        .trim_end_matches('/')
-        .to_string()
+    let lower = s.to_ascii_lowercase();
+    let stripped = if lower.starts_with("https://") {
+        &s[8..]
+    } else if lower.starts_with("http://") {
+        &s[7..]
+    } else {
+        s
+    };
+    let stripped_lower = stripped.to_ascii_lowercase();
+    let without_www = if stripped_lower.starts_with("www.") {
+        &stripped[4..]
+    } else {
+        stripped
+    };
+    without_www.trim_end_matches('/').to_string()
+}
+
+/// Ícones vetoriais Lucide (licença ISC) renderizados nativamente como SVG inline no Typst.
+fn lucide_icon_typst(kind: &str, color_hex: &str, height_em: &str) -> String {
+    let inner = match kind {
+        "email" => r#"<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>"#,
+        "phone" => r#"<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/>"#,
+        "location" => r#"<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/>"#,
+        "linkedin" => r#"<path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-2-2 2 2 0 0 0-2 2v7h-4v-7a6 6 0 0 1 6-6z"/><rect width="4" height="12" x="2" y="9"/><circle cx="4" cy="4" r="2"/>"#,
+        "github" => r#"<path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/>"#,
+        "website" => r#"<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>"#,
+        "external" => r#"<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>"#,
+        _ => return String::new(),
+    };
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{color_hex}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{inner}</svg>"#
+    );
+    format!(
+        "#box(baseline: 18%)[#image(bytes({}), format: \"svg\", height: {height_em})]",
+        typst_str(&svg)
+    )
 }
 
 fn str_field(obj: &Value, key: &str) -> String {
@@ -792,10 +825,10 @@ fn render_pills_or_comma(out: &mut String, items: &[String], style: &str) {
         }
         for (idx, pill) in flat_pills.iter().enumerate() {
             if idx > 0 {
-                out.push_str(" ");
+                out.push_str("#h(3pt)");
             }
             out.push_str(&format!(
-                "#box(inset: (x: 4.5pt, y: 1.8pt), baseline: 12%, radius: 2pt, fill: accent_light, stroke: 0.35pt + accent.lighten(45%))[#text(size: 0.86em, fill: rgb(\"#0F172A\"))[{}]]",
+                "#box(inset: (x: 4.5pt, y: 1.9pt), baseline: 18%, radius: 2.5pt, fill: rgb(\"#F3F4F6\"), stroke: 0.45pt + rgb(\"#D1D5DB\"))[#text(size: 0.80em, fill: rgb(\"#1F2937\"))[{}]]",
                 typst_text(pill)
             ));
         }
@@ -819,7 +852,8 @@ fn render_technical_skills(out: &mut String, skills: &[String], style: &str) {
         }
     }
 
-    let pill_leading = if style == "pills" { "0.88em" } else { "0.52em" };
+    let pill_leading = if style == "pills" { "0.78em" } else { "0.52em" };
+    let row_below = if style == "pills" { "5.5pt" } else { "3.2pt" };
 
     for row in rows.into_iter().filter(|r| !r.is_empty()) {
         let mut grouped: Vec<(String, Vec<String>)> = Vec::new();
@@ -847,7 +881,7 @@ fn render_technical_skills(out: &mut String, skills: &[String], style: &str) {
         if !grouped.is_empty() {
             for (cat, vals) in grouped {
                 out.push_str(&format!(
-                    "#block(width: 100%, above: 0pt, below: 3.5pt)[#set par(leading: {pill_leading}); #text(weight: \"bold\", fill: rgb(\"#0F172A\"))[{}] ",
+                    "#block(width: 100%, above: 0pt, below: {row_below})[#set par(leading: {pill_leading}); #text(weight: \"bold\", fill: rgb(\"#0F172A\"))[{}] ",
                     typst_text(&format!("{cat}:"))
                 ));
                 render_pills_or_comma(out, &vals, style);
@@ -855,14 +889,14 @@ fn render_technical_skills(out: &mut String, skills: &[String], style: &str) {
             }
             if !ungrouped.is_empty() {
                 out.push_str(&format!(
-                    "#block(width: 100%, above: 0pt, below: 3.5pt)[#set par(leading: {pill_leading}); "
+                    "#block(width: 100%, above: 0pt, below: {row_below})[#set par(leading: {pill_leading}); "
                 ));
                 render_pills_or_comma(out, &ungrouped, style);
                 out.push_str("]\n");
             }
         } else {
             out.push_str(&format!(
-                "#block(width: 100%, above: 0pt, below: 3.5pt)[#set par(leading: {pill_leading}); "
+                "#block(width: 100%, above: 0pt, below: {row_below})[#set par(leading: {pill_leading}); "
             ));
             render_pills_or_comma(out, &row, style);
             out.push_str("]\n");
@@ -883,11 +917,19 @@ pub fn build_swiss_single_typst(
     let candidate_name = str_field(personal, "name");
     let candidate_title = str_field(personal, "title");
 
+    let is_neutral = cfg.accent_hex == "#1F2937";
+    let link_fg_hex = if is_neutral { "#0F172A" } else { cfg.accent_hex };
+    let link_ul_hex = if is_neutral { "#475569" } else { cfg.accent_hex };
+    let ext_icon_markup = lucide_icon_typst("external", link_fg_hex, "0.72em");
+
     let mut out = String::with_capacity(8192);
 
     out.push_str(&format!(
         r##"#let accent = rgb({accent})
 #let accent_light = rgb({accent_light})
+#let link_fg = rgb({link_fg})
+#let link_ul = rgb({link_ul})
+#let ext_icon = [{ext_icon}]
 #let ink = rgb("#111827")
 #let ink_muted = rgb("#475569")
 #let hairline = rgb("#CBD5E1")
@@ -948,9 +990,10 @@ pub fn build_swiss_single_typst(
     width: 100%,
     above: 0pt,
     below: {bullet_gap:.2}pt,
+    inset: (left: 8pt),
     grid(
-      columns: (9pt, 1fr),
-      column-gutter: 2.5pt,
+      columns: (auto, 1fr),
+      column-gutter: 4.5pt,
       align(top)[#text(fill: accent, weight: "bold")[•]],
       body,
     )
@@ -960,6 +1003,9 @@ pub fn build_swiss_single_typst(
 "##,
         accent = typst_str(cfg.accent_hex),
         accent_light = typst_str(cfg.accent_light_hex),
+        link_fg = typst_str(link_fg_hex),
+        link_ul = typst_str(link_ul_hex),
+        ext_icon = ext_icon_markup,
         header_font = cfg.header_font_stack,
         body_font = cfg.body_font_stack,
         paper = cfg.page_size,
@@ -980,70 +1026,86 @@ pub fn build_swiss_single_typst(
         bullet_gap = cfg.bullet_gap_pt,
     ));
 
-    // Header (Personal Info)
+    // Header (Personal Info — centralizado)
     if !candidate_name.is_empty() || !candidate_title.is_empty() {
         out.push_str("#block(width: 100%, above: 0pt, below: 6pt, inset: (bottom: 6pt), stroke: (bottom: 1.1pt + rgb(\"#0F172A\")))[\n");
+        out.push_str("  #set align(center)\n");
         if !candidate_name.is_empty() {
             out.push_str(&format!(
-                "  #block(above: 0pt, below: 2pt, text(font: header_font, size: {:.2}pt, weight: \"bold\", fill: rgb(\"#0F172A\"))[{}])\n",
+                "  #block(above: 0pt, below: 10pt, text(font: header_font, size: {:.2}pt, weight: \"bold\", tracking: -0.015em, fill: rgb(\"#0F172A\"))[#upper[{}]])\n",
                 cfg.header_font_pt,
                 typst_text(&candidate_name)
             ));
         }
         if !candidate_title.is_empty() {
             out.push_str(&format!(
-                "  #block(above: 0pt, below: 4pt, text(size: {:.2}pt, weight: \"semibold\", fill: accent)[{}])\n",
+                "  #block(above: 0pt, below: 7pt, text(size: {:.2}pt, weight: \"semibold\", tracking: 0.04em, fill: accent)[{}])\n",
                 cfg.base_font_pt * 1.12,
                 typst_text(&candidate_title)
             ));
         }
 
         let mut contact_chunks: Vec<String> = Vec::new();
-        for (key, is_link, label, glyph) in [
-            ("location", false, "", "⌖"),
-            ("email", true, "email", "✉"),
-            ("phone", false, "", "☎"),
-            ("linkedin", true, "LinkedIn", "in"),
-            ("github", true, "GitHub", "⌘"),
-            ("website", true, "Website", "↗"),
+        for (key, is_link, label) in [
+            ("location", false, ""),
+            ("email", true, "email"),
+            ("phone", true, "phone"),
+            ("linkedin", true, "LinkedIn"),
+            ("github", true, "GitHub"),
+            ("website", true, "Website"),
         ] {
             let val = str_field(personal, key);
             if val.is_empty() {
                 continue;
             }
-            let prefix = if cfg.show_contact_icons && key != "linkedin" {
-                format!("#text(size: 0.88em, fill: accent)[{}] ", typst_text(glyph))
+            let icon_color = if is_link {
+                link_fg_hex
+            } else {
+                "#64748B"
+            };
+            let prefix = if cfg.show_contact_icons {
+                format!("{}#h(2.5pt)", lucide_icon_typst(key, icon_color, "0.92em"))
             } else {
                 String::new()
             };
             if is_link {
                 let href = if key == "email" {
                     format!("mailto:{val}")
+                } else if key == "phone" {
+                    let tel_clean: String = val
+                        .chars()
+                        .filter(|c| c.is_ascii_digit() || *c == '+')
+                        .collect();
+                    if tel_clean.is_empty() {
+                        format!("tel:{val}")
+                    } else {
+                        format!("tel:{tel_clean}")
+                    }
                 } else {
                     normalize_url(&val)
                 };
-                let shown = if key == "email" {
+                let shown = if key == "email" || key == "phone" {
                     val.clone()
                 } else if cfg.link_style == "chip" && !label.is_empty() {
                     label.to_string()
                 } else {
                     display_url(&val)
                 };
-                if cfg.link_style == "chip" && key != "email" {
+                if cfg.link_style == "chip" && key != "email" && key != "phone" {
+                    let chip_icon = if cfg.show_contact_icons {
+                        format!("{}#h(2.5pt)", lucide_icon_typst(key, link_fg_hex, "0.85em"))
+                    } else {
+                        String::new()
+                    };
                     contact_chunks.push(format!(
-                        "#box[#link({})[#box(inset: (x: 5pt, y: 1.4pt), baseline: 14%, radius: 2pt, fill: accent_light, stroke: 0.35pt + accent.lighten(45%))[#text(size: 0.86em, fill: accent, weight: \"medium\")[{}]]]]",
+                        "#box[#link({})[#box(inset: (x: 4.5pt, y: 1.5pt), baseline: 16%, radius: 2.5pt, fill: accent_light, stroke: 0.5pt + link_ul)[{chip_icon}#text(size: 0.86em, fill: link_fg, weight: \"semibold\")[{}]]]]",
                         typst_str(&href),
                         typst_text(&shown)
                     ));
                 } else {
                     contact_chunks.push(format!(
-                        "#box[{prefix}#link({})[#text(fill: {})[{}]]]",
+                        "#box[{prefix}#link({})[#underline(offset: 2pt, stroke: 0.6pt + link_ul)[#text(fill: link_fg, weight: \"medium\")[{}]]]]",
                         typst_str(&href),
-                        if cfg.link_style == "text" {
-                            "ink_muted"
-                        } else {
-                            "accent"
-                        },
                         typst_text(&shown)
                     ));
                 }
@@ -1056,8 +1118,13 @@ pub fn build_swiss_single_typst(
         }
 
         if !contact_chunks.is_empty() {
-            out.push_str("  #block(above: 0pt, below: 0pt)[#set par(leading: 0.65em); #text(size: 0.88em)[");
-            out.push_str(&contact_chunks.join("  #text(fill: hairline)[·]  "));
+            let contact_sep = if cfg.show_contact_icons {
+                "#h(8pt)"
+            } else {
+                "  #text(fill: hairline)[·]  "
+            };
+            out.push_str("  #block(above: 0pt, below: 0pt)[#set par(leading: 0.72em); #text(size: 0.88em)[");
+            out.push_str(&contact_chunks.join(contact_sep));
             out.push_str("]]\n");
         }
         out.push_str("]\n");
@@ -1181,12 +1248,16 @@ pub fn build_swiss_single_typst(
                                 "#text(weight: \"bold\", fill: rgb(\"#0F172A\"))[{}]",
                                 typst_text(&name)
                             );
-                            for (link_val, link_label) in [(&github, "GitHub"), (&website, "Demo")] {
+                            for (link_val, link_label, icon_kind) in [
+                                (&github, "GitHub", "github"),
+                                (&website, "Demo", "external"),
+                            ] {
                                 if !link_val.is_empty() {
                                     let href = normalize_url(link_val);
                                     if cfg.link_style == "chip" {
+                                        let chip_icon = lucide_icon_typst(icon_kind, link_fg_hex, "0.78em");
                                         title_line.push_str(&format!(
-                                            " #h(3pt)#link({})[#box(inset: (x: 4pt, y: 1pt), baseline: 12%, radius: 2pt, fill: accent_light)[#text(size: 0.78em, weight: \"medium\", fill: accent)[{}]]]",
+                                            " #h(3pt)#link({})[#box(inset: (x: 4pt, y: 1.2pt), baseline: 16%, radius: 2.5pt, fill: accent_light, stroke: 0.5pt + link_ul)[{chip_icon}#h(2pt)#text(size: 0.78em, weight: \"semibold\", fill: link_fg)[{}]]]",
                                             typst_str(&href),
                                             typst_text(link_label)
                                         ));
@@ -1196,10 +1267,10 @@ pub fn build_swiss_single_typst(
                                         } else {
                                             link_label.to_string()
                                         };
+                                        let link_icon = lucide_icon_typst(icon_kind, link_fg_hex, "0.80em");
                                         title_line.push_str(&format!(
-                                            " #text(fill: hairline)[·] #link({})[#text(size: 0.84em, fill: {})[{}]]",
+                                            " #text(fill: hairline)[·] #link({})[{link_icon}#h(2pt)#underline(offset: 2pt, stroke: 0.6pt + link_ul)[#text(size: 0.85em, fill: link_fg, weight: \"medium\")[{}]]]",
                                             typst_str(&href),
-                                            if cfg.link_style == "text" { "ink_muted" } else { "accent" },
                                             typst_text(&shown_link)
                                         ));
                                     }
@@ -1287,9 +1358,10 @@ pub fn build_swiss_single_typst(
                         }
                         if !languages.is_empty() {
                             let lbl = if is_en { "Languages:" } else { "Idiomas:" };
-                            let leading = if cfg.list_languages == "pills" { "0.88em" } else { "0.52em" };
+                            let leading = if cfg.list_languages == "pills" { "0.78em" } else { "0.52em" };
+                            let below = if cfg.list_languages == "pills" { "5.5pt" } else { "3.2pt" };
                             out.push_str(&format!(
-                                "#block(width: 100%, above: 2pt, below: 3pt)[#set par(leading: {leading}); #text(weight: \"bold\", fill: rgb(\"#0F172A\"))[{}] ",
+                                "#block(width: 100%, above: 2pt, below: {below})[#set par(leading: {leading}); #text(weight: \"bold\", fill: rgb(\"#0F172A\"))[{}] ",
                                 typst_text(lbl)
                             ));
                             render_pills_or_comma(&mut out, &languages, &cfg.list_languages);
@@ -1301,9 +1373,10 @@ pub fn build_swiss_single_typst(
                             } else {
                                 "Certificações:"
                             };
-                            let leading = if cfg.list_certifications == "pills" { "0.88em" } else { "0.52em" };
+                            let leading = if cfg.list_certifications == "pills" { "0.78em" } else { "0.52em" };
+                            let below = if cfg.list_certifications == "pills" { "5.5pt" } else { "3.2pt" };
                             out.push_str(&format!(
-                                "#block(width: 100%, above: 2pt, below: 3pt)[#set par(leading: {leading}); #text(weight: \"bold\", fill: rgb(\"#0F172A\"))[{}] ",
+                                "#block(width: 100%, above: 2pt, below: {below})[#set par(leading: {leading}); #text(weight: \"bold\", fill: rgb(\"#0F172A\"))[{}] ",
                                 typst_text(lbl)
                             ));
                             render_pills_or_comma(&mut out, &certs, &cfg.list_certifications);
@@ -1311,9 +1384,10 @@ pub fn build_swiss_single_typst(
                         }
                         if !awards.is_empty() {
                             let lbl = if is_en { "Awards:" } else { "Prêmios:" };
-                            let leading = if cfg.list_awards == "pills" { "0.88em" } else { "0.52em" };
+                            let leading = if cfg.list_awards == "pills" { "0.78em" } else { "0.52em" };
+                            let below = if cfg.list_awards == "pills" { "5.5pt" } else { "3.2pt" };
                             out.push_str(&format!(
-                                "#block(width: 100%, above: 2pt, below: 3pt)[#set par(leading: {leading}); #text(weight: \"bold\", fill: rgb(\"#0F172A\"))[{}] ",
+                                "#block(width: 100%, above: 2pt, below: {below})[#set par(leading: {leading}); #text(weight: \"bold\", fill: rgb(\"#0F172A\"))[{}] ",
                                 typst_text(lbl)
                             ));
                             render_pills_or_comma(&mut out, &awards, &cfg.list_awards);
@@ -1595,6 +1669,76 @@ pub async fn render_cover_letter_pdf_typst(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+fn sanitize_pdf_filename(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let cleaned: String = trimmed
+        .chars()
+        .map(|ch| match ch {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let mut base = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
+    if base.is_empty() {
+        base = "curriculo".to_string();
+    }
+    if !base.to_lowercase().ends_with(".pdf") {
+        base.push_str(".pdf");
+    }
+    base
+}
+
+fn resolve_unique_path(dir: &std::path::Path, filename: &str) -> std::path::PathBuf {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let stem = filename
+        .strip_suffix(".pdf")
+        .or_else(|| filename.strip_suffix(".PDF"))
+        .unwrap_or(filename);
+    for idx in 1..=999 {
+        let next = dir.join(format!("{stem} ({idx}).pdf"));
+        if !next.exists() {
+            return next;
+        }
+    }
+    dir.join(format!("{stem}.pdf"))
+}
+
+/// Salva bytes PDF diretamente na pasta Downloads do usuário (contornando bloqueios de
+/// `<a download>` no WebKitGTK/Tauri) e retorna o caminho completo do arquivo gravado.
+#[tauri::command]
+pub fn save_pdf_to_downloads(
+    app: tauri::AppHandle,
+    filename: String,
+    bytes: Vec<u8>,
+) -> Result<String, String> {
+    use tauri::Manager;
+
+    if bytes.is_empty() {
+        return Err("Nenhum conteúdo PDF disponível para salvar.".to_string());
+    }
+
+    let downloads_dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().home_dir().map(|h| h.join("Downloads")))
+        .map_err(|e| format!("Não foi possível localizar a pasta Downloads: {e}"))?;
+
+    std::fs::create_dir_all(&downloads_dir)
+        .map_err(|e| format!("Não foi possível acessar a pasta Downloads: {e}"))?;
+
+    let safe_name = sanitize_pdf_filename(&filename);
+    let target = resolve_unique_path(&downloads_dir, &safe_name);
+
+    std::fs::write(&target, &bytes)
+        .map_err(|e| format!("Falha ao gravar PDF em {}: {e}", target.display()))?;
+
+    Ok(target.to_string_lossy().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1763,5 +1907,31 @@ mod tests {
         .expect("Typst cover letter render failed");
         assert!(pdf.starts_with(b"%PDF-"));
         assert!(pdf.len() > 1500);
+    }
+
+    #[test]
+    fn supports_neutral_accent_centered_header_and_safe_filenames() {
+        let resume = sample_resume();
+        let markup = build_swiss_single_typst(&resume, None, "pt");
+        assert!(markup.contains("#set align(center)"));
+        assert!(markup.contains("#upper[#\"Marina Costa\"]"), "Name should render in full caps");
+        assert!(markup.contains("#link(\"mailto:marina@devmail.org\")"), "Email should render as mailto link");
+        assert!(markup.contains("#link(\"tel:+5511977776666\")"), "Phone should render as tel link");
+        assert!(markup.contains("inset: (left: 8pt)"), "Bullets should have compact left indent");
+        assert!(markup.contains("column-gutter: 4.5pt"), "Bullet marker should sit close to text");
+        assert!(markup.contains("#1F2937"), "Default accent should be neutral");
+        assert!(markup.contains("#E5E7EB"));
+        assert!(markup.contains("format: \"svg\""), "Contact icons should use vector Lucide SVGs");
+        assert!(markup.contains("#F3F4F6"), "Default skills/languages should render as pills");
+
+        let (pdf, _) = render_resume_pdf_bytes(&resume, None, "pt")
+            .expect("default neutral Typst resume render failed");
+        assert!(pdf.starts_with(b"%PDF-"));
+
+        assert_eq!(display_url("https://www.github.com/shh4und/cend/"), "github.com/shh4und/cend");
+        assert_eq!(display_url("HTTPS://WWW.Example.com/demo"), "Example.com/demo");
+        assert_eq!(sanitize_pdf_filename("Alexander_CV"), "Alexander_CV.pdf");
+        assert_eq!(sanitize_pdf_filename("../foo/bar:1.pdf"), "_foo_bar_1.pdf");
+        assert_eq!(sanitize_pdf_filename("   "), "curriculo.pdf");
     }
 }

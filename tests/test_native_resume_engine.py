@@ -239,8 +239,9 @@ class TestSubfase1ARenderer(unittest.TestCase):
         self.assertIn("Estagiário TI, OldCorp, 2020 - 2021", html_pt)
         self.assertIn("<strong>FastAPI</strong>", html_pt)
         self.assertNotIn("<script>", html_pt)
-        self.assertIn('data-list-skills="comma"', html_pt)
-        self.assertIn('data-link-style="chip"', html_pt)
+        self.assertIn('data-list-skills="pills"', html_pt)
+        self.assertIn('data-list-languages="pills"', html_pt)
+        self.assertIn('data-link-style="url"', html_pt)
         self.assertIn("@top-right", html_pt)
 
         html_en = render_swiss_single_html(_sample_master_resume(lang="en"), lang="en")

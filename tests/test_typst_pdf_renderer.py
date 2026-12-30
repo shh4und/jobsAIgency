@@ -120,7 +120,7 @@ class TestTypstPdfRenderer(unittest.TestCase):
 
         resume_reader = PdfReader(io.BytesIO(resume_pdf))
         resume_text = "\n".join(p.extract_text() or "" for p in resume_reader.pages)
-        self.assertIn("Marina Costa", resume_text)
+        self.assertIn("MARINA COSTA", resume_text)
         self.assertIn("NuvemPay", resume_text)
 
         cl_reader = PdfReader(io.BytesIO(cl_pdf))

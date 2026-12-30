@@ -20,6 +20,7 @@ pub fn run() {
             typst_pdf::typst_pdf_status,
             typst_pdf::render_resume_pdf_typst,
             typst_pdf::render_cover_letter_pdf_typst,
+            typst_pdf::save_pdf_to_downloads,
         ])
         .build(tauri::generate_context!())
         .expect("error while building job-agent Tauri application");

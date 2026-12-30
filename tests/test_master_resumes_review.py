@@ -167,13 +167,19 @@ class TestTemplatePresetsAndDbMigration(unittest.TestCase):
         presets = get_template_presets()
         self.assertEqual(len(presets), 3)
         ids = [p["id"] for p in presets]
-        self.assertEqual(ids, ["compact_one_page", "classic_swiss", "modern_sans"])
+        self.assertEqual(ids, ["default", "classic_swiss", "modern_sans"])
         self.assertEqual(sum(1 for p in presets if p["is_default"]), 1)
+        default_preset = presets[0]
+        self.assertEqual(default_preset["label"], "Padrão")
+        self.assertEqual(default_preset["settings"]["accentColor"], "neutral")
+        self.assertEqual(default_preset["settings"]["linkStyle"], "url")
+        self.assertEqual(default_preset["settings"]["listStyle"]["skills"], "pills")
+        self.assertEqual(default_preset["settings"]["listStyle"]["languages"], "pills")
         for preset in presets:
             settings = preset["settings"]
             self.assertEqual(settings["template"], "swiss-single")
             self.assertIn(settings["pageSize"], ("A4", "LETTER"))
-            self.assertIn(settings["accentColor"], ("blue", "green", "orange", "red"))
+            self.assertIn(settings["accentColor"], ("blue", "green", "orange", "red", "neutral"))
 
     def test_legacy_master_resumes_table_migrates_with_is_reviewed_true(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

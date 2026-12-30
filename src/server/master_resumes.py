@@ -567,7 +567,16 @@ def update_master_resume_slot(
     else:
         target_structured = {}
 
-    if not has_meaningful_resume_content(target_structured):
+    is_title_only_raw_update = (
+        structured_data is None
+        and template_settings is None
+        and mark_ready is None
+        and title is not None
+        and existing is not None
+        and bool(str(existing.get("raw_text") or "").strip())
+    )
+
+    if not is_title_only_raw_update and not has_meaningful_resume_content(target_structured):
         raise ValueError(
             "O currículo precisa conter ao menos informações básicas (nome, contato, resumo, "
             "experiência, formação, projeto ou habilidades) para ser salvo."
