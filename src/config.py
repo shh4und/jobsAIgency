@@ -170,6 +170,8 @@ class Settings(BaseSettings):
     TAILORING_MODEL: str | None = None
     TAILORING_PROMPT_ID: Literal["nudge", "keywords", "full", "heavy"] | None = None
     TAILORING_REASONING_MODE: Literal["effort_none", "enabled_false", "off"] | None = None
+    PDF_ENGINE: Literal["auto", "typst", "playwright"] = "auto"
+    TYPST_PDF_BIN: Path | None = None
 
     # Configurações legadas do Resume-Matcher (mantidas como fallback compatível com .env antigo)
     RESUMEMATCHER_URL: str = "http://127.0.0.1:8000"

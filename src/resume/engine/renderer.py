@@ -23,10 +23,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import html
+import json
 import logging
+import os
 import re
+import shutil
+import struct
+import time
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
@@ -1832,6 +1838,114 @@ def resolve_pdf_options(template_settings: dict[str, Any] | None = None) -> dict
     }
 
 
+def resolve_typst_pdf_bin(configured: Path | None = None) -> Path | None:
+    """Localiza o binário Rust ``job-agent-typst-pdf`` compilado pelo workspace Tauri."""
+    exe_name = "job-agent-typst-pdf.exe" if os.name == "nt" else "job-agent-typst-pdf"
+    candidates: list[Path] = []
+    if configured is not None:
+        candidates.append(Path(configured))
+    env_bin = os.environ.get("TYPST_PDF_BIN", "").strip()
+    if env_bin:
+        candidates.append(Path(env_bin))
+
+    project_root = Path(__file__).resolve().parents[3]
+    tauri_target = project_root / "desktop" / "src-tauri" / "target"
+    candidates.extend(
+        [
+            tauri_target / "release" / exe_name,
+            tauri_target / "debug" / exe_name,
+        ]
+    )
+
+    for candidate in candidates:
+        try:
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return candidate
+        except OSError:
+            continue
+
+    which_hit = shutil.which(exe_name) or shutil.which("job-agent-typst-pdf")
+    if which_hit:
+        return Path(which_hit)
+    return None
+
+
+class _TypstPdfWorker:
+    """Mantém um processo ``job-agent-typst-pdf --serve`` aquecido (FontStore em memória)."""
+
+    def __init__(self, binary_path: Path) -> None:
+        self._binary_path = binary_path
+        self._proc: asyncio.subprocess.Process | None = None
+        self._lock = asyncio.Lock()
+
+    async def _ensure_started(self) -> asyncio.subprocess.Process:
+        if self._proc is not None and self._proc.returncode is None:
+            return self._proc
+        self._proc = await asyncio.create_subprocess_exec(
+            str(self._binary_path),
+            "--serve",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        return self._proc
+
+    async def render(self, payload: dict[str, Any], *, timeout: float = 30.0) -> bytes:
+        line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        async with self._lock:
+            proc = await self._ensure_started()
+            assert proc.stdin is not None and proc.stdout is not None
+            try:
+                proc.stdin.write(line)
+                await asyncio.wait_for(proc.stdin.drain(), timeout=timeout)
+                header = await asyncio.wait_for(proc.stdout.readexactly(5), timeout=timeout)
+                status = header[0]
+                length = struct.unpack(">I", header[1:5])[0]
+                body = await asyncio.wait_for(proc.stdout.readexactly(length), timeout=timeout)
+            except Exception as exc:
+                await self._kill_locked()
+                raise RuntimeError(f"Falha na comunicação com job-agent-typst-pdf: {exc}") from exc
+
+            if status != 0:
+                err_msg = body.decode("utf-8", errors="replace").strip()
+                raise RuntimeError(f"Erro no motor Typst Rust: {err_msg or 'desconhecido'}")
+            if not body.startswith(b"%PDF-"):
+                raise RuntimeError("Motor Typst Rust retornou bytes inválidos (sem cabeçalho %PDF-).")
+            return body
+
+    async def _kill_locked(self) -> None:
+        if self._proc is not None:
+            try:
+                if self._proc.stdin and not self._proc.stdin.is_closing():
+                    self._proc.stdin.close()
+            except Exception:
+                pass
+            if self._proc.returncode is None:
+                try:
+                    await asyncio.wait_for(self._proc.wait(), timeout=1.5)
+                except Exception:
+                    try:
+                        self._proc.terminate()
+                        await asyncio.wait_for(self._proc.wait(), timeout=1.5)
+                    except Exception:
+                        try:
+                            self._proc.kill()
+                            await self._proc.wait()
+                        except Exception:
+                            pass
+            transport = getattr(self._proc, "_transport", None)
+            if transport is not None:
+                try:
+                    transport.close()
+                except Exception:
+                    pass
+            self._proc = None
+
+    async def aclose(self) -> None:
+        async with self._lock:
+            await self._kill_locked()
+
+
 class NativePdfRenderer:
     """Gerencia renderização de PDF ``swiss-single`` (Typst Rust ou Playwright Chromium)."""
 
@@ -1843,10 +1957,63 @@ class NativePdfRenderer:
         typst_pdf_bin: Path | None = None,
     ) -> None:
         self._executable_path = chromium_executable_path
-        self._pdf_engine = (pdf_engine or "auto").strip().lower()
+        normalized_engine = (pdf_engine or "auto").strip().lower()
+        self._pdf_engine = (
+            normalized_engine if normalized_engine in ("auto", "typst", "playwright") else "auto"
+        )
         self._typst_pdf_bin = typst_pdf_bin
+        self._typst_worker: _TypstPdfWorker | None = None
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
+        self.last_engine_used: str | None = None
+        self.last_render_ms: float | None = None
+
+    def _should_try_typst(self) -> bool:
+        if self._pdf_engine == "playwright":
+            return False
+        if self._pdf_engine == "typst":
+            return True
+        return (
+            type(self).render_html_to_pdf_bytes
+            is NativePdfRenderer.render_html_to_pdf_bytes
+        )
+
+    def _get_typst_worker(self) -> _TypstPdfWorker | None:
+        if not self._should_try_typst():
+            return None
+        if self._typst_worker is not None:
+            return self._typst_worker
+        resolved = resolve_typst_pdf_bin(self._typst_pdf_bin)
+        if resolved is None:
+            return None
+        self._typst_worker = _TypstPdfWorker(resolved)
+        return self._typst_worker
+
+    async def _try_render_typst(self, payload: dict[str, Any]) -> bytes | None:
+        worker = self._get_typst_worker()
+        if worker is None:
+            if self._pdf_engine == "typst":
+                raise RuntimeError(
+                    "PDF_ENGINE='typst' configurado, mas o binário 'job-agent-typst-pdf' não foi "
+                    "encontrado. Compile com 'cargo build --manifest-path desktop/src-tauri/Cargo.toml --bin job-agent-typst-pdf' "
+                    "ou use PDF_ENGINE=auto."
+                )
+            return None
+
+        started = time.perf_counter()
+        try:
+            pdf_bytes = await worker.render(payload)
+            self.last_engine_used = "typst"
+            self.last_render_ms = round((time.perf_counter() - started) * 1000.0, 1)
+            return pdf_bytes
+        except Exception as exc:
+            if self._pdf_engine == "typst":
+                raise
+            logger.warning(
+                "Falha no renderizador Typst Rust; usando fallback Playwright: %s",
+                exc,
+            )
+            return None
 
     async def _get_browser(self) -> Browser:
         if self._browser is not None and self._browser.is_connected():
@@ -1870,12 +2037,16 @@ class NativePdfRenderer:
         *,
         template_settings: dict[str, Any] | None = None,
     ) -> bytes:
+        started = time.perf_counter()
         pdf_opts = resolve_pdf_options(template_settings)
         browser = await self._get_browser()
         page = await browser.new_page()
         try:
             await page.set_content(html_doc, wait_until="load", timeout=30_000)
-            return await page.pdf(**pdf_opts)
+            pdf_bytes = await page.pdf(**pdf_opts)
+            self.last_engine_used = "playwright"
+            self.last_render_ms = round((time.perf_counter() - started) * 1000.0, 1)
+            return pdf_bytes
         finally:
             await page.close()
 
@@ -1887,6 +2058,19 @@ class NativePdfRenderer:
         lang: str = "pt",
         photo: str | None = None,
     ) -> bytes:
+        # Foto inline (se presente) usa caminho HTML/Playwright; currículos padrão vão direto para Typst
+        if not photo:
+            typst_bytes = await self._try_render_typst(
+                {
+                    "kind": "resume",
+                    "resume_data": resume_data,
+                    "template_settings": normalize_template_settings(template_settings),
+                    "lang": "en" if str(lang or "").lower().startswith("en") else "pt",
+                }
+            )
+            if typst_bytes is not None:
+                return typst_bytes
+
         html_doc = render_swiss_single_html(
             resume_data,
             template_settings=template_settings,
@@ -1908,6 +2092,20 @@ class NativePdfRenderer:
         template_settings: dict[str, Any] | None = None,
         lang: str = "pt",
     ) -> bytes:
+        typst_bytes = await self._try_render_typst(
+            {
+                "kind": "cover_letter",
+                "cover_letter": cover_letter,
+                "personal_info": personal_info or {},
+                "job_title": job_title,
+                "company": company,
+                "template_settings": normalize_template_settings(template_settings),
+                "lang": "en" if str(lang or "").lower().startswith("en") else "pt",
+            }
+        )
+        if typst_bytes is not None:
+            return typst_bytes
+
         html_doc = render_cover_letter_html(
             cover_letter,
             personal_info=personal_info,
@@ -1923,6 +2121,9 @@ class NativePdfRenderer:
         )
 
     async def aclose(self) -> None:
+        if self._typst_worker is not None:
+            await self._typst_worker.aclose()
+            self._typst_worker = None
         if self._browser is not None:
             try:
                 await self._browser.close()

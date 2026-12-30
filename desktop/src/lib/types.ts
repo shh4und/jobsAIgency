@@ -573,6 +573,7 @@ export interface CandidateProfile {
 export type JevTriageMode = "pre_filter" | "only";
 export type ResumeMatcherPromptId = "nudge" | "keywords" | "full" | "heavy";
 export type OpenRouterReasoningMode = "enabled_false" | "effort_none" | "off";
+export type PdfEngineMode = "auto" | "typst" | "playwright";
 
 export interface PublicSettings {
   has_openrouter_key: boolean;
@@ -601,6 +602,7 @@ export interface PublicSettings {
   TAILORING_MODEL: string;
   TAILORING_PROMPT_ID: ResumeMatcherPromptId;
   TAILORING_REASONING_MODE: OpenRouterReasoningMode;
+  PDF_ENGINE: PdfEngineMode;
   GMAIL_QUERY: string;
   SESSION_LOGS_ENABLED: boolean;
 }
@@ -656,6 +658,9 @@ export interface ServiceProbe {
 export interface NativeResumeEngineProbe extends ServiceProbe {
   mode?: string;
   renderer?: string;
+  pdf_engine?: PdfEngineMode | string;
+  typst_available?: boolean;
+  typst_bin?: string | null;
   master_slots?: string[];
   tailored_count?: number;
 }
@@ -1353,6 +1358,13 @@ export interface BackendSidecarStatus {
   managed: boolean;
   url: string;
   pid: number | null;
+}
+
+export interface TypstPdfStatus {
+  available: boolean;
+  engine: string;
+  version: string;
+  font_count: number;
 }
 
 // ---------------------------------------------------------------------------

@@ -51,8 +51,10 @@ from src.resume.engine.renderer import (
     get_template_presets,
     group_skills,
     normalize_template_settings,
+    render_cover_letter_html,
     render_swiss_single_html,
     resolve_pdf_options,
+    resolve_typst_pdf_bin,
 )
 from src.resume.engine.resume_preservation import (
     finalize_ai_resume,
@@ -166,8 +168,10 @@ __all__ = [
     "preserve_translated_facts",
     "protect_custom_sections",
     "remove_ai_phrases",
+    "render_cover_letter_html",
     "render_swiss_single_html",
     "resolve_pdf_options",
+    "resolve_typst_pdf_bin",
     "restore_original_dates",
     "resume_data_to_raw_text",
     "sanitize_cover_letter_text",

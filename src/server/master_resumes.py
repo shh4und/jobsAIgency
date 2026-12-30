@@ -682,7 +682,9 @@ async def render_master_resume_preview_pdf(
     )
     owns_renderer = pdf_renderer is None
     renderer = pdf_renderer or NativePdfRenderer(
-        chromium_executable_path=settings.CHROMIUM_EXECUTABLE_PATH
+        chromium_executable_path=settings.CHROMIUM_EXECUTABLE_PATH,
+        pdf_engine=getattr(settings, "PDF_ENGINE", "auto"),
+        typst_pdf_bin=getattr(settings, "TYPST_PDF_BIN", None),
     )
     try:
         return await renderer.render_resume_pdf_bytes(

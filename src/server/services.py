@@ -66,6 +66,7 @@ _EDITABLE_ENV_KEYS = frozenset(
         "TAILORING_MODEL",
         "TAILORING_PROMPT_ID",
         "TAILORING_REASONING_MODE",
+        "PDF_ENGINE",
         "GMAIL_QUERY",
         "SESSION_LOGS_ENABLED",
     }
@@ -1054,6 +1055,7 @@ def read_public_settings(settings: Settings) -> dict[str, Any]:
             or settings.OPENROUTER_PROXY_REASONING_MODE
             or "effort_none"
         ),
+        "PDF_ENGINE": getattr(settings, "PDF_ENGINE", "auto"),
         "GMAIL_QUERY": settings.GMAIL_QUERY,
         "SESSION_LOGS_ENABLED": settings.SESSION_LOGS_ENABLED,
     }
@@ -1262,12 +1264,24 @@ async def check_services_health(settings: Settings) -> dict[str, Any]:
                 tailored_count = len(repo.list_tailored_resumes(limit=10_000))
         except Exception as exc:
             logger.debug("falha ao inspecionar motor nativo em jobs.db: %s", exc)
+    from src.resume.engine.renderer import resolve_typst_pdf_bin
+
+    typst_bin = resolve_typst_pdf_bin(getattr(settings, "TYPST_PDF_BIN", None))
+    pdf_engine = getattr(settings, "PDF_ENGINE", "auto")
+    active_renderer = (
+        "typst_swiss_single"
+        if (pdf_engine == "typst" or (pdf_engine == "auto" and typst_bin is not None))
+        else "playwright_swiss_single"
+    )
     return {
         "native_resume_engine": {
             "url": "in-process://src.resume.engine",
             "healthy": True,
             "mode": "native",
-            "renderer": "playwright_swiss_single",
+            "renderer": active_renderer,
+            "pdf_engine": pdf_engine,
+            "typst_available": typst_bin is not None,
+            "typst_bin": str(typst_bin) if typst_bin is not None else None,
             "master_slots": master_slots,
             "tailored_count": tailored_count,
         }

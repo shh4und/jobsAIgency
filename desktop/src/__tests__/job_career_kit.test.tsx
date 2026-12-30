@@ -163,4 +163,44 @@ describe("JobCareerKitPanel (FUT-5)", () => {
     ).toBeTruthy();
     expect(screen.getByText("Kubernetes")).toBeTruthy();
   });
+
+  it("prefers local Typst PDF renderer when provided for Cover Letter export", async () => {
+    vi.spyOn(api, "getJobCareerKit").mockResolvedValue(
+      makeKit({
+        cover_letter: "Olá FinScale,\n\nCarta pronta para PDF.",
+        cover_letter_word_count: 6,
+      }),
+    );
+    const backendPdfSpy = vi.spyOn(api, "exportJobCoverLetterPdf");
+    const localPdfSpy = vi
+      .fn()
+      .mockResolvedValue(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]));
+
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:mock-cl-pdf");
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      render(
+        <JobCareerKitPanel
+          jobId="job-123"
+          company="FinScale"
+          onRenderCoverLetterPdfLocal={localPdfSpy}
+        />,
+      );
+
+      const pdfBtn = await screen.findByRole("button", { name: /^PDF$/i });
+      fireEvent.click(pdfBtn);
+
+      await waitFor(() => expect(localPdfSpy).toHaveBeenCalledTimes(1));
+      expect(backendPdfSpy).not.toHaveBeenCalled();
+      expect(
+        await screen.findByText(/PDF da carta exportado via Typst Rust/i),
+      ).toBeTruthy();
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
 });

@@ -217,6 +217,7 @@ const mockSettings: PublicSettings = {
   TAILORING_MODEL: "anthropic/claude-haiku-5.5",
   TAILORING_PROMPT_ID: "nudge",
   TAILORING_REASONING_MODE: "effort_none",
+  PDF_ENGINE: "auto",
   GMAIL_QUERY: "label:vagas is:unread",
   SESSION_LOGS_ENABLED: true,
 };

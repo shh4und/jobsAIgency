@@ -58,7 +58,9 @@ class NativeResumeEngine:
         self._openai_client = openai_client
         self._external_renderer = pdf_renderer is not None
         self._pdf_renderer = pdf_renderer or NativePdfRenderer(
-            chromium_executable_path=settings.CHROMIUM_EXECUTABLE_PATH
+            chromium_executable_path=settings.CHROMIUM_EXECUTABLE_PATH,
+            pdf_engine=getattr(settings, "PDF_ENGINE", "auto"),
+            typst_pdf_bin=getattr(settings, "TYPST_PDF_BIN", None),
         )
 
     async def aclose(self) -> None:

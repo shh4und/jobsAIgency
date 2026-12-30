@@ -39,7 +39,7 @@ import {
 } from "../components/StatusBadge";
 import { ApiError, api, getJobPdfUrl } from "../lib/api";
 import { parseJobError } from "../lib/errorParser";
-import { revealInFileManager } from "../lib/tauri";
+import { isTauri, renderCoverLetterPdfTypst, revealInFileManager } from "../lib/tauri";
 import {
   JOB_STATUSES,
   SOURCE_PLATFORMS,
@@ -2214,6 +2214,19 @@ export function JobsPage({
                 jobId={detail.id}
                 jobTitle={detail.title}
                 company={detail.company}
+                onRenderCoverLetterPdfLocal={
+                  isTauri()
+                    ? ({ coverLetter, kit }) =>
+                        renderCoverLetterPdfTypst({
+                          coverLetter,
+                          personalInfo: kit.personal_info,
+                          jobTitle: detail.title,
+                          company: detail.company,
+                          templateSettings: kit.template_settings,
+                          lang: kit.language,
+                        })
+                    : undefined
+                }
               />
 
               {/* Full raw_jd */}

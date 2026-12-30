@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../lib/api";
+import { isTauri, renderResumePdfTypst } from "../lib/tauri";
 import type {
   MasterResumeSlot,
   MasterResumeSlotId,
@@ -526,6 +527,7 @@ export function MasterResumeEditor({
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
+  const [pdfEngineBadge, setPdfEngineBadge] = useState<string | null>(null);
   const [previewHtml, setPreviewHtml] = useState<string>("");
   const [htmlLoading, setHtmlLoading] = useState(false);
   const [htmlError, setHtmlError] = useState<string | null>(null);
@@ -566,9 +568,11 @@ export function MasterResumeEditor({
     [],
   );
 
-  // Trigger live HTML or PDF preview with debounce
+  // Trigger live HTML or PDF preview with debounce (instant ~15ms via Typst Rust inside Tauri)
   useEffect(() => {
-    const debounceMs = previewMode === "html" ? 220 : 650;
+    const runningInTauri = isTauri();
+    const debounceMs =
+      previewMode === "html" ? 220 : runningInTauri ? 140 : 650;
     const timer = window.setTimeout(() => {
       previewAbortRef.current?.abort();
       const controller = new AbortController();
@@ -609,20 +613,43 @@ export function MasterResumeEditor({
       } else {
         setPdfLoading(true);
         setPdfError(null);
-        void api
-          .previewMasterResumePdf(
+        const renderPdf = async () => {
+          const started = performance.now();
+          if (runningInTauri) {
+            try {
+              const localBytes = await renderResumePdfTypst({
+                resumeData,
+                templateSettings,
+                lang: slot.slot,
+              });
+              if (localBytes && localBytes.byteLength > 0) {
+                const ms = Math.max(1, Math.round(performance.now() - started));
+                if (!controller.signal.aborted) {
+                  setPdfBytes(localBytes);
+                  setPdfEngineBadge(`Typst Rust · ${ms} ms`);
+                }
+                return;
+              }
+            } catch {
+              // Fallback transparente para o backend Python (/preview-pdf)
+            }
+          }
+          const bytes = await api.previewMasterResumePdf(
             slot.slot,
             {
               structured_data: resumeData,
               template_settings: templateSettings,
             },
             controller.signal,
-          )
-          .then((bytes) => {
-            if (!controller.signal.aborted) {
-              setPdfBytes(bytes);
-            }
-          })
+          );
+          const ms = Math.max(1, Math.round(performance.now() - started));
+          if (!controller.signal.aborted) {
+            setPdfBytes(bytes);
+            setPdfEngineBadge(`Backend · ${ms} ms`);
+          }
+        };
+
+        void renderPdf()
           .catch((err) => {
             if (controller.signal.aborted) return;
             setPdfError(
@@ -2961,6 +2988,11 @@ export function MasterResumeEditor({
             </div>
 
             <div className="flex items-center gap-1.5">
+              {previewMode === "pdf" && pdfEngineBadge && !pdfLoading && (
+                <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[0.65rem] text-ink-muted">
+                  {pdfEngineBadge}
+                </span>
+              )}
               {(pdfLoading || htmlLoading) && (
                 <span className="inline-flex items-center gap-1 text-[0.6875rem] text-ink-muted">
                   <Loader2 className="h-3 w-3 animate-spin text-accent" />

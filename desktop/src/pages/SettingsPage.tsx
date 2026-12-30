@@ -31,6 +31,7 @@ import type {
   EditableSettingsPatch,
   JevTriageMode,
   OpenRouterReasoningMode,
+  PdfEngineMode,
   PublicSettings,
   ResumeMatcherPromptId,
   ServicesHealth,
@@ -147,6 +148,7 @@ interface EnvFormDraft {
   TAILORING_MODEL: string;
   TAILORING_PROMPT_ID: ResumeMatcherPromptId;
   TAILORING_REASONING_MODE: OpenRouterReasoningMode;
+  PDF_ENGINE: PdfEngineMode;
   GMAIL_QUERY: string;
   SESSION_LOGS_ENABLED: boolean;
 }
@@ -188,6 +190,7 @@ function publicSettingsToDraft(s: PublicSettings): EnvFormDraft {
     TAILORING_MODEL: s.TAILORING_MODEL,
     TAILORING_PROMPT_ID: s.TAILORING_PROMPT_ID,
     TAILORING_REASONING_MODE: s.TAILORING_REASONING_MODE,
+    PDF_ENGINE: s.PDF_ENGINE ?? "auto",
     GMAIL_QUERY: s.GMAIL_QUERY,
     SESSION_LOGS_ENABLED: s.SESSION_LOGS_ENABLED,
   };
@@ -1025,7 +1028,11 @@ export function SettingsPage({
                   <div className="flex items-center gap-2">
                     <Server className="h-4 w-4 text-accent" />
                     <span className="text-xs font-semibold text-ink-primary">
-                      Tailoring OpenRouter Direto + PDF Playwright (swiss-single)
+                      Tailoring OpenRouter Direto + PDF{" "}
+                      {services?.native_resume_engine?.typst_available
+                        ? "Typst Rust (instantâneo)"
+                        : "Playwright"}{" "}
+                      (swiss-single)
                     </span>
                   </div>
                   <StatusPill
@@ -1612,6 +1619,32 @@ export function SettingsPage({
                           <option value="effort_none">effort_none</option>
                           <option value="enabled_false">enabled_false</option>
                           <option value="off">off</option>
+                        </Select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-ink-secondary">
+                          PDF_ENGINE
+                        </label>
+                        <Select
+                          value={envDraft.PDF_ENGINE}
+                          onChange={(e) =>
+                            setEnvField(
+                              "PDF_ENGINE",
+                              e.target.value as PdfEngineMode,
+                            )
+                          }
+                          className={`mt-1.5 ${inputBaseClass(envDirtySet.has("PDF_ENGINE"))}`}
+                        >
+                          <option value="auto">
+                            auto (Typst Rust ~20ms → fallback Playwright)
+                          </option>
+                          <option value="typst">
+                            typst (Rust embutido, sem Chromium)
+                          </option>
+                          <option value="playwright">
+                            playwright (Chromium headless HTML/CSS)
+                          </option>
                         </Select>
                       </div>
 
