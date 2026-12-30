@@ -43,6 +43,23 @@ _EDITABLE_ENV_KEYS = frozenset(
     {
         "OPENROUTER_API_KEY",
         "OPENROUTER_BASE_URL",
+        "LLM_PROVIDER",
+        "TRIAGE_PROVIDER",
+        "TAILORING_PROVIDER",
+        "MASTER_CV_PROVIDER",
+        "ONBOARDING_PROVIDER",
+        "CAREER_KIT_PROVIDER",
+        "CLI_LLM_CONCURRENCY",
+        "CLI_TRIAGE_CONCURRENCY",
+        "CLI_LLM_TIMEOUT_SECONDS",
+        "AGY_CLI_BIN",
+        "CLAUDE_CLI_BIN",
+        "CODEX_CLI_BIN",
+        "OPENCODE_CLI_BIN",
+        "AGY_CLI_MODEL",
+        "CLAUDE_CLI_MODEL",
+        "CODEX_CLI_MODEL",
+        "OPENCODE_CLI_MODEL",
         "TRIAGE_MODEL",
         "BROWSER_AGENT_MODEL",
         "BROWSER_AGENT_MODE",
@@ -1022,6 +1039,29 @@ def read_public_settings(settings: Settings) -> dict[str, Any]:
         "has_openrouter_key": bool(raw_key.strip()),
         "openrouter_api_key_masked": _mask_secret(raw_key),
         "OPENROUTER_BASE_URL": settings.OPENROUTER_BASE_URL,
+        "LLM_PROVIDER": getattr(settings, "LLM_PROVIDER", "openrouter"),
+        "TRIAGE_PROVIDER": getattr(settings, "TRIAGE_PROVIDER", None) or "",
+        "TAILORING_PROVIDER": getattr(settings, "TAILORING_PROVIDER", None) or "",
+        "MASTER_CV_PROVIDER": getattr(settings, "MASTER_CV_PROVIDER", None) or "",
+        "ONBOARDING_PROVIDER": getattr(settings, "ONBOARDING_PROVIDER", None) or "",
+        "CAREER_KIT_PROVIDER": getattr(settings, "CAREER_KIT_PROVIDER", None) or "",
+        "CLI_LLM_CONCURRENCY": int(getattr(settings, "CLI_LLM_CONCURRENCY", 2)),
+        "CLI_TRIAGE_CONCURRENCY": int(getattr(settings, "CLI_TRIAGE_CONCURRENCY", 2)),
+        "CLI_LLM_TIMEOUT_SECONDS": float(getattr(settings, "CLI_LLM_TIMEOUT_SECONDS", 180.0)),
+        "AGY_CLI_BIN": str(settings.AGY_CLI_BIN) if getattr(settings, "AGY_CLI_BIN", None) else "",
+        "CLAUDE_CLI_BIN": (
+            str(settings.CLAUDE_CLI_BIN) if getattr(settings, "CLAUDE_CLI_BIN", None) else ""
+        ),
+        "CODEX_CLI_BIN": (
+            str(settings.CODEX_CLI_BIN) if getattr(settings, "CODEX_CLI_BIN", None) else ""
+        ),
+        "OPENCODE_CLI_BIN": (
+            str(settings.OPENCODE_CLI_BIN) if getattr(settings, "OPENCODE_CLI_BIN", None) else ""
+        ),
+        "AGY_CLI_MODEL": getattr(settings, "AGY_CLI_MODEL", None) or "",
+        "CLAUDE_CLI_MODEL": getattr(settings, "CLAUDE_CLI_MODEL", None) or "",
+        "CODEX_CLI_MODEL": getattr(settings, "CODEX_CLI_MODEL", None) or "",
+        "OPENCODE_CLI_MODEL": getattr(settings, "OPENCODE_CLI_MODEL", None) or "",
         "TRIAGE_MODEL": settings.TRIAGE_MODEL,
         "BROWSER_AGENT_MODEL": settings.BROWSER_AGENT_MODEL,
         "BROWSER_AGENT_MODE": settings.BROWSER_AGENT_MODE,
@@ -1201,6 +1241,8 @@ def get_accounts_status(settings: Settings) -> dict[str, Any]:
         except Exception as exc:
             profile_error = str(exc)
 
+    from src.llm.transports import probe_cli_providers
+
     return {
         "openrouter": {
             "configured": bool(settings.OPENROUTER_API_KEY.get_secret_value().strip()),
@@ -1209,6 +1251,7 @@ def get_accounts_status(settings: Settings) -> dict[str, Any]:
             "browser_model": settings.BROWSER_AGENT_MODEL,
             "jev_enabled": settings.JEV_ENABLED,
         },
+        "llm_providers": probe_cli_providers(settings),
         "gmail": {
             "credentials_present": settings.GMAIL_CREDENTIALS_PATH.is_file(),
             "token_present": settings.GMAIL_TOKEN_PATH.is_file(),

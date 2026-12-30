@@ -8,6 +8,11 @@ from openai import AsyncOpenAI
 
 from src.config import Settings
 from src.db import JobRepository
+from src.llm.transports import (
+    LLMProviderNotConfiguredError,
+    LLMTransport,
+    validate_stage_provider_ready,
+)
 from src.onboarding.profile_extractor import (
     MAX_CONTEXT_DOCUMENTS,
     MAX_CONTEXT_TEXT_CHARS,
@@ -39,8 +44,10 @@ async def extract_onboarding_profile(
     context_uploads: list[tuple[str, bytes]] | None = None,
     context_text: str | None = None,
     model: str | None = None,
+    provider: str | None = None,
     reasoning_mode: str | None = None,
     openai_client: AsyncOpenAI | None = None,
+    llm_transport: LLMTransport | None = None,
 ) -> dict[str, Any]:
     """Extrai rascunho de ``perfil.json`` sem gravar em disco.
 
@@ -116,20 +123,33 @@ async def extract_onboarding_profile(
             )
         )
 
-    if openai_client is None and not settings.OPENROUTER_API_KEY.get_secret_value().strip():
-        raise ValueError(
-            "OPENROUTER_API_KEY não configurada. Configure a chave em Configurações antes de gerar o perfil."
-        )
+    if llm_transport is None:
+        try:
+            stage_cfg = validate_stage_provider_ready(
+                settings,
+                "onboarding-profile",
+                explicit_provider=provider,
+                explicit_model=model,
+                openai_client=openai_client,
+            )
+        except LLMProviderNotConfiguredError as exc:
+            raise ValueError(str(exc)) from exc
+    else:
+        stage_cfg = None
 
-    effective_model = (model or "").strip() or get_recommended_models(
-        settings, task="profile_extraction"
-    )["default_model"]
+    effective_model = (model or "").strip() or (
+        None
+        if (stage_cfg is not None and stage_cfg.is_cli)
+        else get_recommended_models(settings, task="profile_extraction")["default_model"]
+    )
 
     llm_client = NativeResumeLLMClient(
         settings,
         model=effective_model,
+        provider=provider,
         reasoning_mode=reasoning_mode,
         openai_client=openai_client,
+        transport=llm_transport,
         repository=repo,
         stage="onboarding-profile",
     )

@@ -6,6 +6,14 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from src.config import Settings
+from src.llm.transports import (
+    CLI_BINARY_NAMES,
+    CLI_DISPLAY_LABELS,
+    CLI_LLM_PROVIDERS,
+    LLMProvider,
+    probe_cli_providers,
+    resolve_stage_provider_and_model,
+)
 
 OnboardingModelTask = Literal[
     "resume_extraction",
@@ -27,12 +35,28 @@ VALID_ONBOARDING_MODEL_TASKS: frozenset[str] = frozenset(
     }
 )
 
-ModelTier = Literal["recommended", "balanced", "high_precision", "configured", "economic"]
+ModelTier = Literal[
+    "recommended",
+    "balanced",
+    "high_precision",
+    "configured",
+    "economic",
+    "cli_subscription",
+]
+
+_TASK_TO_STAGE: dict[str, str] = {
+    "resume_extraction": "master-cv",
+    "resume_translation": "master-cv",
+    "profile_extraction": "onboarding-profile",
+    "question_drafting": "onboarding-questions",
+    "cover_letter": "cover-letter",
+    "interview_prep": "interview-prep",
+}
 
 
 @dataclass(frozen=True, slots=True)
 class RecommendedModelPreset:
-    """Preset de modelo OpenRouter sugerido para uma tarefa específica."""
+    """Preset de modelo (OpenRouter ou CLI local) sugerido para uma tarefa específica."""
 
     id: str
     model: str
@@ -42,6 +66,7 @@ class RecommendedModelPreset:
     estimated_cost_usd: float | None
     is_default: bool = False
     supports_json_mode: bool = True
+    provider: LLMProvider = "openrouter"
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -53,6 +78,7 @@ class RecommendedModelPreset:
             "estimated_cost_usd": self.estimated_cost_usd,
             "is_default": self.is_default,
             "supports_json_mode": self.supports_json_mode,
+            "provider": self.provider,
         }
 
 
@@ -95,6 +121,7 @@ def _dedupe_presets(presets: list[RecommendedModelPreset]) -> list[RecommendedMo
             estimated_cost_usd=first.estimated_cost_usd,
             is_default=True,
             supports_json_mode=first.supports_json_mode,
+            provider=first.provider,
         )
     return unique
 
@@ -104,8 +131,11 @@ def get_recommended_models(
     *,
     task: str = "resume_extraction",
 ) -> dict[str, Any]:
-    """Retorna presets recomendados de modelos OpenRouter para ``task``."""
+    """Retorna presets recomendados de modelos OpenRouter e CLIs locais para ``task``."""
     normalized_task = normalize_model_task(task)
+    stage_name = _TASK_TO_STAGE.get(normalized_task, "master-cv")
+    stage_cfg = resolve_stage_provider_and_model(settings, stage_name)
+    cli_probe = probe_cli_providers(settings)
     tailoring_model = _configured_tailoring_model(settings)
     triage_model = _configured_triage_model(settings)
 
@@ -326,11 +356,66 @@ def get_recommended_models(
             )
         )
 
+    # Presets de CLIs locais instalados ou ativos na etapa (custo API = $0.0)
+    cli_presets: list[RecommendedModelPreset] = []
+    cli_providers_map = cli_probe.get("providers") or {}
+    for cli_prov in CLI_LLM_PROVIDERS:
+        info = cli_providers_map.get(cli_prov) or {}
+        is_active_stage_cli = stage_cfg.is_cli and stage_cfg.provider == cli_prov
+        if not info.get("available") and not is_active_stage_cli:
+            continue
+        cfg_model = info.get("configured_model")
+        spec = f"{cli_prov}:{cfg_model}" if cfg_model else cli_prov
+        cli_label = CLI_DISPLAY_LABELS.get(cli_prov, cli_prov)
+        cli_bin = CLI_BINARY_NAMES.get(cli_prov, cli_prov)
+        cli_presets.append(
+            RecommendedModelPreset(
+                id=f"cli_{cli_bin}",
+                model=spec,
+                label=(
+                    f"{cli_label} — Ativo (assinatura, $0 API)"
+                    if is_active_stage_cli
+                    else f"{cli_label} (assinatura, $0 API)"
+                ),
+                tier="cli_subscription",
+                description=(
+                    f"Executa localmente via `{cli_bin}` sem consumir créditos OpenRouter"
+                    + (f" (modelo: {cfg_model})." if cfg_model else " (modelo padrão do CLI).")
+                ),
+                estimated_cost_usd=0.0,
+                is_default=is_active_stage_cli,
+                supports_json_mode=normalized_task != "cover_letter",
+                provider=cli_prov,
+            )
+        )
+
+    if stage_cfg.is_cli:
+        # Quando a etapa está configurada para CLI, desmarca defaults OpenRouter e prioriza o CLI ativo
+        non_default_or = [
+            RecommendedModelPreset(
+                id=p.id,
+                model=p.model,
+                label=p.label,
+                tier=p.tier,
+                description=p.description,
+                estimated_cost_usd=p.estimated_cost_usd,
+                is_default=False,
+                supports_json_mode=p.supports_json_mode,
+                provider=p.provider,
+            )
+            for p in presets
+        ]
+        cli_presets.sort(key=lambda item: (0 if item.is_default else 1, item.id))
+        presets = cli_presets + non_default_or
+    else:
+        presets.extend(cli_presets)
+
     deduped = _dedupe_presets(presets)
     default_model = next((p.model for p in deduped if p.is_default), deduped[0].model)
 
     return {
         "task": normalized_task,
+        "active_provider": stage_cfg.provider,
         "default_model": default_model,
         "models": [p.as_dict() for p in deduped],
     }

@@ -55,6 +55,13 @@ from src.config import (
 )
 from src.db import JobRepository
 from src.llm.jev_client import JevClient
+from src.llm.transports import (
+    LLMTransport,
+    OpenRouterTransport,
+    create_llm_transport,
+    effective_triage_concurrency,
+    resolve_stage_provider_and_model,
+)
 from src.logging_utils import get_active_session
 
 logger = logging.getLogger(__name__)
@@ -1981,17 +1988,59 @@ class JobTriageClassifier:
         profile: CandidateProfile,
         *,
         client: AsyncOpenAI | None = None,
+        transport: LLMTransport | None = None,
         jev_client: Any | None = None,
     ) -> None:
         self._settings = settings
         self._profile = profile
         self._external_client = client is not None
-        self._client = client or AsyncOpenAI(
-            api_key=settings.OPENROUTER_API_KEY.get_secret_value(),
-            base_url=settings.OPENROUTER_BASE_URL,
-            timeout=60.0,
-            max_retries=0,
-        )
+        self._external_transport = transport is not None
+        if transport is not None:
+            self._transport: LLMTransport = transport
+            self._client: AsyncOpenAI | None = client
+        elif client is not None:
+            self._client = client
+            self._transport = OpenRouterTransport(
+                api_key=settings.OPENROUTER_API_KEY.get_secret_value(),
+                base_url=settings.OPENROUTER_BASE_URL,
+                model=settings.TRIAGE_MODEL,
+                reasoning_mode=str(
+                    getattr(settings, "TRIAGE_REASONING_MODE", "effort_none")
+                )
+                .strip()
+                .lower(),
+                timeout_seconds=60.0,
+                max_retries=0,
+                retry_transient=True,
+                openai_client=client,
+            )
+        else:
+            stage_cfg = resolve_stage_provider_and_model(settings, "triage")
+            if not stage_cfg.is_cli:
+                self._client = AsyncOpenAI(
+                    api_key=settings.OPENROUTER_API_KEY.get_secret_value(),
+                    base_url=settings.OPENROUTER_BASE_URL,
+                    timeout=60.0,
+                    max_retries=0,
+                )
+                self._transport = OpenRouterTransport(
+                    api_key=settings.OPENROUTER_API_KEY.get_secret_value(),
+                    base_url=settings.OPENROUTER_BASE_URL,
+                    model=stage_cfg.model or settings.TRIAGE_MODEL,
+                    reasoning_mode=stage_cfg.reasoning_mode,
+                    timeout_seconds=60.0,
+                    max_retries=0,
+                    retry_transient=True,
+                    openai_client=self._client,
+                )
+            else:
+                self._transport = create_llm_transport(
+                    settings,
+                    stage="triage",
+                    timeout_seconds=60.0,
+                    retry_transient=True,
+                )
+                self._client = None
         self._external_jev_client = jev_client is not None
         self._jev_client = self._resolve_jev_client(jev_client)
 
@@ -2001,8 +2050,14 @@ class JobTriageClassifier:
         if jev_client is not None:
             return jev_client
         # Preserva isolamento de testes legados que injetam apenas ``client=fake_client``
-        # sem mock de Jev, evitando chamadas de rede acidentais ao endpoint real.
-        if self._external_client:
+        # ou ``transport=fake_transport`` sem mock de Jev, evitando chamadas de rede acidentais.
+        if self._external_client or self._external_transport:
+            return None
+        # Em modo 100% CLI sem OPENROUTER_API_KEY, desativa Jev automaticamente.
+        if not (self._settings.OPENROUTER_API_KEY.get_secret_value() or "").strip():
+            logger.debug(
+                "Jev System 1 desativado automaticamente: OPENROUTER_API_KEY ausente (modo CLI)"
+            )
             return None
         return JevClient(self._settings)
 
@@ -2015,8 +2070,10 @@ class JobTriageClassifier:
 
     async def aclose(self) -> None:
         try:
-            if not self._external_client:
-                await self._client.close()
+            if not self._external_transport:
+                await self._transport.aclose()
+                if not self._external_client and self._client is not None:
+                    await self._client.close()
         finally:
             if (
                 not self._external_jev_client
@@ -2247,190 +2304,106 @@ class JobTriageClassifier:
             f"{jd_excerpt}"
         )
 
-        use_json_mode = True
-        reasoning_mode = (
-            str(getattr(self._settings, "TRIAGE_REASONING_MODE", "effort_none"))
-            .strip()
-            .lower()
-        )
-        use_reasoning_override = reasoning_mode in ("effort_none", "enabled_false")
         max_tokens = int(getattr(self._settings, "TRIAGE_MAX_TOKENS", 1600))
-        last_exc: Exception | None = None
-        for attempt in range(1, _MAX_LLM_ATTEMPTS + 1):
+        validated_holder: list[TriageResult] = []
+
+        def _validate_triage_payload(parsed: dict[str, Any]) -> dict[str, Any]:
+            if not parsed.get("title") and job.title:
+                parsed = {**parsed, "title": job.title}
+            validated = TriageResult.model_validate(parsed)
+            validated_holder.clear()
+            validated_holder.append(validated)
+            return parsed
+
+        res = await self._transport.complete_json(
+            prompt=user_payload,
+            system_prompt=system_prompt,
+            operation=f"triage:{job.id[:8]}",
+            json_schema=TriageResult.model_json_schema(),
+            max_tokens=max_tokens,
+            temperature=0.0,
+            response_validator=_validate_triage_payload,
+        )
+
+        if validated_holder:
+            validated = validated_holder[0]
+        else:
+            parsed = res.parsed_json if isinstance(res.parsed_json, dict) else _parse_llm_json(res.text)
+            if not parsed.get("title") and job.title:
+                parsed = {**parsed, "title": job.title}
+            validated = TriageResult.model_validate(parsed)
+
+        active_session = get_active_session()
+        session_id = active_session.session_id if active_session is not None else None
+        if res.generation_id:
+            source_key = f"triage:{res.generation_id}"
+        else:
+            source_key = f"triage:{session_id or 'nosession'}:{job.id}:attempt:1"
+
+        is_cli = self._transport.is_cli
+        effective_provider = res.provider or self._transport.provider or "openrouter"
+        effective_model = res.model or self._transport.model
+        effective_cost = (
+            0.0
+            if is_cli
+            else (
+                res.cost_usd
+                if res.cost_usd is not None and math.isfinite(res.cost_usd) and res.cost_usd > 0.0
+                else None
+            )
+        )
+        usage_dump = (
+            res.raw_metadata.get("usage")
+            if isinstance(res.raw_metadata, dict)
+            else None
+        )
+
+        log_extra: dict[str, Any] = {
+            "job_id": job.id,
+            "model": effective_model,
+            "provider": effective_provider,
+            "attempt": 1,
+            "latency_ms": res.latency_ms,
+            "usage": usage_dump,
+            "parsed": res.parsed_json,
+        }
+        if res.reasoning_tokens is not None:
+            log_extra["reasoning_tokens"] = res.reasoning_tokens
+        if effective_cost is not None:
+            log_extra["cost_usd"] = effective_cost
+            log_extra["source_key"] = source_key
+
+        logger.debug(
+            "triagem Stage 2 LLM resposta",
+            extra=log_extra,
+        )
+        should_persist_usage = is_cli or (effective_cost is not None and effective_cost > 0.0)
+        if (
+            should_persist_usage
+            and repository is not None
+            and hasattr(repository, "record_llm_usage")
+        ):
             try:
-                kwargs: dict[str, Any] = {
-                    "model": self._settings.TRIAGE_MODEL,
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_payload},
-                    ],
-                    "temperature": 0.0,
-                    "max_tokens": max_tokens,
-                }
-                if use_json_mode:
-                    kwargs["response_format"] = {"type": "json_object"}
-                extra_body: dict[str, Any] = {"usage": {"include": True}}
-                if use_reasoning_override:
-                    extra_body["reasoning"] = (
-                        {"enabled": False}
-                        if reasoning_mode == "enabled_false"
-                        else {"effort": "none"}
-                    )
-                kwargs["extra_body"] = extra_body
-
-                call_started = time.perf_counter()
-                completion = await self._client.chat.completions.create(**kwargs)
-                content = (completion.choices[0].message.content or "").strip()
-                if not content:
-                    raise ValueError("modelo retornou conteúdo vazio")
-                parsed = _parse_llm_json(content)
-                if not parsed.get("title") and job.title:
-                    parsed["title"] = job.title
-                validated = TriageResult.model_validate(parsed)
-                raw_usage = getattr(completion, "usage", None)
-                usage_dump = (
-                    raw_usage.model_dump()
-                    if hasattr(raw_usage, "model_dump")
-                    else (dict(raw_usage) if isinstance(raw_usage, dict) else None)
+                repository.record_llm_usage(
+                    session_id=session_id,
+                    stage="triage",
+                    event_name="triage_llm",
+                    job_id=job.id,
+                    model=effective_model,
+                    provider=effective_provider,
+                    input_tokens=res.input_tokens,
+                    output_tokens=res.output_tokens,
+                    cached_tokens=res.cached_tokens,
+                    cost_usd=0.0 if is_cli else float(effective_cost or 0.0),
+                    latency_ms=res.latency_ms,
+                    source_key=source_key,
                 )
-                latency_ms = round((time.perf_counter() - call_started) * 1000.0, 1)
-                cost_usd: float | None = None
-                input_tokens: int | None = None
-                output_tokens: int | None = None
-                cached_tokens: int | None = None
-                reasoning_tokens: int | None = None
-                if isinstance(usage_dump, dict):
-                    raw_cost = usage_dump.get("cost")
-                    if raw_cost is not None and not isinstance(raw_cost, bool):
-                        try:
-                            parsed_cost = float(raw_cost)
-                            if math.isfinite(parsed_cost) and parsed_cost > 0.0:
-                                cost_usd = parsed_cost
-                        except (TypeError, ValueError):
-                            cost_usd = None
-                    for key in ("prompt_tokens", "input_tokens"):
-                        val = usage_dump.get(key)
-                        if isinstance(val, int) and not isinstance(val, bool):
-                            input_tokens = val
-                            break
-                    for key in ("completion_tokens", "output_tokens"):
-                        val = usage_dump.get(key)
-                        if isinstance(val, int) and not isinstance(val, bool):
-                            output_tokens = val
-                            break
-                    raw_cached = usage_dump.get("cached_tokens")
-                    if raw_cached is None and isinstance(
-                        usage_dump.get("prompt_tokens_details"), dict
-                    ):
-                        raw_cached = usage_dump["prompt_tokens_details"].get("cached_tokens")
-                    if isinstance(raw_cached, int) and not isinstance(raw_cached, bool):
-                        cached_tokens = raw_cached
-                    raw_reasoning = usage_dump.get("reasoning_tokens")
-                    if raw_reasoning is None and isinstance(
-                        usage_dump.get("completion_tokens_details"), dict
-                    ):
-                        raw_reasoning = usage_dump["completion_tokens_details"].get(
-                            "reasoning_tokens"
-                        )
-                    if isinstance(raw_reasoning, int) and not isinstance(raw_reasoning, bool):
-                        reasoning_tokens = raw_reasoning
-
-                active_session = get_active_session()
-                session_id = active_session.session_id if active_session is not None else None
-                completion_id = getattr(completion, "id", None)
-                if isinstance(completion_id, str) and completion_id.strip():
-                    source_key = f"triage:{completion_id.strip()}"
-                else:
-                    source_key = f"triage:{session_id or 'nosession'}:{job.id}:attempt:{attempt}"
-
-                log_extra: dict[str, Any] = {
-                    "job_id": job.id,
-                    "model": self._settings.TRIAGE_MODEL,
-                    "attempt": attempt,
-                    "latency_ms": latency_ms,
-                    "usage": usage_dump,
-                    "parsed": parsed,
-                }
-                if reasoning_tokens is not None:
-                    log_extra["reasoning_tokens"] = reasoning_tokens
-                if cost_usd is not None and cost_usd > 0.0:
-                    log_extra["cost_usd"] = cost_usd
-                    log_extra["source_key"] = source_key
-
+            except Exception:
                 logger.debug(
-                    "triagem Stage 2 LLM resposta",
-                    extra=log_extra,
+                    "falha não-crítica ao registrar custo da triagem no repositório",
+                    exc_info=True,
                 )
-                if (
-                    cost_usd is not None
-                    and cost_usd > 0.0
-                    and repository is not None
-                    and hasattr(repository, "record_llm_usage")
-                ):
-                    try:
-                        repository.record_llm_usage(
-                            session_id=session_id,
-                            stage="triage",
-                            event_name="triage_llm",
-                            job_id=job.id,
-                            model=self._settings.TRIAGE_MODEL,
-                            provider="openrouter",
-                            input_tokens=input_tokens,
-                            output_tokens=output_tokens,
-                            cached_tokens=cached_tokens,
-                            cost_usd=cost_usd,
-                            latency_ms=latency_ms,
-                            source_key=source_key,
-                        )
-                    except Exception:
-                        logger.debug(
-                            "falha não-crítica ao registrar custo da triagem no repositório",
-                            exc_info=True,
-                        )
-                return validated
-            except BadRequestError as exc:
-                err_lower = str(exc).lower()
-                if use_reasoning_override and "reasoning" in err_lower:
-                    logger.debug(
-                        "provedor rejeitou extra_body.reasoning; repetindo sem override de reasoning"
-                    )
-                    use_reasoning_override = False
-                    last_exc = exc
-                    continue
-                if use_json_mode and "response_format" in err_lower:
-                    logger.debug("provedor rejeitou json_object; repetindo apenas via prompt")
-                    use_json_mode = False
-                    last_exc = exc
-                    continue
-                raise
-            except (
-                APITimeoutError,
-                APIConnectionError,
-                RateLimitError,
-                InternalServerError,
-                json.JSONDecodeError,
-                ValidationError,
-                ValueError,
-            ) as exc:
-                last_exc = exc
-                if attempt >= _MAX_LLM_ATTEMPTS:
-                    break
-                delay = 1.0 * (2 ** (attempt - 1))
-                logger.warning(
-                    "falha transitória na triagem LLM; tentando novamente",
-                    extra={
-                        "job_id": job.id,
-                        "attempt": attempt,
-                        "delay_s": delay,
-                        "error": str(exc)[:240],
-                    },
-                )
-                await asyncio.sleep(delay)
-            except APIStatusError:
-                raise
-
-        assert last_exc is not None
-        raise last_exc
+        return validated
 
     def _resolve_target_status(
         self, result: TriageResult, *, jev_only: bool = False
@@ -2745,13 +2718,13 @@ class JobTriageClassifier:
         job_id: str | None = None,
     ) -> TriageReport:
         started = time.perf_counter()
-        effective_concurrency = (
-            int(concurrency)
-            if concurrency is not None
-            else int(getattr(self._settings, "TRIAGE_CONCURRENCY", 4))
-        )
-        if effective_concurrency < 1:
+        if concurrency is not None and int(concurrency) < 1:
             raise ValueError("concurrency deve ser >= 1")
+        effective_concurrency = effective_triage_concurrency(
+            self._settings,
+            requested_concurrency=concurrency,
+            provider=self._transport.provider,
+        )
 
         jev_concurrency = int(getattr(self._settings, "JEV_CONCURRENCY", 8))
         if jev_concurrency < 1:
@@ -2803,11 +2776,12 @@ async def triage_fetched_jobs(
     concurrency: int | None = None,
     job_id: str | None = None,
     jev_client: Any | None = None,
+    transport: LLMTransport | None = None,
 ) -> TriageReport:
     """Entry-point funcional da Fase 2.2."""
     loaded_profile = profile or load_profile(settings.PROFILE_PATH)
     classifier = JobTriageClassifier(
-        settings, loaded_profile, jev_client=jev_client
+        settings, loaded_profile, transport=transport, jev_client=jev_client
     )
     try:
         return await classifier.run(

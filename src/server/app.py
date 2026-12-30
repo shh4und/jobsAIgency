@@ -408,18 +408,22 @@ def create_app(
         try:
             body = await _read_json_body(request)
             model = body.get("model")
+            provider = body.get("provider")
             language = body.get("language")
             custom_instructions = body.get("custom_instructions")
             injected_client = getattr(request.app.state, "career_kit_openai_client", None)
+            injected_transport = getattr(request.app.state, "career_kit_llm_transport", None)
             payload = await generate_job_cover_letter(
                 settings,
                 job_id,
                 model=str(model) if model is not None else None,
+                provider=str(provider) if provider is not None else None,
                 language=str(language) if language is not None else None,
                 custom_instructions=(
                     str(custom_instructions) if custom_instructions is not None else None
                 ),
                 openai_client=injected_client,
+                llm_transport=injected_transport,
             )
             event_hub.publish(
                 "db_updated",
@@ -502,14 +506,18 @@ def create_app(
         try:
             body = await _read_json_body(request)
             model = body.get("model")
+            provider = body.get("provider")
             language = body.get("language")
             injected_client = getattr(request.app.state, "career_kit_openai_client", None)
+            injected_transport = getattr(request.app.state, "career_kit_llm_transport", None)
             payload = await generate_job_interview_prep(
                 settings,
                 job_id,
                 model=str(model) if model is not None else None,
+                provider=str(provider) if provider is not None else None,
                 language=str(language) if language is not None else None,
                 openai_client=injected_client,
+                llm_transport=injected_transport,
             )
             event_hub.publish(
                 "db_updated",
@@ -949,6 +957,7 @@ def create_app(
         context_uploads: list[tuple[str, bytes]] = []
         context_text: str | None = None
         model: str | None = None
+        provider: str | None = None
         reasoning_mode: str | None = None
 
         form = None
@@ -977,6 +986,7 @@ def create_app(
                 if isinstance(raw_context_text, str) and raw_context_text.strip():
                     context_text = raw_context_text
                 model = _form_str("model")
+                provider = _form_str("provider")
                 reasoning_mode = _form_str("reasoning_mode")
 
                 resume_file = form.get("resume_file")
@@ -1028,6 +1038,9 @@ def create_app(
                 raw_model = body.get("model")
                 if isinstance(raw_model, str) and raw_model.strip():
                     model = raw_model.strip()
+                raw_provider = body.get("provider")
+                if isinstance(raw_provider, str) and raw_provider.strip():
+                    provider = raw_provider.strip()
                 raw_reasoning = body.get("reasoning_mode")
                 if isinstance(raw_reasoning, str) and raw_reasoning.strip():
                     reasoning_mode = raw_reasoning.strip()
@@ -1035,6 +1048,9 @@ def create_app(
             injected_client = getattr(
                 request.app.state, "onboarding_openai_client", None
             ) or getattr(request.app.state, "master_resume_openai_client", None)
+            injected_transport = getattr(
+                request.app.state, "onboarding_llm_transport", None
+            ) or getattr(request.app.state, "master_resume_llm_transport", None)
             with JobRepository(settings.DB_PATH) as repo:
                 result = await extract_onboarding_profile(
                     repo,
@@ -1045,8 +1061,10 @@ def create_app(
                     context_uploads=context_uploads,
                     context_text=context_text,
                     model=model,
+                    provider=provider,
                     reasoning_mode=reasoning_mode,
                     openai_client=injected_client,
+                    llm_transport=injected_transport,
                 )
             return JSONResponse(result, status_code=200)
         except ResumeIngestionError as exc:
@@ -1073,6 +1091,12 @@ def create_app(
             body = await _read_json_body(request)
             raw_model = body.get("model")
             model = str(raw_model).strip() if isinstance(raw_model, str) and raw_model.strip() else None
+            raw_provider = body.get("provider")
+            provider = (
+                str(raw_provider).strip()
+                if isinstance(raw_provider, str) and raw_provider.strip()
+                else None
+            )
             raw_reasoning = body.get("reasoning_mode")
             reasoning_mode = (
                 str(raw_reasoning).strip()
@@ -1080,14 +1104,17 @@ def create_app(
                 else None
             )
             injected_client = getattr(request.app.state, "master_resume_openai_client", None)
+            injected_transport = getattr(request.app.state, "master_resume_llm_transport", None)
             with JobRepository(settings.DB_PATH) as repo:
                 result = await extract_master_resume_slot(
                     repo,
                     settings,
                     slot=slot,
                     model=model,
+                    provider=provider,
                     reasoning_mode=reasoning_mode,
                     openai_client=injected_client,
+                    llm_transport=injected_transport,
                 )
             return JSONResponse(result, status_code=200)
         except MasterResumeConflictError as exc:
@@ -1108,6 +1135,12 @@ def create_app(
             body = await _read_json_body(request)
             raw_model = body.get("model")
             model = str(raw_model).strip() if isinstance(raw_model, str) and raw_model.strip() else None
+            raw_provider = body.get("provider")
+            provider = (
+                str(raw_provider).strip()
+                if isinstance(raw_provider, str) and raw_provider.strip()
+                else None
+            )
             raw_reasoning = body.get("reasoning_mode")
             reasoning_mode = (
                 str(raw_reasoning).strip()
@@ -1115,14 +1148,17 @@ def create_app(
                 else None
             )
             injected_client = getattr(request.app.state, "master_resume_openai_client", None)
+            injected_transport = getattr(request.app.state, "master_resume_llm_transport", None)
             with JobRepository(settings.DB_PATH) as repo:
                 result = await translate_master_resume_slot(
                     repo,
                     settings,
                     target_slot=slot,
                     model=model,
+                    provider=provider,
                     reasoning_mode=reasoning_mode,
                     openai_client=injected_client,
+                    llm_transport=injected_transport,
                 )
             return JSONResponse(result, status_code=200)
         except MasterResumeConflictError as exc:
@@ -1135,6 +1171,12 @@ def create_app(
                 f"Falha ao traduzir Master CV: {exc}",
                 status_code=502,
             )
+
+    async def llm_providers_status(_request: Request) -> JSONResponse:
+        from src.llm.transports import probe_cli_providers
+
+        settings = settings_provider()
+        return JSONResponse(probe_cli_providers(settings), status_code=200)
 
     async def master_resume_update(request: Request) -> JSONResponse:
         settings = settings_provider()
@@ -1373,6 +1415,7 @@ def create_app(
         ),
         Route("/api/config/settings", get_settings_endpoint, methods=["GET"]),
         Route("/api/config/settings", patch_settings_endpoint, methods=["PATCH"]),
+        Route("/api/llm/providers", llm_providers_status, methods=["GET"]),
         Route("/api/accounts/status", accounts_status, methods=["GET"]),
         Route("/api/services/status", services_status, methods=["GET"]),
         Route("/api/services/start", services_start, methods=["POST"]),

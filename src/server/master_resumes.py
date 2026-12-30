@@ -12,6 +12,11 @@ from pydantic import ValidationError
 
 from src.config import Settings
 from src.db import MASTER_RESUME_SLOTS, JobRepository
+from src.llm.transports import (
+    LLMProviderNotConfiguredError,
+    LLMTransport,
+    validate_stage_provider_ready,
+)
 from src.resume.engine.extractor import extract_master_resume
 from src.resume.engine.ingestion import (
     ALLOWED_RESUME_EXTENSIONS,
@@ -335,8 +340,10 @@ async def extract_master_resume_slot(
     *,
     slot: str,
     model: str | None = None,
+    provider: str | None = None,
     reasoning_mode: str | None = None,
     openai_client: AsyncOpenAI | None = None,
+    llm_transport: LLMTransport | None = None,
 ) -> dict[str, Any]:
     """Converte o ``raw_text`` do ``slot`` em ``ResumeData`` estruturado via LLM."""
     normalized = normalize_master_slot(slot)
@@ -349,20 +356,33 @@ async def extract_master_resume_slot(
             "para extração estruturada. Envie um arquivo ou cole o conteúdo primeiro."
         )
 
-    if openai_client is None and not settings.OPENROUTER_API_KEY.get_secret_value().strip():
-        raise ValueError(
-            "OPENROUTER_API_KEY não configurada. Configure a chave em Configurações antes de extrair."
-        )
+    if llm_transport is None:
+        try:
+            stage_cfg = validate_stage_provider_ready(
+                settings,
+                "master-cv",
+                explicit_provider=provider,
+                explicit_model=model,
+                openai_client=openai_client,
+            )
+        except LLMProviderNotConfiguredError as exc:
+            raise ValueError(str(exc)) from exc
+    else:
+        stage_cfg = None
 
-    effective_model = (model or "").strip() or get_recommended_models(
-        settings, task="resume_extraction"
-    )["default_model"]
+    effective_model = (model or "").strip() or (
+        None
+        if (stage_cfg is not None and stage_cfg.is_cli)
+        else get_recommended_models(settings, task="resume_extraction")["default_model"]
+    )
 
     llm_client = NativeResumeLLMClient(
         settings,
         model=effective_model,
+        provider=provider,
         reasoning_mode=reasoning_mode,
         openai_client=openai_client,
+        transport=llm_transport,
         repository=repo,
         stage="master-cv",
     )
@@ -418,8 +438,10 @@ async def translate_master_resume_slot(
     *,
     target_slot: str,
     model: str | None = None,
+    provider: str | None = None,
     reasoning_mode: str | None = None,
     openai_client: AsyncOpenAI | None = None,
+    llm_transport: LLMTransport | None = None,
 ) -> dict[str, Any]:
     """Gera o Master CV do ``target_slot`` traduzindo o outro slot já existente."""
     normalized_target = normalize_master_slot(target_slot)
@@ -435,16 +457,25 @@ async def translate_master_resume_slot(
             "para ser traduzido."
         )
 
-    if openai_client is None and not settings.OPENROUTER_API_KEY.get_secret_value().strip():
-        raise ValueError(
-            "OPENROUTER_API_KEY não configurada. Configure a chave em Configurações antes de traduzir."
-        )
+    if llm_transport is None:
+        try:
+            validate_stage_provider_ready(
+                settings,
+                "master-cv",
+                explicit_provider=provider,
+                explicit_model=model,
+                openai_client=openai_client,
+            )
+        except LLMProviderNotConfiguredError as exc:
+            raise ValueError(str(exc)) from exc
 
     llm_client = NativeResumeLLMClient(
         settings,
         model=model,
+        provider=provider,
         reasoning_mode=reasoning_mode,
         openai_client=openai_client,
+        transport=llm_transport,
         repository=repo,
         stage="master-cv",
     )

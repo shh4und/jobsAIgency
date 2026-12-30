@@ -32,6 +32,7 @@ from src.config import (
     load_profile,
 )
 from src.db import JobRepository
+from src.llm.transports import LLMTransport, resolve_stage_provider_and_model
 from src.resume.engine.language import detect_job_language
 from src.resume.engine.llm_client import NativeResumeLLMClient
 from src.resume.engine.renderer import DEFAULT_TEMPLATE_SETTINGS, NativePdfRenderer
@@ -50,12 +51,14 @@ class NativeResumeEngine:
         *,
         profile: CandidateProfile | None = None,
         openai_client: AsyncOpenAI | None = None,
+        llm_transport: LLMTransport | None = None,
         pdf_renderer: NativePdfRenderer | None = None,
     ) -> None:
         self._settings = settings
         self._profile = profile
         self._profile_loaded = profile is not None
         self._openai_client = openai_client
+        self._llm_transport = llm_transport
         self._external_renderer = pdf_renderer is not None
         self._pdf_renderer = pdf_renderer or NativePdfRenderer(
             chromium_executable_path=settings.CHROMIUM_EXECUTABLE_PATH,
@@ -157,6 +160,9 @@ class NativeResumeEngine:
         )
 
     def _effective_model(self) -> str:
+        cfg = resolve_stage_provider_and_model(self._settings, "build-cv")
+        if cfg.is_cli:
+            return cfg.model or cfg.display_model
         return (
             (getattr(self._settings, "TAILORING_MODEL", None) or "").strip()
             or (getattr(self._settings, "RESUMEMATCHER_MODEL", None) or "").strip()
@@ -216,15 +222,17 @@ class NativeResumeEngine:
         )
 
         prompt_id = self._effective_prompt_id()
-        model = self._effective_model()
+        stage_cfg = resolve_stage_provider_and_model(self._settings, "build-cv")
         llm_client = NativeResumeLLMClient(
             self._settings,
-            model=model,
+            model=None if stage_cfg.is_cli else self._effective_model(),
             openai_client=self._openai_client,
+            transport=self._llm_transport,
             repository=repository,
             job_id=job.id,
             stage="build-cv",
         )
+        model = llm_client.model
         try:
             tailor_res = await tailor_resume(
                 master_resume=master_data,

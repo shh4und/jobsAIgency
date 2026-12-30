@@ -10,6 +10,11 @@ from openai import AsyncOpenAI
 
 from src.config import Settings, load_profile
 from src.db import JobRepository
+from src.llm.transports import (
+    LLMProviderNotConfiguredError,
+    LLMTransport,
+    validate_stage_provider_ready,
+)
 from src.resume.engine.cover_letter import generate_cover_letter, sanitize_cover_letter_text
 from src.resume.engine.interview_prep import generate_interview_prep
 from src.resume.engine.language import detect_job_language
@@ -42,14 +47,28 @@ def _load_forbidden_skills(settings: Settings) -> tuple[str, ...]:
         return ()
 
 
-def _require_openrouter_key(settings: Settings, openai_client: AsyncOpenAI | None) -> None:
-    if openai_client is not None:
-        return
-    api_key = (settings.OPENROUTER_API_KEY.get_secret_value() or "").strip()
-    if not api_key:
-        raise CareerKitConflictError(
-            "OPENROUTER_API_KEY não configurada. Configure sua chave na aba Configurações antes de gerar."
+def _require_stage_provider_ready(
+    settings: Settings,
+    *,
+    stage: str,
+    provider: str | None,
+    model: str | None,
+    openai_client: AsyncOpenAI | None,
+    llm_transport: LLMTransport | None,
+) -> bool:
+    if llm_transport is not None:
+        return llm_transport.is_cli
+    try:
+        cfg = validate_stage_provider_ready(
+            settings,
+            stage,
+            explicit_provider=provider,
+            explicit_model=model,
+            openai_client=openai_client,
         )
+        return cfg.is_cli
+    except LLMProviderNotConfiguredError as exc:
+        raise CareerKitConflictError(str(exc)) from exc
 
 
 def _extract_missing_keywords(ats_details: Any) -> list[str]:
@@ -150,12 +169,21 @@ async def generate_job_cover_letter(
     job_id: str,
     *,
     model: str | None = None,
+    provider: str | None = None,
     language: str | None = None,
     custom_instructions: str | None = None,
     openai_client: AsyncOpenAI | None = None,
+    llm_transport: LLMTransport | None = None,
 ) -> dict[str, Any]:
     """Gera e persiste Cover Letter para ``job_id`` sobre ``(tailored_resume, raw_jd)``."""
-    _require_openrouter_key(settings, openai_client)
+    is_cli = _require_stage_provider_ready(
+        settings,
+        stage="cover-letter",
+        provider=provider,
+        model=model,
+        openai_client=openai_client,
+        llm_transport=llm_transport,
+    )
     with JobRepository(settings.DB_PATH) as repo:
         job = repo.get_job(job_id)
         if job is None:
@@ -178,13 +206,15 @@ async def generate_job_cover_letter(
             raw_jd=job.raw_jd,
         )
         recommended = get_recommended_models(settings, task="cover_letter")
-        effective_model = (model or "").strip() or recommended["default_model"]
+        effective_model = (model or "").strip() or (None if is_cli else recommended["default_model"])
         forbidden_skills = _load_forbidden_skills(settings)
 
         llm_client = NativeResumeLLMClient(
             settings,
             model=effective_model,
+            provider=provider,
             openai_client=openai_client,
+            transport=llm_transport,
             repository=repo,
             job_id=job.id,
             stage="cover-letter",
@@ -317,11 +347,20 @@ async def generate_job_interview_prep(
     job_id: str,
     *,
     model: str | None = None,
+    provider: str | None = None,
     language: str | None = None,
     openai_client: AsyncOpenAI | None = None,
+    llm_transport: LLMTransport | None = None,
 ) -> dict[str, Any]:
     """Gera e persiste Interview Prep estruturado para ``job_id`` sobre ``(tailored_resume, raw_jd)``."""
-    _require_openrouter_key(settings, openai_client)
+    is_cli = _require_stage_provider_ready(
+        settings,
+        stage="interview-prep",
+        provider=provider,
+        model=model,
+        openai_client=openai_client,
+        llm_transport=llm_transport,
+    )
     with JobRepository(settings.DB_PATH) as repo:
         job = repo.get_job(job_id)
         if job is None:
@@ -344,7 +383,7 @@ async def generate_job_interview_prep(
             raw_jd=job.raw_jd,
         )
         recommended = get_recommended_models(settings, task="interview_prep")
-        effective_model = (model or "").strip() or recommended["default_model"]
+        effective_model = (model or "").strip() or (None if is_cli else recommended["default_model"])
         forbidden_skills = _load_forbidden_skills(settings)
         missing_keywords = _extract_missing_keywords(
             tailored.get("ats_details") or job.ats_details
@@ -353,7 +392,9 @@ async def generate_job_interview_prep(
         llm_client = NativeResumeLLMClient(
             settings,
             model=effective_model,
+            provider=provider,
             openai_client=openai_client,
+            transport=llm_transport,
             repository=repo,
             job_id=job.id,
             stage="interview-prep",
