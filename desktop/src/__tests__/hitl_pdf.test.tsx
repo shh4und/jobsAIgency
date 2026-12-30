@@ -160,6 +160,71 @@ describe("PdfViewer fit-width & custom zoom", () => {
     expect(viewer.getAttribute("data-zoom-mode")).toBe("fit-width");
     expect(viewer.getAttribute("data-scale")).toBe("0.80");
   });
+
+  it("double-buffers pdfBytes updates without blanking existing canvases or flashing loading", async () => {
+    const firstBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x31]);
+    const secondBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x32]);
+
+    let resolveSecondDoc!: (doc: unknown) => void;
+    const secondDocPromise = new Promise((resolve) => {
+      resolveSecondDoc = resolve;
+    });
+
+    pdfjsMock.getDocument
+      .mockImplementationOnce(() => ({
+        promise: Promise.resolve({
+          numPages: 1,
+          getPage: vi.fn(async () => ({
+            getViewport: ({ scale }: { scale: number }) => ({
+              width: 595 * scale,
+              height: 842 * scale,
+            }),
+            render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+          })),
+        }),
+        destroy: vi.fn(async () => undefined),
+      }))
+      .mockImplementationOnce(() => ({
+        promise: secondDocPromise as never,
+        destroy: vi.fn(async () => undefined),
+      }));
+
+    const { rerender, container } = render(<PdfViewer pdfBytes={firstBytes} />);
+
+    await waitFor(() => {
+      expect(container.querySelectorAll("canvas").length).toBe(1);
+    });
+    const firstCanvas = container.querySelector("canvas");
+    expect(screen.queryByText("Renderizando PDF...")).toBeNull();
+
+    // Update pdfBytes while second document is still loading
+    rerender(<PdfViewer pdfBytes={secondBytes} />);
+
+    // Existing canvas stays mounted and no loading overlay flashes
+    expect(container.querySelectorAll("canvas").length).toBe(1);
+    expect(container.querySelector("canvas")).toBe(firstCanvas);
+    expect(screen.queryByText("Renderizando PDF...")).toBeNull();
+
+    // Resolve second document (2 pages) and verify atomic canvas swap
+    await act(async () => {
+      resolveSecondDoc({
+        numPages: 2,
+        getPage: vi.fn(async () => ({
+          getViewport: ({ scale }: { scale: number }) => ({
+            width: 595 * scale,
+            height: 842 * scale,
+          }),
+          render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+        })),
+      });
+    });
+
+    await waitFor(() => {
+      expect(container.querySelectorAll("canvas").length).toBe(2);
+      expect(screen.getByText("2 páginas")).toBeTruthy();
+    });
+    expect(screen.queryByText("Renderizando PDF...")).toBeNull();
+  });
 });
 
 describe("HitlReviewPage compact reason banner & workspace modes", () => {

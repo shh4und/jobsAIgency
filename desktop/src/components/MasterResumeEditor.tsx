@@ -4,7 +4,6 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
-  Braces,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -12,21 +11,32 @@ import {
   Download,
   Eye,
   EyeOff,
-  FileCode2,
   FileText,
+  FolderOpen,
   GripVertical,
   Loader2,
   Palette,
   Plus,
   RefreshCw,
-  RotateCcw,
   Save,
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { ApiError, api } from "../lib/api";
-import { isTauri, renderResumePdfTypst } from "../lib/tauri";
+import {
+  isTauri,
+  renderResumePdfTypst,
+  revealInFileManager,
+  savePdfFile,
+} from "../lib/tauri";
 import type {
   MasterResumeSlot,
   MasterResumeSlotId,
@@ -45,14 +55,14 @@ import type {
   TemplatePreset,
 } from "../lib/types";
 import { PdfViewer } from "./PdfViewer";
+import { Select } from "./Select";
 
-type EditorLeftTab = "visual" | "template" | "json";
-type PreviewPaneMode = "pdf" | "html";
+type EditorLeftTab = "visual" | "template";
 
 export const FALLBACK_DEFAULT_TEMPLATE_SETTINGS: ResumeTemplateSettings = {
   template: "swiss-single",
   pageSize: "A4",
-  margins: { top: 8, bottom: 8, left: 8, right: 8 },
+  margins: { top: 10, bottom: 10, left: 10, right: 10 },
   spacing: { section: 3, item: 2, lineHeight: 3 },
   fontSize: {
     base: 2,
@@ -60,13 +70,13 @@ export const FALLBACK_DEFAULT_TEMPLATE_SETTINGS: ResumeTemplateSettings = {
     headerFont: "serif",
     bodyFont: "sans-serif",
   },
-  compactMode: true,
+  compactMode: false,
   showContactIcons: true,
-  accentColor: "blue",
-  linkStyle: "chip",
+  accentColor: "neutral",
+  linkStyle: "url",
   listStyle: {
-    skills: "comma",
-    languages: "comma",
+    skills: "pills",
+    languages: "pills",
     certifications: "pills",
     awards: "pills",
   },
@@ -75,28 +85,18 @@ export const FALLBACK_DEFAULT_TEMPLATE_SETTINGS: ResumeTemplateSettings = {
 
 export const FALLBACK_TEMPLATE_PRESETS: TemplatePreset[] = [
   {
-    id: "compact_one_page",
-    label: "Compacto 1 Página",
-    description:
-      "Densidade máxima (margens 8mm, fonte 11px, modo compacto) com títulos serifados, corpo sans-serif e links em chip azul.",
+    id: "default",
+    label: "Padrão",
+    description: "",
     is_default: true,
     settings: {
       ...FALLBACK_DEFAULT_TEMPLATE_SETTINGS,
-      spacing: { section: 2, item: 2, lineHeight: 2 },
-      fontSize: {
-        base: 1,
-        headerScale: 2,
-        headerFont: "serif",
-        bodyFont: "sans-serif",
-      },
-      compactMode: true,
     },
   },
   {
     id: "classic_swiss",
     label: "Clássico Suíço",
-    description:
-      "Editorial amplo 100% serifado (margens 14mm, fonte 13.5px, espaçamento confortável e links discretos) para 1 a 2 páginas.",
+    description: "",
     is_default: false,
     settings: {
       ...FALLBACK_DEFAULT_TEMPLATE_SETTINGS,
@@ -110,6 +110,7 @@ export const FALLBACK_TEMPLATE_PRESETS: TemplatePreset[] = [
       },
       compactMode: false,
       showContactIcons: false,
+      accentColor: "neutral",
       linkStyle: "text",
       listStyle: {
         skills: "comma",
@@ -122,8 +123,7 @@ export const FALLBACK_TEMPLATE_PRESETS: TemplatePreset[] = [
   {
     id: "modern_sans",
     label: "Moderno Sans",
-    description:
-      "Visual técnico contemporâneo 100% sans-serif com skills em pílulas, URLs diretas e destaque em verde esmeralda.",
+    description: "",
     is_default: false,
     settings: {
       ...FALLBACK_DEFAULT_TEMPLATE_SETTINGS,
@@ -141,7 +141,7 @@ export const FALLBACK_TEMPLATE_PRESETS: TemplatePreset[] = [
       linkStyle: "url",
       listStyle: {
         skills: "pills",
-        languages: "comma",
+        languages: "pills",
         certifications: "pills",
         awards: "pills",
       },
@@ -401,7 +401,9 @@ function coerceTemplateSettings(
   const fontOr = (v: unknown, def: ResumeFontFamily): ResumeFontFamily =>
     v === "serif" || v === "sans-serif" || v === "mono" ? v : def;
   const accentOr = (v: unknown, def: ResumeAccentColor): ResumeAccentColor =>
-    v === "blue" || v === "green" || v === "orange" || v === "red" ? v : def;
+    v === "blue" || v === "green" || v === "orange" || v === "red" || v === "neutral"
+      ? v
+      : def;
   const linkOr = (v: unknown, def: ResumeLinkStyle): ResumeLinkStyle =>
     v === "chip" || v === "url" || v === "text" ? v : def;
   const listOr = (v: unknown, def: ResumeListStyleMode): ResumeListStyleMode =>
@@ -497,6 +499,7 @@ const ACCENT_SWATCHES: Array<{
   label: string;
   hex: string;
 }> = [
+  { id: "neutral", label: "Neutro", hex: "#1F2937" },
   { id: "blue", label: "Azul", hex: "#1D4ED8" },
   { id: "green", label: "Verde", hex: "#15803D" },
   { id: "orange", label: "Laranja", hex: "#EA580C" },
@@ -530,14 +533,29 @@ interface MasterResumeEditorProps {
 export function MasterResumeEditor({
   slot,
   templatePresets,
-  defaultTemplateSettings,
+  defaultTemplateSettings: _defaultTemplateSettings,
   onClose,
   onSaved,
 }: MasterResumeEditorProps) {
-  const effectivePresets =
-    templatePresets.length > 0 ? templatePresets : FALLBACK_TEMPLATE_PRESETS;
-  const effectiveDefaultSettings =
-    defaultTemplateSettings || FALLBACK_DEFAULT_TEMPLATE_SETTINGS;
+  const effectiveDefaultSettings = FALLBACK_DEFAULT_TEMPLATE_SETTINGS;
+  const effectivePresets = useMemo<TemplatePreset[]>(() => {
+    const defaultPreset: TemplatePreset = {
+      id: "default",
+      label: "Padrão",
+      description: "",
+      is_default: true,
+      settings: { ...effectiveDefaultSettings },
+    };
+    const others = (
+      templatePresets.length > 0 ? templatePresets : FALLBACK_TEMPLATE_PRESETS
+    ).filter(
+      (p) =>
+        !p.is_default &&
+        p.id !== "default" &&
+        p.id !== "compact_one_page",
+    );
+    return [defaultPreset, ...others];
+  }, [templatePresets, effectiveDefaultSettings]);
 
   const [title, setTitle] = useState(slot.title ?? slot.label);
   const [resumeData, setResumeData] = useState<ResumeDataModel>(() =>
@@ -549,50 +567,155 @@ export function MasterResumeEditor({
     );
   const [slotStatus, setSlotStatus] = useState(slot.status);
   const [leftTab, setLeftTab] = useState<EditorLeftTab>("visual");
-  const [previewMode, setPreviewMode] = useState<PreviewPaneMode>("pdf");
   const [isDirty, setIsDirty] = useState(false);
-
-  // JSON tab state
-  const [jsonText, setJsonText] = useState(() =>
-    JSON.stringify(coerceResumeData(slot.structured_data, slot.slot), null, 2),
-  );
-  const [jsonError, setJsonError] = useState<string | null>(null);
 
   // Collapsible sections state
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
 
-  // Drag-and-drop state
-  const [dragSectionKey, setDragSectionKey] = useState<string | null>(null);
-  const [dragOverSectionKey, setDragOverSectionKey] = useState<string | null>(null);
-  const [dragItem, setDragItem] = useState<{
+  // Pointer-based drag-and-drop state (works reliably in Tauri/WebKitGTK without broken HTML5 ghosts)
+  const [pointerDrag, setPointerDrag] = useState<{
     group: string;
-    index: number;
+    fromIndex: number;
+    overIndex: number;
   } | null>(null);
-  const [dragOverItem, setDragOverItem] = useState<{
+  const pointerDragRef = useRef<{
     group: string;
-    index: number;
+    fromIndex: number;
+    overIndex: number;
+    onCommit: (from: number, to: number) => void;
   } | null>(null);
+  const leftScrollRef = useRef<HTMLDivElement | null>(null);
 
-  // Live Preview state (PDF & HTML)
+  const startPointerDrag = useCallback(
+    (
+      event: ReactPointerEvent<HTMLElement>,
+      group: string,
+      fromIndex: number,
+      onCommit: (from: number, to: number) => void,
+    ) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+
+      pointerDragRef.current = {
+        group,
+        fromIndex,
+        overIndex: fromIndex,
+        onCommit,
+      };
+      setPointerDrag({ group, fromIndex, overIndex: fromIndex });
+      document.body.style.userSelect = "none";
+      document.body.style.cursor = "grabbing";
+
+      const safeGroup = group.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+
+      const handleMove = (moveEvent: PointerEvent) => {
+        const active = pointerDragRef.current;
+        if (!active) return;
+
+        // Auto-scroll left editor container when dragging near top/bottom edge
+        const host = leftScrollRef.current;
+        if (host) {
+          const hostRect = host.getBoundingClientRect();
+          const edge = 48;
+          if (moveEvent.clientY < hostRect.top + edge) {
+            host.scrollTop -= 14;
+          } else if (moveEvent.clientY > hostRect.bottom - edge) {
+            host.scrollTop += 14;
+          }
+        }
+
+        const nodes = Array.from(
+          document.querySelectorAll<HTMLElement>(
+            `[data-dnd-group="${safeGroup}"]`,
+          ),
+        );
+        if (nodes.length === 0) return;
+
+        let targetIdx = active.overIndex;
+        for (const node of nodes) {
+          const rawIdx = Number(node.dataset.dndIndex);
+          if (!Number.isFinite(rawIdx)) continue;
+          const rect = node.getBoundingClientRect();
+          if (moveEvent.clientY >= rect.top && moveEvent.clientY <= rect.bottom) {
+            targetIdx = rawIdx;
+            break;
+          }
+          if (moveEvent.clientY < rect.top + rect.height / 2) {
+            targetIdx = rawIdx;
+            break;
+          }
+          targetIdx = rawIdx;
+        }
+
+        if (targetIdx !== active.overIndex) {
+          active.overIndex = targetIdx;
+          setPointerDrag({
+            group: active.group,
+            fromIndex: active.fromIndex,
+            overIndex: targetIdx,
+          });
+        }
+      };
+
+      const finish = (commit: boolean) => {
+        window.removeEventListener("pointermove", handleMove);
+        window.removeEventListener("pointerup", handleUp);
+        window.removeEventListener("pointercancel", handleCancel);
+        document.body.style.userSelect = "";
+        document.body.style.cursor = "";
+
+        const active = pointerDragRef.current;
+        pointerDragRef.current = null;
+        setPointerDrag(null);
+
+        if (commit && active && active.overIndex !== active.fromIndex) {
+          active.onCommit(active.fromIndex, active.overIndex);
+        }
+      };
+
+      const handleUp = () => finish(true);
+      const handleCancel = () => finish(false);
+
+      window.addEventListener("pointermove", handleMove);
+      window.addEventListener("pointerup", handleUp);
+      window.addEventListener("pointercancel", handleCancel);
+    },
+    [],
+  );
+
+  // Live Preview state (PDF)
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
-  const [pdfEngineBadge, setPdfEngineBadge] = useState<string | null>(null);
-  const [previewHtml, setPreviewHtml] = useState<string>("");
-  const [htmlLoading, setHtmlLoading] = useState(false);
-  const [htmlError, setHtmlError] = useState<string | null>(null);
   const [previewNonce, setPreviewNonce] = useState(0);
 
-  // Save state
+  // Save & download state
   const [saving, setSaving] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<{
     kind: "ok" | "error";
     text: string;
+    savedPath?: string | null;
   } | null>(null);
 
   const previewAbortRef = useRef<AbortController | null>(null);
   const previewSeqRef = useRef(0);
+  const prevTemplateSettingsRef = useRef(templateSettings);
   const [pdfEnginePref, setPdfEnginePref] = useState<"auto" | "typst" | "playwright">("auto");
+  const [showBusyIndicator, setShowBusyIndicator] = useState(false);
+
+  // Avoid flashing "Atualizando..." on fast (~15-40ms) Typst Rust renders
+  useEffect(() => {
+    if (!pdfLoading) {
+      setShowBusyIndicator(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setShowBusyIndicator(true);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [pdfLoading]);
 
   useEffect(() => {
     if (typeof api?.getSettings !== "function") return;
@@ -612,14 +735,6 @@ export function MasterResumeEditor({
     };
   }, []);
 
-  // Keep JSON textarea synced when entering JSON tab
-  useEffect(() => {
-    if (leftTab === "json") {
-      setJsonText(JSON.stringify(resumeData, null, 2));
-      setJsonError(null);
-    }
-  }, [leftTab, resumeData]);
-
   const updateResume = useCallback(
     (updater: (prev: ResumeDataModel) => ResumeDataModel) => {
       setResumeData((prev) => updater(prev));
@@ -638,11 +753,12 @@ export function MasterResumeEditor({
     [],
   );
 
-  // Trigger live HTML or PDF preview with debounce (instant ~15ms via Typst Rust inside Tauri)
+  // Trigger live PDF preview with debounce (instant ~15ms via Typst Rust inside Tauri)
   useEffect(() => {
+    const templateChanged = prevTemplateSettingsRef.current !== templateSettings;
+    prevTemplateSettingsRef.current = templateSettings;
     const useTauriTypst = isTauri() && pdfEnginePref !== "playwright";
-    const debounceMs =
-      previewMode === "html" ? 200 : useTauriTypst ? 110 : 550;
+    const debounceMs = useTauriTypst ? (templateChanged ? 35 : 140) : 550;
     const seq = ++previewSeqRef.current;
 
     const timer = window.setTimeout(() => {
@@ -650,105 +766,61 @@ export function MasterResumeEditor({
       const controller = new AbortController();
       previewAbortRef.current = controller;
 
-      if (previewMode === "html") {
-        setHtmlLoading(true);
-        setHtmlError(null);
-        void api
-          .previewMasterResumeHtml(
-            slot.slot,
-            {
-              structured_data: resumeData,
-              template_settings: templateSettings,
-            },
-            controller.signal,
-          )
-          .then((res) => {
-            if (!controller.signal.aborted && seq === previewSeqRef.current) {
-              setPreviewHtml(res.html);
-            }
-          })
-          .catch((err) => {
-            if (controller.signal.aborted || seq !== previewSeqRef.current) return;
-            setHtmlError(
-              err instanceof ApiError
-                ? err.message
-                : err instanceof Error
-                  ? err.message
-                  : "Falha ao renderizar preview HTML.",
-            );
-          })
-          .finally(() => {
-            if (!controller.signal.aborted && seq === previewSeqRef.current) {
-              setHtmlLoading(false);
-            }
-          });
-      } else {
-        setPdfLoading(true);
-        setPdfError(null);
-        const renderPdf = async () => {
-          const started = performance.now();
-          if (useTauriTypst) {
-            try {
-              const localBytes = await renderResumePdfTypst({
-                resumeData,
-                templateSettings,
-                lang: slot.slot,
-              });
-              if (localBytes && localBytes.byteLength > 0) {
-                const ms = Math.max(1, Math.round(performance.now() - started));
-                if (!controller.signal.aborted && seq === previewSeqRef.current) {
-                  setPdfBytes(localBytes);
-                  setPdfEngineBadge(`Typst Rust · ${ms} ms`);
-                }
-                return;
+      setPdfLoading(true);
+      setPdfError(null);
+      const renderPdf = async () => {
+        if (useTauriTypst) {
+          try {
+            const localBytes = await renderResumePdfTypst({
+              resumeData,
+              templateSettings,
+              lang: slot.slot,
+            });
+            if (localBytes && localBytes.byteLength > 0) {
+              if (!controller.signal.aborted && seq === previewSeqRef.current) {
+                setPdfBytes(localBytes);
               }
-            } catch {
-              // Fallback transparente para o backend Python (/preview-pdf)
+              return;
             }
+          } catch {
+            // Fallback transparente para o backend Python (/preview-pdf)
           }
-          const bytes = await api.previewMasterResumePdf(
-            slot.slot,
-            {
-              structured_data: resumeData,
-              template_settings: templateSettings,
-            },
-            controller.signal,
-          );
-          const ms = Math.max(1, Math.round(performance.now() - started));
-          if (!controller.signal.aborted && seq === previewSeqRef.current) {
-            setPdfBytes(bytes);
-            setPdfEngineBadge(
-              pdfEnginePref === "playwright"
-                ? `Playwright · ${ms} ms`
-                : `Backend · ${ms} ms`,
-            );
-          }
-        };
+        }
+        const bytes = await api.previewMasterResumePdf(
+          slot.slot,
+          {
+            structured_data: resumeData,
+            template_settings: templateSettings,
+          },
+          controller.signal,
+        );
+        if (!controller.signal.aborted && seq === previewSeqRef.current) {
+          setPdfBytes(bytes);
+        }
+      };
 
-        void renderPdf()
-          .catch((err) => {
-            if (controller.signal.aborted || seq !== previewSeqRef.current) return;
-            setPdfError(
-              err instanceof ApiError
+      void renderPdf()
+        .catch((err) => {
+          if (controller.signal.aborted || seq !== previewSeqRef.current) return;
+          setPdfError(
+            err instanceof ApiError
+              ? err.message
+              : err instanceof Error
                 ? err.message
-                : err instanceof Error
-                  ? err.message
-                  : "Falha ao gerar preview PDF.",
-            );
-          })
-          .finally(() => {
-            if (!controller.signal.aborted && seq === previewSeqRef.current) {
-              setPdfLoading(false);
-            }
-          });
-      }
+                : "Falha ao gerar preview PDF.",
+          );
+        })
+        .finally(() => {
+          if (!controller.signal.aborted && seq === previewSeqRef.current) {
+            setPdfLoading(false);
+          }
+        });
     }, debounceMs);
 
     return () => {
       window.clearTimeout(timer);
     };
   }, [
-    previewMode,
     resumeData,
     templateSettings,
     slot.slot,
@@ -821,28 +893,6 @@ export function MasterResumeEditor({
     setCollapsedSections((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
-  const handleApplyJson = useCallback(() => {
-    try {
-      const parsed = JSON.parse(jsonText);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        setJsonError("O JSON deve ser um objeto ResumeData válido.");
-        return;
-      }
-      const next = coerceResumeData(parsed as Record<string, unknown>, slot.slot);
-      setResumeData(next);
-      setJsonError(null);
-      setIsDirty(true);
-      setSaveFeedback({
-        kind: "ok",
-        text: "JSON aplicado ao editor visual e ao preview.",
-      });
-    } catch (err) {
-      setJsonError(
-        err instanceof Error ? err.message : "Erro de sintaxe no JSON.",
-      );
-    }
-  }, [jsonText, slot.slot]);
-
   const handleSave = useCallback(
     async (markReady: boolean) => {
       setSaving(true);
@@ -880,18 +930,31 @@ export function MasterResumeEditor({
     [onSaved, resumeData, slot.label, slot.slot, templateSettings, title],
   );
 
-  const handleDownloadPdf = useCallback(() => {
+  const handleDownloadPdf = useCallback(async () => {
     if (!pdfBytes) return;
-    const blob = new Blob([pdfBytes.slice()], { type: "application/pdf" });
-    const objectUrl = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = objectUrl;
-    link.download = `master_${slot.slot}.pdf`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-  }, [pdfBytes, slot.slot]);
+    setDownloadingPdf(true);
+    try {
+      const baseName = title.trim() || `master_${slot.slot}`;
+      const result = await savePdfFile(pdfBytes, baseName);
+      setSaveFeedback({
+        kind: "ok",
+        text: result.savedPath
+          ? `PDF salvo em ${result.savedPath}`
+          : `Download iniciado: ${result.filename}`,
+        savedPath: result.savedPath,
+      });
+    } catch (err) {
+      setSaveFeedback({
+        kind: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Não foi possível salvar o arquivo PDF.",
+      });
+    } finally {
+      setDownloadingPdf(false);
+    }
+  }, [pdfBytes, slot.slot, title]);
 
   const uniformMarginValue = useMemo(() => {
     const { top, bottom, left, right } = templateSettings.margins;
@@ -927,49 +990,42 @@ export function MasterResumeEditor({
           <div className="space-y-3">
             {resumeData.workExperience.map((exp, expIdx) => {
               const group = "workExperience";
+              const isDragging =
+                pointerDrag?.group === group && pointerDrag.fromIndex === expIdx;
               const isOver =
-                dragOverItem?.group === group && dragOverItem.index === expIdx;
+                pointerDrag?.group === group &&
+                pointerDrag.overIndex === expIdx &&
+                pointerDrag.fromIndex !== expIdx;
               return (
                 <div
                   key={`exp-${exp.id}-${expIdx}`}
-                  draggable
-                  onDragStart={(e) => {
-                    e.stopPropagation();
-                    setDragItem({ group, index: expIdx });
-                    e.dataTransfer.effectAllowed = "move";
-                  }}
-                  onDragOver={(e) => {
-                    if (dragItem?.group !== group) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setDragOverItem({ group, index: expIdx });
-                  }}
-                  onDrop={(e) => {
-                    if (dragItem?.group !== group) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    updateResume((prev) => ({
-                      ...prev,
-                      workExperience: reorderList(
-                        prev.workExperience,
-                        dragItem.index,
-                        expIdx,
-                      ),
-                    }));
-                    setDragItem(null);
-                    setDragOverItem(null);
-                  }}
-                  onDragEnd={() => {
-                    setDragItem(null);
-                    setDragOverItem(null);
-                  }}
+                  data-dnd-group={group}
+                  data-dnd-index={expIdx}
                   className={`rounded-[var(--radius-control)] border bg-canvas p-3 transition-colors ${
-                    isOver ? "border-accent ring-1 ring-accent/40" : "border-hairline"
+                    isOver
+                      ? "border-accent bg-accent-subtle/15 ring-1 ring-accent/50"
+                      : isDragging
+                        ? "border-accent/60 opacity-60"
+                        : "border-hairline"
                   }`}
                 >
                   <div className="mb-2 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-medium text-ink-secondary">
-                      <GripVertical className="h-3.5 w-3.5 cursor-grab text-ink-muted" />
+                      <button
+                        type="button"
+                        aria-label={`Arrastar experiência ${expIdx + 1}`}
+                        onPointerDown={(e) =>
+                          startPointerDrag(e, group, expIdx, (from, to) =>
+                            updateResume((prev) => ({
+                              ...prev,
+                              workExperience: reorderList(prev.workExperience, from, to),
+                            })),
+                          )
+                        }
+                        className="cursor-grab touch-none rounded p-0.5 text-ink-muted hover:text-ink-primary active:cursor-grabbing"
+                      >
+                        <GripVertical className="h-3.5 w-3.5" />
+                      </button>
                       <span className="font-mono text-[0.6875rem]">
                         Experiência #{expIdx + 1}
                       </span>
@@ -1122,67 +1178,61 @@ export function MasterResumeEditor({
 
                     {exp.description.map((bullet, bIdx) => {
                       const bGroup = `exp-bullet-${expIdx}`;
+                      const bDragging =
+                        pointerDrag?.group === bGroup && pointerDrag.fromIndex === bIdx;
                       const bOver =
-                        dragOverItem?.group === bGroup &&
-                        dragOverItem.index === bIdx;
+                        pointerDrag?.group === bGroup &&
+                        pointerDrag.overIndex === bIdx &&
+                        pointerDrag.fromIndex !== bIdx;
                       const style = exp.descriptionStyles?.[bIdx] ?? "bullet";
                       return (
                         <div
                           key={`${bGroup}-${bIdx}`}
-                          draggable
-                          onDragStart={(e) => {
-                            e.stopPropagation();
-                            setDragItem({ group: bGroup, index: bIdx });
-                            e.dataTransfer.effectAllowed = "move";
-                          }}
-                          onDragOver={(e) => {
-                            if (dragItem?.group !== bGroup) return;
-                            e.preventDefault();
-                            e.stopPropagation();
-                            setDragOverItem({ group: bGroup, index: bIdx });
-                          }}
-                          onDrop={(e) => {
-                            if (dragItem?.group !== bGroup) return;
-                            e.preventDefault();
-                            e.stopPropagation();
-                            updateResume((prev) => ({
-                              ...prev,
-                              workExperience: prev.workExperience.map((item, i) => {
-                                if (i !== expIdx) return item;
-                                const nextDesc = reorderList(
-                                  item.description,
-                                  dragItem.index,
-                                  bIdx,
-                                );
-                                const nextStyles = reorderList(
-                                  alignStyles(
-                                    item.description,
-                                    item.descriptionStyles,
-                                  ),
-                                  dragItem.index,
-                                  bIdx,
-                                );
-                                return {
-                                  ...item,
-                                  description: nextDesc,
-                                  descriptionStyles: nextStyles,
-                                };
-                              }),
-                            }));
-                            setDragItem(null);
-                            setDragOverItem(null);
-                          }}
-                          onDragEnd={() => {
-                            setDragItem(null);
-                            setDragOverItem(null);
-                          }}
-                          className={`flex items-start gap-1.5 rounded-[var(--radius-control)] border p-1 ${
+                          data-dnd-group={bGroup}
+                          data-dnd-index={bIdx}
+                          className={`flex items-start gap-1.5 rounded-[var(--radius-control)] border p-1 transition-colors ${
                             bOver
                               ? "border-accent bg-accent-subtle/20"
-                              : "border-transparent"
+                              : bDragging
+                                ? "border-accent/60 opacity-60"
+                                : "border-transparent"
                           }`}
                         >
-                          <GripVertical className="mt-1.5 h-3.5 w-3.5 shrink-0 cursor-grab text-ink-muted" />
+                          <button
+                            type="button"
+                            aria-label={`Arrastar bullet ${bIdx + 1}`}
+                            onPointerDown={(e) =>
+                              startPointerDrag(e, bGroup, bIdx, (from, to) =>
+                                updateResume((prev) => ({
+                                  ...prev,
+                                  workExperience: prev.workExperience.map((item, i) => {
+                                    if (i !== expIdx) return item;
+                                    const nextDesc = reorderList(
+                                      item.description,
+                                      from,
+                                      to,
+                                    );
+                                    const nextStyles = reorderList(
+                                      alignStyles(
+                                        item.description,
+                                        item.descriptionStyles,
+                                      ),
+                                      from,
+                                      to,
+                                    );
+                                    return {
+                                      ...item,
+                                      description: nextDesc,
+                                      descriptionStyles: nextStyles,
+                                    };
+                                  }),
+                                })),
+                              )
+                            }
+                            className="mt-1 shrink-0 cursor-grab touch-none rounded p-0.5 text-ink-muted hover:text-ink-primary active:cursor-grabbing"
+                          >
+                            <GripVertical className="h-3.5 w-3.5" />
+                          </button>
                           <button
                             type="button"
                             title={
@@ -1329,49 +1379,42 @@ export function MasterResumeEditor({
           <div className="space-y-3">
             {resumeData.education.map((edu, eduIdx) => {
               const group = "education";
+              const isDragging =
+                pointerDrag?.group === group && pointerDrag.fromIndex === eduIdx;
               const isOver =
-                dragOverItem?.group === group && dragOverItem.index === eduIdx;
+                pointerDrag?.group === group &&
+                pointerDrag.overIndex === eduIdx &&
+                pointerDrag.fromIndex !== eduIdx;
               return (
                 <div
                   key={`edu-${edu.id}-${eduIdx}`}
-                  draggable
-                  onDragStart={(e) => {
-                    e.stopPropagation();
-                    setDragItem({ group, index: eduIdx });
-                    e.dataTransfer.effectAllowed = "move";
-                  }}
-                  onDragOver={(e) => {
-                    if (dragItem?.group !== group) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setDragOverItem({ group, index: eduIdx });
-                  }}
-                  onDrop={(e) => {
-                    if (dragItem?.group !== group) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    updateResume((prev) => ({
-                      ...prev,
-                      education: reorderList(
-                        prev.education,
-                        dragItem.index,
-                        eduIdx,
-                      ),
-                    }));
-                    setDragItem(null);
-                    setDragOverItem(null);
-                  }}
-                  onDragEnd={() => {
-                    setDragItem(null);
-                    setDragOverItem(null);
-                  }}
-                  className={`rounded-[var(--radius-control)] border bg-canvas p-3 ${
-                    isOver ? "border-accent ring-1 ring-accent/40" : "border-hairline"
+                  data-dnd-group={group}
+                  data-dnd-index={eduIdx}
+                  className={`rounded-[var(--radius-control)] border bg-canvas p-3 transition-colors ${
+                    isOver
+                      ? "border-accent bg-accent-subtle/15 ring-1 ring-accent/50"
+                      : isDragging
+                        ? "border-accent/60 opacity-60"
+                        : "border-hairline"
                   }`}
                 >
                   <div className="mb-2 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs text-ink-secondary">
-                      <GripVertical className="h-3.5 w-3.5 cursor-grab text-ink-muted" />
+                      <button
+                        type="button"
+                        aria-label={`Arrastar formação ${eduIdx + 1}`}
+                        onPointerDown={(e) =>
+                          startPointerDrag(e, group, eduIdx, (from, to) =>
+                            updateResume((prev) => ({
+                              ...prev,
+                              education: reorderList(prev.education, from, to),
+                            })),
+                          )
+                        }
+                        className="cursor-grab touch-none rounded p-0.5 text-ink-muted hover:text-ink-primary active:cursor-grabbing"
+                      >
+                        <GripVertical className="h-3.5 w-3.5" />
+                      </button>
                       <span className="font-mono text-[0.6875rem]">
                         Formação #{eduIdx + 1}
                       </span>
@@ -1520,49 +1563,46 @@ export function MasterResumeEditor({
           <div className="space-y-3">
             {resumeData.personalProjects.map((proj, projIdx) => {
               const group = "personalProjects";
+              const isDragging =
+                pointerDrag?.group === group && pointerDrag.fromIndex === projIdx;
               const isOver =
-                dragOverItem?.group === group && dragOverItem.index === projIdx;
+                pointerDrag?.group === group &&
+                pointerDrag.overIndex === projIdx &&
+                pointerDrag.fromIndex !== projIdx;
               return (
                 <div
                   key={`proj-${proj.id}-${projIdx}`}
-                  draggable
-                  onDragStart={(e) => {
-                    e.stopPropagation();
-                    setDragItem({ group, index: projIdx });
-                    e.dataTransfer.effectAllowed = "move";
-                  }}
-                  onDragOver={(e) => {
-                    if (dragItem?.group !== group) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setDragOverItem({ group, index: projIdx });
-                  }}
-                  onDrop={(e) => {
-                    if (dragItem?.group !== group) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    updateResume((prev) => ({
-                      ...prev,
-                      personalProjects: reorderList(
-                        prev.personalProjects,
-                        dragItem.index,
-                        projIdx,
-                      ),
-                    }));
-                    setDragItem(null);
-                    setDragOverItem(null);
-                  }}
-                  onDragEnd={() => {
-                    setDragItem(null);
-                    setDragOverItem(null);
-                  }}
-                  className={`rounded-[var(--radius-control)] border bg-canvas p-3 ${
-                    isOver ? "border-accent ring-1 ring-accent/40" : "border-hairline"
+                  data-dnd-group={group}
+                  data-dnd-index={projIdx}
+                  className={`rounded-[var(--radius-control)] border bg-canvas p-3 transition-colors ${
+                    isOver
+                      ? "border-accent bg-accent-subtle/15 ring-1 ring-accent/50"
+                      : isDragging
+                        ? "border-accent/60 opacity-60"
+                        : "border-hairline"
                   }`}
                 >
                   <div className="mb-2 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs text-ink-secondary">
-                      <GripVertical className="h-3.5 w-3.5 cursor-grab text-ink-muted" />
+                      <button
+                        type="button"
+                        aria-label={`Arrastar projeto ${projIdx + 1}`}
+                        onPointerDown={(e) =>
+                          startPointerDrag(e, group, projIdx, (from, to) =>
+                            updateResume((prev) => ({
+                              ...prev,
+                              personalProjects: reorderList(
+                                prev.personalProjects,
+                                from,
+                                to,
+                              ),
+                            })),
+                          )
+                        }
+                        className="cursor-grab touch-none rounded p-0.5 text-ink-muted hover:text-ink-primary active:cursor-grabbing"
+                      >
+                        <GripVertical className="h-3.5 w-3.5" />
+                      </button>
                       <span className="font-mono text-[0.6875rem]">
                         Projeto #{projIdx + 1}
                       </span>
@@ -1700,54 +1740,137 @@ export function MasterResumeEditor({
                     <span className="block text-[0.6875rem] font-medium text-ink-muted">
                       Bullets do projeto ({proj.description.length})
                     </span>
-                    {proj.description.map((bullet, bIdx) => (
-                      <div key={`p-${projIdx}-b-${bIdx}`} className="flex items-start gap-1.5">
-                        <textarea
-                          rows={2}
-                          value={bullet}
-                          onChange={(e) =>
-                            updateResume((prev) => ({
-                              ...prev,
-                              personalProjects: prev.personalProjects.map((item, i) =>
-                                i === projIdx
-                                  ? {
-                                      ...item,
-                                      description: item.description.map((d, j) =>
-                                        j === bIdx ? e.target.value : d,
+                    {proj.description.map((bullet, bIdx) => {
+                      const bGroup = `proj-bullet-${projIdx}`;
+                      const bDragging =
+                        pointerDrag?.group === bGroup && pointerDrag.fromIndex === bIdx;
+                      const bOver =
+                        pointerDrag?.group === bGroup &&
+                        pointerDrag.overIndex === bIdx &&
+                        pointerDrag.fromIndex !== bIdx;
+                      const style = proj.descriptionStyles?.[bIdx] ?? "bullet";
+                      return (
+                        <div
+                          key={`${bGroup}-${bIdx}`}
+                          data-dnd-group={bGroup}
+                          data-dnd-index={bIdx}
+                          className={`flex items-start gap-1.5 rounded-[var(--radius-control)] border p-1 transition-colors ${
+                            bOver
+                              ? "border-accent bg-accent-subtle/20"
+                              : bDragging
+                                ? "border-accent/60 opacity-60"
+                                : "border-transparent"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            aria-label={`Arrastar bullet ${bIdx + 1} do projeto ${projIdx + 1}`}
+                            onPointerDown={(e) =>
+                              startPointerDrag(e, bGroup, bIdx, (from, to) =>
+                                updateResume((prev) => ({
+                                  ...prev,
+                                  personalProjects: prev.personalProjects.map((item, i) => {
+                                    if (i !== projIdx) return item;
+                                    const nextDesc = reorderList(
+                                      item.description,
+                                      from,
+                                      to,
+                                    );
+                                    const nextStyles = reorderList(
+                                      alignStyles(
+                                        item.description,
+                                        item.descriptionStyles,
                                       ),
-                                    }
-                                  : item,
-                              ),
-                            }))
-                          }
-                          className="min-w-0 flex-1 resize-y rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-1 text-xs leading-snug text-ink-primary focus:border-accent focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateResume((prev) => ({
-                              ...prev,
-                              personalProjects: prev.personalProjects.map((item, i) => {
-                                if (i !== projIdx) return item;
-                                return {
-                                  ...item,
-                                  description: item.description.filter(
-                                    (_, j) => j !== bIdx,
-                                  ),
-                                  descriptionStyles: alignStyles(
+                                      from,
+                                      to,
+                                    );
+                                    return {
+                                      ...item,
+                                      description: nextDesc,
+                                      descriptionStyles: nextStyles,
+                                    };
+                                  }),
+                                })),
+                              )
+                            }
+                            className="mt-1 shrink-0 cursor-grab touch-none rounded p-0.5 text-ink-muted hover:text-ink-primary active:cursor-grabbing"
+                          >
+                            <GripVertical className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title={
+                              style === "bullet"
+                                ? "Com marcador (clique para texto simples)"
+                                : "Texto simples (clique para marcador)"
+                            }
+                            onClick={() =>
+                              updateResume((prev) => ({
+                                ...prev,
+                                personalProjects: prev.personalProjects.map((item, i) => {
+                                  if (i !== projIdx) return item;
+                                  const styles = alignStyles(
                                     item.description,
                                     item.descriptionStyles,
-                                  ).filter((_, j) => j !== bIdx),
-                                };
-                              }),
-                            }))
-                          }
-                          className="mt-1 shrink-0 rounded p-1 text-ink-muted hover:text-status-err-fg"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </div>
-                    ))}
+                                  );
+                                  styles[bIdx] =
+                                    styles[bIdx] === "plain" ? "bullet" : "plain";
+                                  return { ...item, descriptionStyles: styles };
+                                }),
+                              }))
+                            }
+                            className="mt-1 shrink-0 rounded border border-hairline bg-surface-2 px-1.5 py-0.5 font-mono text-[0.625rem] text-ink-secondary hover:text-ink-primary"
+                          >
+                            {style === "bullet" ? "•" : "¶"}
+                          </button>
+                          <textarea
+                            rows={2}
+                            value={bullet}
+                            onChange={(e) =>
+                              updateResume((prev) => ({
+                                ...prev,
+                                personalProjects: prev.personalProjects.map((item, i) =>
+                                  i === projIdx
+                                    ? {
+                                        ...item,
+                                        description: item.description.map((d, j) =>
+                                          j === bIdx ? e.target.value : d,
+                                        ),
+                                      }
+                                    : item,
+                                ),
+                              }))
+                            }
+                            className="min-w-0 flex-1 resize-y rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-1 text-xs leading-snug text-ink-primary focus:border-accent focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            aria-label={`Remover bullet ${bIdx + 1} do projeto ${projIdx + 1}`}
+                            onClick={() =>
+                              updateResume((prev) => ({
+                                ...prev,
+                                personalProjects: prev.personalProjects.map((item, i) => {
+                                  if (i !== projIdx) return item;
+                                  return {
+                                    ...item,
+                                    description: item.description.filter(
+                                      (_, j) => j !== bIdx,
+                                    ),
+                                    descriptionStyles: alignStyles(
+                                      item.description,
+                                      item.descriptionStyles,
+                                    ).filter((_, j) => j !== bIdx),
+                                  };
+                                }),
+                              }))
+                            }
+                            className="mt-1 shrink-0 rounded p-1 text-ink-muted hover:text-status-err-fg"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
                     <button
                       type="button"
                       onClick={() =>
@@ -1827,50 +1950,47 @@ export function MasterResumeEditor({
               </div>
               {resumeData.additional.technicalSkills.map((line, sIdx) => {
                 const group = "technicalSkills";
+                const isDragging =
+                  pointerDrag?.group === group && pointerDrag.fromIndex === sIdx;
                 const isOver =
-                  dragOverItem?.group === group && dragOverItem.index === sIdx;
+                  pointerDrag?.group === group &&
+                  pointerDrag.overIndex === sIdx &&
+                  pointerDrag.fromIndex !== sIdx;
                 return (
                   <div
                     key={`skill-${sIdx}`}
-                    draggable
-                    onDragStart={(e) => {
-                      e.stopPropagation();
-                      setDragItem({ group, index: sIdx });
-                      e.dataTransfer.effectAllowed = "move";
-                    }}
-                    onDragOver={(e) => {
-                      if (dragItem?.group !== group) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setDragOverItem({ group, index: sIdx });
-                    }}
-                    onDrop={(e) => {
-                      if (dragItem?.group !== group) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      updateResume((prev) => ({
-                        ...prev,
-                        additional: {
-                          ...prev.additional,
-                          technicalSkills: reorderList(
-                            prev.additional.technicalSkills,
-                            dragItem.index,
-                            sIdx,
-                          ),
-                        },
-                      }));
-                      setDragItem(null);
-                      setDragOverItem(null);
-                    }}
-                    onDragEnd={() => {
-                      setDragItem(null);
-                      setDragOverItem(null);
-                    }}
-                    className={`flex items-center gap-1.5 rounded-[var(--radius-control)] border p-0.5 ${
-                      isOver ? "border-accent bg-accent-subtle/20" : "border-transparent"
+                    data-dnd-group={group}
+                    data-dnd-index={sIdx}
+                    className={`flex items-center gap-1.5 rounded-[var(--radius-control)] border p-0.5 transition-colors ${
+                      isOver
+                        ? "border-accent bg-accent-subtle/20"
+                        : isDragging
+                          ? "border-accent/60 opacity-60"
+                          : "border-transparent"
                     }`}
                   >
-                    <GripVertical className="h-3.5 w-3.5 shrink-0 cursor-grab text-ink-muted" />
+                    <button
+                      type="button"
+                      aria-label={`Arrastar habilidade ${sIdx + 1}`}
+                      onPointerDown={(e) =>
+                        startPointerDrag(e, group, sIdx, (from, to) =>
+                          updateResume((prev) => ({
+                            ...prev,
+                            additional: {
+                              ...prev.additional,
+                              technicalSkills: reorderList(
+                                prev.additional.technicalSkills,
+                                from,
+                                to,
+                              ),
+                            },
+                          })),
+                        )
+                      }
+                      className="shrink-0 cursor-grab touch-none rounded p-0.5 text-ink-muted hover:text-ink-primary active:cursor-grabbing"
+                    >
+                      <GripVertical className="h-3.5 w-3.5" />
+                    </button>
                     <input
                       type="text"
                       value={line}
@@ -2202,24 +2322,36 @@ export function MasterResumeEditor({
       {saveFeedback && (
         <div
           role={saveFeedback.kind === "error" ? "alert" : "status"}
-          className={`flex items-center gap-2 border-b px-5 py-2 text-xs ${
+          className={`flex flex-wrap items-center justify-between gap-2 border-b px-5 py-2 text-xs ${
             saveFeedback.kind === "ok"
               ? "border-status-ok/30 bg-status-ok/10 text-status-ok"
               : "border-status-err/30 bg-status-err/10 text-status-err-fg"
           }`}
         >
-          {saveFeedback.kind === "ok" ? (
-            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-          ) : (
-            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+          <div className="flex min-w-0 items-center gap-2">
+            {saveFeedback.kind === "ok" ? (
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate">{saveFeedback.text}</span>
+          </div>
+          {saveFeedback.savedPath && (
+            <button
+              type="button"
+              onClick={() => void revealInFileManager(saveFeedback.savedPath!)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-status-ok/35 bg-surface-1 px-2.5 py-0.5 text-[0.6875rem] font-medium text-ink-primary hover:border-status-ok/60"
+            >
+              <FolderOpen className="h-3 w-3" />
+              <span>Mostrar na pasta</span>
+            </button>
           )}
-          <span>{saveFeedback.text}</span>
         </div>
       )}
 
       {/* Split-Screen Workspace */}
       <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
-        {/* Left Pane: Visual Drag-and-Drop Editor / Template Controls / JSON */}
+        {/* Left Pane: Visual Drag-and-Drop Editor / Template Controls */}
         <div className="flex min-h-0 flex-col border-b border-hairline bg-surface-1 lg:col-span-6 lg:border-b-0 lg:border-r">
           <div
             role="tablist"
@@ -2252,25 +2384,11 @@ export function MasterResumeEditor({
               }`}
             >
               <Palette className="h-3.5 w-3.5" />
-              <span>Template (swiss-single)</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={leftTab === "json"}
-              onClick={() => setLeftTab("json")}
-              className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-medium transition-colors ${
-                leftTab === "json"
-                  ? "bg-surface-1 text-ink-primary shadow-xs"
-                  : "text-ink-secondary hover:text-ink-primary"
-              }`}
-            >
-              <Braces className="h-3.5 w-3.5" />
-              <span>JSON</span>
+              <span>Template</span>
             </button>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          <div ref={leftScrollRef} className="min-h-0 flex-1 overflow-y-auto p-4">
             {/* TAB 1: Visual WYSIWYG Drag-and-Drop Editor */}
             {leftTab === "visual" && (
               <div className="space-y-3">
@@ -2460,55 +2578,43 @@ export function MasterResumeEditor({
                 {/* Seções arrastáveis (sectionMeta) */}
                 {orderedSections.map((sec, secIdx) => {
                   const isCollapsed = Boolean(collapsedSections[sec.key]);
+                  const isDragging =
+                    pointerDrag?.group === "sections" &&
+                    pointerDrag.fromIndex === secIdx;
                   const isDropTarget =
-                    dragSectionKey !== null &&
-                    dragSectionKey !== sec.key &&
-                    dragOverSectionKey === sec.key;
+                    pointerDrag?.group === "sections" &&
+                    pointerDrag.overIndex === secIdx &&
+                    pointerDrag.fromIndex !== secIdx;
 
                   return (
                     <section
                       key={sec.key}
                       data-section-key={sec.key}
-                      draggable
-                      onDragStart={(e) => {
-                        if (dragItem !== null) return;
-                        setDragSectionKey(sec.key);
-                        e.dataTransfer.effectAllowed = "move";
-                      }}
-                      onDragOver={(e) => {
-                        if (dragSectionKey === null || dragItem !== null) return;
-                        e.preventDefault();
-                        setDragOverSectionKey(sec.key);
-                      }}
-                      onDrop={(e) => {
-                        if (dragSectionKey === null || dragItem !== null) return;
-                        e.preventDefault();
-                        const fromIdx = orderedSections.findIndex(
-                          (s) => s.key === dragSectionKey,
-                        );
-                        if (fromIdx >= 0 && fromIdx !== secIdx) {
-                          moveSection(fromIdx, secIdx);
-                        }
-                        setDragSectionKey(null);
-                        setDragOverSectionKey(null);
-                      }}
-                      onDragEnd={() => {
-                        setDragSectionKey(null);
-                        setDragOverSectionKey(null);
-                      }}
+                      data-dnd-group="sections"
+                      data-dnd-index={secIdx}
                       className={`rounded-[var(--radius-card)] border p-3.5 transition-colors ${
                         isDropTarget
-                          ? "border-accent bg-accent-subtle/20 ring-1 ring-accent/40"
-                          : sec.isVisible
-                            ? "border-hairline bg-surface-2/35"
-                            : "border-hairline bg-surface-2/15 opacity-65"
+                          ? "border-accent bg-accent-subtle/20 ring-1 ring-accent/50"
+                          : isDragging
+                            ? "border-accent/60 bg-surface-2/50 opacity-60"
+                            : sec.isVisible
+                              ? "border-hairline bg-surface-2/35"
+                              : "border-hairline bg-surface-2/15 opacity-65"
                       }`}
                     >
                       <div className="flex items-center gap-2">
-                        <GripVertical
-                          className="h-4 w-4 shrink-0 cursor-grab text-ink-muted"
-                          aria-hidden="true"
-                        />
+                        <button
+                          type="button"
+                          aria-label={`Arrastar seção ${sec.displayName}`}
+                          onPointerDown={(e) =>
+                            startPointerDrag(e, "sections", secIdx, (from, to) =>
+                              moveSection(from, to),
+                            )
+                          }
+                          className="shrink-0 cursor-grab touch-none rounded p-0.5 text-ink-muted hover:text-ink-primary active:cursor-grabbing"
+                        >
+                          <GripVertical className="h-4 w-4" aria-hidden="true" />
+                        </button>
                         <input
                           type="text"
                           aria-label={`Título da seção ${sec.key}`}
@@ -2581,31 +2687,14 @@ export function MasterResumeEditor({
               </div>
             )}
 
-            {/* TAB 2: Template Styling (swiss-single presets + controls) */}
+            {/* TAB 2: Template Styling (presets + controls) */}
             {leftTab === "template" && (
               <div className="space-y-5">
                 {/* Style Presets */}
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold text-ink-primary">
-                      Presets de estilo (`swiss-single`)
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateTemplate(() =>
-                          coerceTemplateSettings(
-                            effectiveDefaultSettings,
-                            FALLBACK_DEFAULT_TEMPLATE_SETTINGS,
-                          ),
-                        )
-                      }
-                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[0.6875rem] text-ink-secondary hover:text-ink-primary"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      <span>Restaurar padrão</span>
-                    </button>
-                  </div>
+                  <h3 className="text-xs font-semibold text-ink-primary">
+                    Presets de estilo
+                  </h3>
 
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                     {effectivePresets.map((preset) => {
@@ -2620,28 +2709,25 @@ export function MasterResumeEditor({
                           onClick={() =>
                             updateTemplate(() =>
                               coerceTemplateSettings(
-                                preset.settings,
+                                preset.is_default
+                                  ? effectiveDefaultSettings
+                                  : preset.settings,
                                 effectiveDefaultSettings,
                               ),
                             )
                           }
-                          className={`flex flex-col rounded-[var(--radius-control)] border p-3 text-left transition-colors ${
+                          className={`flex items-center justify-between gap-2 rounded-[var(--radius-control)] border px-3 py-2.5 text-left transition-colors ${
                             active
                               ? "border-accent bg-accent-subtle/30"
                               : "border-hairline bg-canvas hover:border-accent/50"
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-xs font-semibold text-ink-primary">
-                              {preset.label}
-                            </span>
-                            {active && (
-                              <Check className="h-3.5 w-3.5 shrink-0 text-accent" />
-                            )}
-                          </div>
-                          <p className="mt-1 text-[0.6875rem] leading-snug text-ink-secondary">
-                            {preset.description}
-                          </p>
+                          <span className="text-xs font-semibold text-ink-primary">
+                            {preset.label}
+                          </span>
+                          {active && (
+                            <Check className="h-3.5 w-3.5 shrink-0 text-accent" />
+                          )}
                         </button>
                       );
                     })}
@@ -2657,7 +2743,7 @@ export function MasterResumeEditor({
                     >
                       Tamanho da página
                     </label>
-                    <select
+                    <Select
                       id={`tpl-pagesize-${slot.slot}`}
                       value={templateSettings.pageSize}
                       onChange={(e) =>
@@ -2671,7 +2757,7 @@ export function MasterResumeEditor({
                     >
                       <option value="A4">A4 (210 × 297 mm)</option>
                       <option value="LETTER">US Letter (8.5 × 11 in)</option>
-                    </select>
+                    </Select>
                   </div>
 
                   <label className="flex cursor-pointer items-center gap-2 self-end rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 text-xs text-ink-primary">
@@ -2789,7 +2875,7 @@ export function MasterResumeEditor({
                         <label className="block text-[0.6875rem] text-ink-muted">
                           {label}
                         </label>
-                        <select
+                        <Select
                           value={templateSettings.spacing[key]}
                           onChange={(e) =>
                             updateTemplate((prev) => ({
@@ -2807,7 +2893,7 @@ export function MasterResumeEditor({
                               {DENSITY_LABELS[lvl]}
                             </option>
                           ))}
-                        </select>
+                        </Select>
                       </div>
                     ))}
                   </div>
@@ -2823,7 +2909,7 @@ export function MasterResumeEditor({
                       <label className="block text-[0.6875rem] text-ink-muted">
                         Fonte dos títulos
                       </label>
-                      <select
+                      <Select
                         value={templateSettings.fontSize.headerFont}
                         onChange={(e) =>
                           updateTemplate((prev) => ({
@@ -2839,13 +2925,13 @@ export function MasterResumeEditor({
                         <option value="serif">Serif (Noto Serif / Editorial)</option>
                         <option value="sans-serif">Sans-serif (Noto Sans)</option>
                         <option value="mono">Monospace (Noto Mono)</option>
-                      </select>
+                      </Select>
                     </div>
                     <div>
                       <label className="block text-[0.6875rem] text-ink-muted">
                         Fonte do corpo
                       </label>
-                      <select
+                      <Select
                         value={templateSettings.fontSize.bodyFont}
                         onChange={(e) =>
                           updateTemplate((prev) => ({
@@ -2861,13 +2947,13 @@ export function MasterResumeEditor({
                         <option value="sans-serif">Sans-serif (Noto Sans)</option>
                         <option value="serif">Serif (Noto Serif)</option>
                         <option value="mono">Monospace (Noto Mono)</option>
-                      </select>
+                      </Select>
                     </div>
                     <div>
                       <label className="block text-[0.6875rem] text-ink-muted">
                         Tamanho base do texto
                       </label>
-                      <select
+                      <Select
                         value={templateSettings.fontSize.base}
                         onChange={(e) =>
                           updateTemplate((prev) => ({
@@ -2885,13 +2971,13 @@ export function MasterResumeEditor({
                             {FONT_SIZE_LABELS[lvl]}
                           </option>
                         ))}
-                      </select>
+                      </Select>
                     </div>
                     <div>
                       <label className="block text-[0.6875rem] text-ink-muted">
                         Escala do cabeçalho
                       </label>
-                      <select
+                      <Select
                         value={templateSettings.fontSize.headerScale}
                         onChange={(e) =>
                           updateTemplate((prev) => ({
@@ -2909,7 +2995,7 @@ export function MasterResumeEditor({
                             Nível {lvl}
                           </option>
                         ))}
-                      </select>
+                      </Select>
                     </div>
                   </div>
                 </div>
@@ -2956,7 +3042,7 @@ export function MasterResumeEditor({
                       <label className="block text-[0.6875rem] text-ink-muted">
                         Estilo de links em projetos
                       </label>
-                      <select
+                      <Select
                         value={templateSettings.linkStyle}
                         onChange={(e) =>
                           updateTemplate((prev) => ({
@@ -2967,124 +3053,50 @@ export function MasterResumeEditor({
                         className="mt-0.5 w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
                       >
                         <option value="chip">Badge / Chip</option>
-                        <option value="url">URL direta</option>
+                        <option value="url">URL simples</option>
                         <option value="text">Texto simples</option>
-                      </select>
+                      </Select>
                     </div>
                     <div>
                       <label className="block text-[0.6875rem] text-ink-muted">
-                        Lista de Habilidades Técnicas
+                        Habilidades & Idiomas
                       </label>
-                      <select
+                      <Select
                         value={templateSettings.listStyle.skills}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const mode = e.target.value as ResumeListStyleMode;
                           updateTemplate((prev) => ({
                             ...prev,
                             listStyle: {
                               ...prev.listStyle,
-                              skills: e.target.value as ResumeListStyleMode,
+                              skills: mode,
+                              languages: mode,
                             },
-                          }))
-                        }
+                          }));
+                        }}
                         className="mt-0.5 w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
                       >
                         <option value="comma">Separadas por vírgula (ATS)</option>
                         <option value="pills">Pílulas / Tags</option>
-                      </select>
+                      </Select>
                     </div>
                   </div>
                 </div>
-              </div>
-            )}
-
-            {/* TAB 3: Raw JSON Editor */}
-            {leftTab === "json" && (
-              <div className="flex h-full flex-col space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs text-ink-secondary">
-                    Edição avançada direta do schema{" "}
-                    <code className="font-mono">ResumeData</code>.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleApplyJson}
-                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-3 py-1 text-xs font-medium text-accent-contrast hover:opacity-90"
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    <span>Aplicar JSON</span>
-                  </button>
-                </div>
-
-                {jsonError && (
-                  <div
-                    role="alert"
-                    className="flex items-center gap-2 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/10 px-3 py-2 text-xs text-status-err-fg"
-                  >
-                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                    <span>{jsonError}</span>
-                  </div>
-                )}
-
-                <textarea
-                  aria-label="JSON estruturado ResumeData"
-                  value={jsonText}
-                  onChange={(e) => {
-                    setJsonText(e.target.value);
-                    setJsonError(null);
-                  }}
-                  spellCheck={false}
-                  className="min-h-[420px] flex-1 resize-y rounded-[var(--radius-control)] border border-hairline bg-canvas p-3 font-mono text-[0.75rem] leading-relaxed text-ink-primary focus:border-accent focus:outline-none"
-                />
               </div>
             )}
           </div>
         </div>
 
-        {/* Right Pane: Live Preview (PdfViewer + Instant HTML WYSIWYG) */}
+        {/* Right Pane: Live PDF Preview */}
         <div className="flex min-h-0 flex-col bg-surface-2/50 lg:col-span-6">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-surface-1 px-4 py-2">
-            <div
-              role="tablist"
-              aria-label="Modo de preview do currículo"
-              className="flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 p-0.5"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={previewMode === "pdf"}
-                onClick={() => setPreviewMode("pdf")}
-                className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium transition-colors ${
-                  previewMode === "pdf"
-                    ? "bg-surface-1 text-ink-primary shadow-xs"
-                    : "text-ink-secondary hover:text-ink-primary"
-                }`}
-              >
-                <FileText className="h-3.5 w-3.5" />
-                <span>Preview PDF</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={previewMode === "html"}
-                onClick={() => setPreviewMode("html")}
-                className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium transition-colors ${
-                  previewMode === "html"
-                    ? "bg-surface-1 text-ink-primary shadow-xs"
-                    : "text-ink-secondary hover:text-ink-primary"
-                }`}
-              >
-                <FileCode2 className="h-3.5 w-3.5" />
-                <span>Preview HTML (instantâneo)</span>
-              </button>
+            <div className="flex items-center gap-1.5 text-xs font-medium text-ink-primary">
+              <FileText className="h-3.5 w-3.5 text-accent" />
+              <span>Preview PDF</span>
             </div>
 
             <div className="flex items-center gap-1.5">
-              {previewMode === "pdf" && pdfEngineBadge && !pdfLoading && (
-                <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[0.65rem] text-ink-muted">
-                  {pdfEngineBadge}
-                </span>
-              )}
-              {(pdfLoading || htmlLoading) && (
+              {showBusyIndicator && (
                 <span className="inline-flex items-center gap-1 text-[0.6875rem] text-ink-muted">
                   <Loader2 className="h-3 w-3 animate-spin text-accent" />
                   <span>Atualizando...</span>
@@ -3099,13 +3111,18 @@ export function MasterResumeEditor({
                 <RefreshCw className="h-3 w-3" />
                 <span>Atualizar</span>
               </button>
-              {previewMode === "pdf" && pdfBytes && (
+              {pdfBytes && (
                 <button
                   type="button"
-                  onClick={handleDownloadPdf}
-                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[0.6875rem] font-medium text-ink-secondary hover:border-accent/40 hover:text-ink-primary"
+                  disabled={downloadingPdf}
+                  onClick={() => void handleDownloadPdf()}
+                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[0.6875rem] font-medium text-ink-secondary hover:border-accent/40 hover:text-ink-primary disabled:opacity-50"
                 >
-                  <Download className="h-3 w-3" />
+                  {downloadingPdf ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Download className="h-3 w-3" />
+                  )}
                   <span>Baixar PDF</span>
                 </button>
               )}
@@ -3113,61 +3130,29 @@ export function MasterResumeEditor({
           </div>
 
           <div className="relative flex min-h-0 flex-1 flex-col">
-            {previewMode === "pdf" ? (
-              pdfError ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-                  <AlertTriangle className="h-6 w-6 text-status-warn" />
-                  <div className="max-w-md space-y-1">
-                    <p className="text-xs font-semibold text-ink-primary">
-                      Não foi possível renderizar o PDF agora
-                    </p>
-                    <p className="text-xs text-ink-secondary">{pdfError}</p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setPreviewNonce((n) => n + 1)}
-                      className="rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 text-xs font-medium text-ink-primary hover:border-accent/40"
-                    >
-                      Tentar novamente
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewMode("html")}
-                      className="rounded-[var(--radius-control)] bg-accent px-3 py-1.5 text-xs font-medium text-accent-contrast hover:opacity-90"
-                    >
-                      Usar Preview HTML (instantâneo)
-                    </button>
-                  </div>
+            {pdfError ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+                <AlertTriangle className="h-6 w-6 text-status-warn" />
+                <div className="max-w-md space-y-1">
+                  <p className="text-xs font-semibold text-ink-primary">
+                    Não foi possível renderizar o PDF agora
+                  </p>
+                  <p className="text-xs text-ink-secondary">{pdfError}</p>
                 </div>
-              ) : pdfBytes ? (
-                <PdfViewer pdfBytes={pdfBytes} fill className="flex-1" />
-              ) : (
-                <div className="flex flex-1 items-center justify-center gap-2 text-xs text-ink-muted">
-                  <Loader2 className="h-4 w-4 animate-spin text-accent" />
-                  <span>Gerando preview PDF em swiss-single...</span>
-                </div>
-              )
-            ) : htmlError ? (
-              <div className="flex flex-1 items-center justify-center gap-2 p-6 text-xs text-status-err-fg">
-                <AlertCircle className="h-4 w-4 shrink-0" />
-                <span>{htmlError}</span>
+                <button
+                  type="button"
+                  onClick={() => setPreviewNonce((n) => n + 1)}
+                  className="rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 text-xs font-medium text-ink-primary hover:border-accent/40"
+                >
+                  Tentar novamente
+                </button>
               </div>
-            ) : previewHtml ? (
-              <div className="flex-1 overflow-auto p-4">
-                <div className="mx-auto max-w-[820px] overflow-hidden rounded-[2px] border border-hairline bg-white shadow-md">
-                  <iframe
-                    title={`Preview HTML ao vivo de ${slot.label}`}
-                    srcDoc={previewHtml}
-                    sandbox=""
-                    className="h-[1080px] w-full border-0 bg-white"
-                  />
-                </div>
-              </div>
+            ) : pdfBytes ? (
+              <PdfViewer pdfBytes={pdfBytes} fill className="flex-1" />
             ) : (
               <div className="flex flex-1 items-center justify-center gap-2 text-xs text-ink-muted">
                 <Loader2 className="h-4 w-4 animate-spin text-accent" />
-                <span>Carregando preview HTML...</span>
+                <span>Gerando preview PDF...</span>
               </div>
             )}
           </div>

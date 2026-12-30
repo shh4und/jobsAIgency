@@ -169,3 +169,59 @@ export async function revealInFileManager(path: string): Promise<void> {
     await revealItemInDir(path);
   }
 }
+
+export interface SavePdfResult {
+  /** Absolute file path on disk when saved via Tauri; null on web browser download. */
+  savedPath: string | null;
+  /** Final filename used for saving/downloading. */
+  filename: string;
+}
+
+/**
+ * Sanitizes a user-facing PDF filename (ensures `.pdf` extension, strips path chars).
+ */
+export function sanitizePdfDownloadName(raw: string, fallback = "curriculo"): string {
+  const cleaned = (raw || "")
+    .trim()
+    .replace(/[/\\:*?"<>|\u0000-\u001f]+/g, "_")
+    .replace(/^\.+|\.+$/g, "")
+    .trim();
+  const base = cleaned || fallback;
+  return base.toLowerCase().endsWith(".pdf") ? base : `${base}.pdf`;
+}
+
+/**
+ * Saves PDF bytes reliably:
+ * - Inside Tauri: invokes Rust `save_pdf_to_downloads` so WebKitGTK never silently ignores `<a download>`.
+ * - In standard web browsers: triggers a Blob anchor download.
+ */
+export async function savePdfFile(
+  bytes: Uint8Array,
+  rawFilename: string,
+): Promise<SavePdfResult> {
+  const filename = sanitizePdfDownloadName(rawFilename);
+  if (isTauri()) {
+    const savedPath = await invokeTauri<string>("save_pdf_to_downloads", {
+      filename,
+      bytes: Array.from(bytes),
+    });
+    if (!savedPath) {
+      throw new Error("Não foi possível salvar o PDF na pasta Downloads.");
+    }
+    return { savedPath, filename };
+  }
+
+  const blob = new Blob([bytes.slice()], { type: "application/pdf" });
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  }
+  return { savedPath: null, filename };
+}

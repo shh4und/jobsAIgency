@@ -180,7 +180,12 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
     cleanup();
   });
 
-  it("renders both PT-BR and EN slots, enables Translate only when the other slot is ready, and shows raw preview", async () => {
+  it("renders both PT-BR and EN slots with header actions, inline title rename, collapsed input on ready slots, and outgoing PT->EN translation", async () => {
+    updateMasterResumeMock.mockResolvedValueOnce({
+      saved: true,
+      slot: { ...ptReadySlot, title: "CV Backend PT" },
+    });
+
     render(<MasterResumesPage />);
 
     await waitFor(() => {
@@ -194,14 +199,38 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
     expect(within(ptCard).getByText("Maria Silva")).toBeTruthy();
     expect(within(enCard).getByText("Vazio")).toBeTruthy();
 
-    // PT não pode traduzir pois EN está vazio; EN pode traduzir do PT
-    const ptTranslateTab = within(ptCard).getByRole("tab", { name: "Traduzir" });
+    // Nome do arquivo fonte (.pdf/.json) não polui o card; ações Editar/Re-extrair ficam no header
+    expect(within(ptCard).queryByText("(cv_pt.pdf)")).toBeNull();
+    expect(within(ptCard).getByRole("button", { name: "Editar" })).toBeTruthy();
+    expect(within(ptCard).getByRole("button", { name: "Re-extrair" })).toBeTruthy();
+    expect(within(ptCard).getByRole("button", { name: "Limpar" })).toBeTruthy();
+
+    // Renomear título inline via ícone de lápis
+    fireEvent.click(within(ptCard).getByRole("button", { name: "Renomear Master PT-BR" }));
+    const titleInput = within(ptCard).getByLabelText("Editar título de Master PT-BR");
+    fireEvent.change(titleInput, { target: { value: "CV Backend PT" } });
+    fireEvent.click(within(ptCard).getByRole("button", { name: "Salvar título" }));
+    await waitFor(() => {
+      expect(updateMasterResumeMock).toHaveBeenCalledWith("pt", {
+        title: "CV Backend PT",
+      });
+    });
+
+    // Slot pronto mantém painel de Upload/Colar/Traduzir recolhido por padrão; expandir revela Traduzir -> EN
+    expect(within(ptCard).queryByRole("tab", { name: "Upload" })).toBeNull();
+    fireEvent.click(
+      within(ptCard).getByRole("button", {
+        name: /Substituir currículo ou traduzir para Inglês/i,
+      }),
+    );
+    const ptTranslateTab = within(ptCard).getByRole("tab", { name: /Traduzir → EN/i });
+    expect((ptTranslateTab as HTMLButtonElement).disabled).toBe(false);
+
+    // Slot EN vazio já abre expandido com Traduzir habilitado a partir de PT
     const enTranslateTab = within(enCard).getByRole("tab", { name: "Traduzir" });
-    expect((ptTranslateTab as HTMLButtonElement).disabled).toBe(true);
     expect((enTranslateTab as HTMLButtonElement).disabled).toBe(false);
 
-    // PDF do Master CV é exibido diretamente no card ao abrir a página,
-    // e botões redundantes "Ver texto bruto" / "Ver ResumeData" foram removidos.
+    // PDF do Master CV é exibido diretamente no card ao abrir a página
     expect(within(ptCard).getByTestId("mock-pdf-viewer")).toBeTruthy();
     expect(within(ptCard).queryByRole("button", { name: "Ver texto bruto" })).toBeNull();
     expect(within(ptCard).queryByRole("button", { name: "Ver ResumeData" })).toBeNull();
@@ -332,12 +361,14 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
       );
     });
 
-    // Traduzir do slot PT
+    // Traduzir do slot PT usando o Select temático
     fireEvent.click(within(enCard).getByRole("tab", { name: "Traduzir" }));
-    const modelInput = within(enCard).getByLabelText("Modelo OpenRouter (opcional)");
-    fireEvent.change(modelInput, { target: { value: "google/gemini-2.5-flash" } });
+    fireEvent.click(within(enCard).getByLabelText("Modelo OpenRouter (opcional)"));
     fireEvent.click(
-      within(enCard).getByRole("button", { name: /Gerar versão traduzida/i }),
+      screen.getByRole("option", { name: /Recomendado .* google\/gemini-2\.5-flash/i }),
+    );
+    fireEvent.click(
+      within(enCard).getByRole("button", { name: /Gerar versão em Inglês/i }),
     );
 
     await waitFor(() => {
@@ -419,13 +450,16 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
     });
 
     const enCard = screen.getByRole("region", { name: "Master EN" });
-    const modelSelect = within(enCard).getByLabelText(
+    const modelSelectTrigger = within(enCard).getByLabelText(
       "Modelo OpenRouter para extração",
-    ) as HTMLSelectElement;
-    expect(modelSelect.value).toBe("google/gemini-2.5-flash");
+    );
+    expect(modelSelectTrigger.textContent).toContain("google/gemini-2.5-flash");
 
     // Seleciona modelo personalizado vazio -> erro client-side
-    fireEvent.change(modelSelect, { target: { value: "__custom__" } });
+    fireEvent.click(modelSelectTrigger);
+    fireEvent.click(
+      screen.getByRole("option", { name: /Outro modelo OpenRouter/i }),
+    );
     fireEvent.click(
       within(enCard).getByRole("button", { name: /Extrair currículo estruturado/i }),
     );
@@ -435,9 +469,10 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
     expect(extractMasterResumeMock).not.toHaveBeenCalled();
 
     // Seleciona preset Alta Precisão e executa extração
-    fireEvent.change(modelSelect, {
-      target: { value: "anthropic/claude-sonnet-4.5" },
-    });
+    fireEvent.click(modelSelectTrigger);
+    fireEvent.click(
+      screen.getByRole("option", { name: /Alta Precisão .* anthropic\/claude-sonnet-4\.5/i }),
+    );
     expect(
       within(enCard).getByText(/Indicado para PDFs longos/i),
     ).toBeTruthy();
@@ -655,25 +690,18 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
     // Reordena seção Projetos para cima (antes de Formação)
     fireEvent.click(screen.getByRole("button", { name: "Subir seção Projetos" }));
 
-    // Aplica preset de estilo Moderno Sans na aba Template
-    fireEvent.click(
-      screen.getByRole("tab", { name: /Template \(swiss-single\)/i }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: /Moderno Sans/i }));
+    // Aba JSON e Preview HTML foram removidos; aba Template não menciona swiss-single
+    expect(screen.queryByRole("tab", { name: "JSON" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: /Preview HTML/i })).toBeNull();
 
-    // Alterna para Preview HTML instantâneo
-    fireEvent.click(
-      screen.getByRole("tab", { name: /Preview HTML \(instantâneo\)/i }),
-    );
-    await waitFor(
-      () => {
-        expect(previewMasterResumeHtmlMock).toHaveBeenCalled();
-        expect(
-          screen.getByTitle("Preview HTML ao vivo de Master PT-BR"),
-        ).toBeTruthy();
-      },
-      { timeout: 2000 },
-    );
+    // Aplica preset de estilo Padrão (substituiu Compacto 1 Página e o botão Restaurar padrão)
+    fireEvent.click(screen.getByRole("tab", { name: /^Template$/i }));
+    expect(screen.queryByRole("button", { name: /Restaurar padrão/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Compacto 1/i })).toBeNull();
+    expect(screen.getByRole("button", { name: "Padrão" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Neutro" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Moderno Sans/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Padrão" }));
 
     // Salva e marca como Pronto
     fireEvent.click(
@@ -686,8 +714,12 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
         expect.objectContaining({
           mark_ready: true,
           template_settings: expect.objectContaining({
-            accentColor: "green",
+            accentColor: "neutral",
             linkStyle: "url",
+            listStyle: expect.objectContaining({
+              skills: "pills",
+              languages: "pills",
+            }),
           }),
           structured_data: expect.objectContaining({
             sectionMeta: expect.arrayContaining([
@@ -700,6 +732,47 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
       expect(screen.getByRole("status").textContent).toContain(
         "marcado como Pronto",
       );
+    });
+  });
+
+  it("opens dedicated popup modals for Re-extrair and Limpar actions", async () => {
+    deleteMasterResumeMock.mockResolvedValueOnce({ deleted: true, slot: "pt" });
+
+    render(<MasterResumesPage />);
+    await waitFor(() => {
+      expect(screen.getByRole("region", { name: "Master PT-BR" })).toBeTruthy();
+    });
+
+    const ptCard = screen.getByRole("region", { name: "Master PT-BR" });
+
+    // Re-extrair abre popup modal centralizado
+    fireEvent.click(within(ptCard).getByRole("button", { name: "Re-extrair" }));
+    const reextractDialog = screen.getByRole("dialog", {
+      name: "Re-extrair Master PT-BR",
+    });
+    expect(reextractDialog).toBeTruthy();
+    expect(
+      within(reextractDialog).getByRole("button", {
+        name: /Re-extrair currículo \(LLM\)/i,
+      }),
+    ).toBeTruthy();
+    fireEvent.click(within(reextractDialog).getByRole("button", { name: "Cancelar" }));
+    expect(
+      screen.queryByRole("dialog", { name: "Re-extrair Master PT-BR" }),
+    ).toBeNull();
+
+    // Limpar abre popup modal de confirmação
+    fireEvent.click(within(ptCard).getByRole("button", { name: "Limpar" }));
+    const clearDialog = screen.getByRole("dialog", {
+      name: "Limpar Master PT-BR",
+    });
+    expect(clearDialog).toBeTruthy();
+    fireEvent.click(
+      within(clearDialog).getByRole("button", { name: "Confirmar limpeza" }),
+    );
+
+    await waitFor(() => {
+      expect(deleteMasterResumeMock).toHaveBeenCalledWith("pt");
     });
   });
 });

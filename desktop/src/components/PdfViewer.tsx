@@ -44,14 +44,33 @@ export function PdfViewer({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const loadSeqRef = useRef(0);
   const renderSeqRef = useRef(0);
+  const hasRenderedRef = useRef(false);
+  const committedTaskRef = useRef<pdfjsLib.PDFDocumentLoadingTask | null>(null);
+  const pendingDestroyTasksRef = useRef<pdfjsLib.PDFDocumentLoadingTask[]>([]);
   const [doc, setDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [hasRendered, setHasRendered] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pageCount, setPageCount] = useState(0);
   const [basePageWidth, setBasePageWidth] = useState<number | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(0);
   const [zoomMode, setZoomMode] = useState<PdfZoomMode>("fit-width");
   const [customScale, setCustomScale] = useState(1.0);
+
+  // Destroy any committed or superseded pdf.js loading tasks on unmount
+  useEffect(() => {
+    return () => {
+      const committed = committedTaskRef.current;
+      committedTaskRef.current = null;
+      if (committed) {
+        void committed.destroy();
+      }
+      const queued = pendingDestroyTasksRef.current.splice(0);
+      for (const task of queued) {
+        void task.destroy();
+      }
+    };
+  }, []);
 
   // Observe available viewport width for automatic fit-width calculation
   useEffect(() => {
@@ -83,20 +102,38 @@ export function PdfViewer({
     return () => observer.disconnect();
   }, []);
 
-  // Load PDF document & measure natural width of first page at scale=1
+  // Load PDF document & measure natural width of first page at scale=1.
+  // Keeps previously rendered canvases visible until the new document finishes
+  // painting off-screen (double-buffering) so live edits never flash blank.
   useEffect(() => {
     const seq = ++loadSeqRef.current;
     let cancelled = false;
+    let committed = false;
     const abortController = new AbortController();
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
 
-    if (containerRef.current) {
-      containerRef.current.replaceChildren();
+    if ((!pdfBytes || pdfBytes.byteLength === 0) && !url) {
+      if (containerRef.current) {
+        containerRef.current.replaceChildren();
+      }
+      const committedTask = committedTaskRef.current;
+      committedTaskRef.current = null;
+      if (committedTask) {
+        void committedTask.destroy();
+      }
+      hasRenderedRef.current = false;
+      setHasRendered(false);
+      setDoc(null);
+      setPageCount(0);
+      setBasePageWidth(null);
+      setStatus("loading");
+      setError(null);
+      return;
     }
-    setDoc(null);
-    setPageCount(0);
-    setBasePageWidth(null);
-    setStatus("loading");
+
+    if (!hasRenderedRef.current) {
+      setStatus("loading");
+    }
     setError(null);
 
     (async () => {
@@ -122,7 +159,6 @@ export function PdfViewer({
           if (cancelled || seq !== loadSeqRef.current) return;
           dataBytes = new Uint8Array(buffer);
         } else {
-          setStatus("loading");
           return;
         }
 
@@ -150,6 +186,14 @@ export function PdfViewer({
           void loadingTask.destroy();
           return;
         }
+
+        committed = true;
+        const prevTask = committedTaskRef.current;
+        committedTaskRef.current = loadingTask;
+        if (prevTask && prevTask !== loadingTask) {
+          pendingDestroyTasksRef.current.push(prevTask);
+        }
+
         setBasePageWidth(naturalWidth);
         setPageCount(loadedDoc.numPages);
         setDoc(loadedDoc);
@@ -169,11 +213,8 @@ export function PdfViewer({
     return () => {
       cancelled = true;
       abortController.abort();
-      if (loadingTask) {
+      if (loadingTask && !committed) {
         void loadingTask.destroy();
-      }
-      if (containerRef.current) {
-        containerRef.current.replaceChildren();
       }
     };
   }, [url, pdfBytes]);
@@ -196,11 +237,12 @@ export function PdfViewer({
     const rSeq = ++renderSeqRef.current;
     let cancelled = false;
     let activeRenderTask: pdfjsLib.RenderTask | null = null;
-    container.replaceChildren();
 
     (async () => {
       try {
         const ratio = window.devicePixelRatio || 1;
+        const nextCanvases: HTMLCanvasElement[] = [];
+
         for (let n = 1; n <= doc.numPages; n += 1) {
           const page = await doc.getPage(n);
           if (cancelled || rSeq !== renderSeqRef.current) return;
@@ -211,7 +253,7 @@ export function PdfViewer({
           canvas.style.width = `${Math.floor(viewport.width)}px`;
           canvas.style.height = `${Math.floor(viewport.height)}px`;
           canvas.className = "mx-auto mb-3 block rounded-[1px] shadow-md bg-white";
-          container.appendChild(canvas);
+          nextCanvases.push(canvas);
           const ctx = canvas.getContext("2d");
           if (!ctx) continue;
           const renderTask = page.render({
@@ -224,7 +266,32 @@ export function PdfViewer({
           activeRenderTask = null;
           if (cancelled || rSeq !== renderSeqRef.current) return;
         }
-        if (!cancelled && rSeq === renderSeqRef.current) setStatus("ready");
+
+        if (cancelled || rSeq !== renderSeqRef.current) return;
+
+        // Atomic swap: replace displayed canvases only after all off-screen
+        // pages finish painting, preserving the current scroll offset.
+        const host = scrollHostRef.current;
+        const prevScrollTop = host?.scrollTop ?? 0;
+        const prevScrollLeft = host?.scrollLeft ?? 0;
+
+        container.replaceChildren(...nextCanvases);
+
+        if (host && hasRenderedRef.current) {
+          const maxScrollTop = Math.max(0, host.scrollHeight - host.clientHeight);
+          host.scrollTop = Math.min(prevScrollTop, maxScrollTop);
+          host.scrollLeft = prevScrollLeft;
+        }
+
+        hasRenderedRef.current = true;
+        setHasRendered(true);
+        setStatus("ready");
+        setError(null);
+
+        const superseded = pendingDestroyTasksRef.current.splice(0);
+        for (const task of superseded) {
+          void task.destroy();
+        }
       } catch (err) {
         if (
           cancelled ||
@@ -241,7 +308,6 @@ export function PdfViewer({
     return () => {
       cancelled = true;
       activeRenderTask?.cancel?.();
-      container.replaceChildren();
     };
   }, [doc, effectiveScale]);
 
@@ -312,14 +378,14 @@ export function PdfViewer({
         ref={scrollHostRef}
         className={`relative overflow-auto bg-surface-2 p-3 ${className}`}
       >
-        {status === "loading" && (
+        {status === "loading" && !hasRendered && (
           <div className="absolute inset-0 flex items-center justify-center gap-2 text-xs text-ink-secondary">
             <Loader2 className="h-4 w-4 animate-spin text-accent" />
             <span>Renderizando PDF...</span>
           </div>
         )}
         {status === "error" && (
-          <div className="absolute inset-0 flex items-center justify-center gap-2 p-4 text-xs text-status-err">
+          <div className="absolute inset-0 flex items-center justify-center gap-2 bg-surface-2/90 p-4 text-xs text-status-err backdrop-blur-[1px]">
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>{error}</span>
           </div>

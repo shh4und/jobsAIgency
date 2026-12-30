@@ -133,7 +133,7 @@ export function Select({
     if (open && activeIndex >= 0) {
       listRef.current
         ?.querySelector<HTMLElement>(`[data-index="${activeIndex}"]`)
-        ?.scrollIntoView({ block: "nearest" });
+        ?.scrollIntoView?.({ block: "nearest" });
     }
   }, [open, activeIndex]);
 

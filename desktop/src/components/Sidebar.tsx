@@ -49,11 +49,11 @@ const NAV_ITEMS: NavItem[] = [
   { id: "dashboard", folio: "01", label: "Dashboard", icon: LayoutDashboard },
   { id: "jobs", folio: "02", label: "Vagas", icon: Briefcase },
   { id: "hitl", folio: "03", label: "Revisão HITL", icon: ShieldAlert },
-  { id: "questions", folio: "04", label: "Perguntas / Q&A", icon: MessageSquareText },
-  { id: "sessions", folio: "05", label: "Sessões & Logs", icon: ScrollText },
-  { id: "costs", folio: "06", label: "Custos & Créditos", icon: Coins },
-  { id: "master-resumes", folio: "07", label: "Currículos Master", icon: FileText },
-  { id: "profile", folio: "08", label: "Perfil", icon: UserCheck },
+  { id: "master-resumes", folio: "04", label: "Currículos Master", icon: FileText },
+  { id: "profile", folio: "05", label: "Perfil", icon: UserCheck },
+  { id: "questions", folio: "06", label: "Perguntas / Q&A", icon: MessageSquareText },
+  { id: "costs", folio: "07", label: "Custos & Créditos", icon: Coins },
+  { id: "sessions", folio: "08", label: "Sessões & Logs", icon: ScrollText },
   { id: "settings", folio: "09", label: "Configurações", icon: Settings },
 ];
 

@@ -1010,7 +1010,7 @@ export interface ResumeDataModel {
 }
 
 export type ResumeFontFamily = "serif" | "sans-serif" | "mono";
-export type ResumeAccentColor = "blue" | "green" | "orange" | "red";
+export type ResumeAccentColor = "blue" | "green" | "orange" | "red" | "neutral";
 export type ResumeLinkStyle = "chip" | "url" | "text";
 export type ResumeListStyleMode = "comma" | "pills";
 

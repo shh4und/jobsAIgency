@@ -77,7 +77,7 @@ describe("Wave 8: BrandMark, Collapsible Sidebar Rail, and Appearance Tab", () =
     resetAppearance();
   });
 
-  it("renders clean 18x18 BrandMark + Jobs AI-gency without JA. box or subtitle", () => {
+  it("renders clean 18x18 BrandMark + Jobs AI-gency without JA. box or subtitle and ordered nav items", () => {
     const { container } = render(<SidebarHarness />);
     expect(screen.getByText("Jobs AI-gency")).toBeTruthy();
     expect(screen.queryByText("Mesa de Operações")).toBeNull();
@@ -86,6 +86,21 @@ describe("Wave 8: BrandMark, Collapsible Sidebar Rail, and Appearance Tab", () =
     const brandSvg = container.querySelector('svg[width="18"][height="18"]');
     expect(brandSvg).not.toBeNull();
     expect(brandSvg?.querySelector('path[stroke-width="1.5"]')).not.toBeNull();
+
+    const navLabels = Array.from(container.querySelectorAll("nav button")).map(
+      (btn) => btn.getAttribute("aria-label") ?? btn.textContent ?? "",
+    );
+    expect(navLabels.map((l) => l.trim())).toEqual([
+      expect.stringContaining("Dashboard"),
+      expect.stringContaining("Vagas"),
+      expect.stringContaining("Revisão HITL"),
+      expect.stringContaining("Currículos Master"),
+      expect.stringContaining("Perfil"),
+      expect.stringContaining("Perguntas"),
+      expect.stringContaining("Custos"),
+      expect.stringContaining("Sessões"),
+      expect.stringContaining("Configurações"),
+    ]);
   });
 
   it("collapses and expands between 228px and 56px, persists state, renders portal tooltips and rail popover", () => {
