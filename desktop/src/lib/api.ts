@@ -23,6 +23,7 @@ import type {
   JobDetail,
   JobListQuery,
   JobListResponse,
+  LlmProvidersStatus,
   LlmUsageEventsResponse,
   MasterResumeDeleteResponse,
   MasterResumeExtractRequest,
@@ -677,6 +678,12 @@ export function getAccountsStatus(
   return apiRequest<AccountsStatus>("/api/accounts/status", { signal });
 }
 
+export function getLlmProvidersStatus(
+  signal?: AbortSignal,
+): Promise<LlmProvidersStatus> {
+  return apiRequest<LlmProvidersStatus>("/api/llm/providers", { signal });
+}
+
 export function getServicesStatus(
   signal?: AbortSignal,
 ): Promise<ServicesHealth> {
@@ -1003,6 +1010,7 @@ export const api = {
   getSettings,
   patchSettings,
   getAccountsStatus,
+  getLlmProvidersStatus,
   getServicesStatus,
   startService,
   stopService,

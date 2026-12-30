@@ -18,6 +18,7 @@ import {
   Server,
   Sliders,
   Sparkles,
+  Terminal,
   UserCheck,
   X,
 } from "lucide-react";
@@ -30,11 +31,13 @@ import type {
   AccountsStatus,
   EditableSettingsPatch,
   JevTriageMode,
+  LlmProviderId,
   OpenRouterReasoningMode,
   PdfEngineMode,
   PublicSettings,
   ResumeMatcherPromptId,
   ServicesHealth,
+  StageLlmProviderOverride,
 } from "@/lib/types";
 
 export type SettingsTab = "accounts" | "appearance" | "notifications" | "env";
@@ -126,6 +129,23 @@ function parseApiError(err: unknown): ParsedApiError {
 
 interface EnvFormDraft {
   OPENROUTER_BASE_URL: string;
+  LLM_PROVIDER: LlmProviderId;
+  TRIAGE_PROVIDER: StageLlmProviderOverride;
+  TAILORING_PROVIDER: StageLlmProviderOverride;
+  MASTER_CV_PROVIDER: StageLlmProviderOverride;
+  ONBOARDING_PROVIDER: StageLlmProviderOverride;
+  CAREER_KIT_PROVIDER: StageLlmProviderOverride;
+  CLI_LLM_CONCURRENCY: string;
+  CLI_TRIAGE_CONCURRENCY: string;
+  CLI_LLM_TIMEOUT_SECONDS: string;
+  AGY_CLI_BIN: string;
+  CLAUDE_CLI_BIN: string;
+  CODEX_CLI_BIN: string;
+  OPENCODE_CLI_BIN: string;
+  AGY_CLI_MODEL: string;
+  CLAUDE_CLI_MODEL: string;
+  CODEX_CLI_MODEL: string;
+  OPENCODE_CLI_MODEL: string;
   TRIAGE_MODEL: string;
   BROWSER_AGENT_MODEL: string;
   BROWSER_AGENT_MODE: string;
@@ -154,6 +174,9 @@ interface EnvFormDraft {
 }
 
 const NUMERIC_ENV_KEYS = new Set<keyof EnvFormDraft>([
+  "CLI_LLM_CONCURRENCY",
+  "CLI_TRIAGE_CONCURRENCY",
+  "CLI_LLM_TIMEOUT_SECONDS",
   "TRIAGE_CONCURRENCY",
   "TRIAGE_MIN_SCORE",
   "TRIAGE_MAX_REQUIRED_YEARS",
@@ -165,9 +188,47 @@ const NUMERIC_ENV_KEYS = new Set<keyof EnvFormDraft>([
   "SCRAPER_NAV_TIMEOUT_MS",
 ]);
 
+const LLM_PROVIDER_OPTIONS: ReadonlyArray<{
+  value: LlmProviderId;
+  label: string;
+}> = [
+  { value: "openrouter", label: "OpenRouter API (padrão)" },
+  { value: "agy_cli", label: "Antigravity CLI (agy — $0 API)" },
+  { value: "claude_cli", label: "Claude Code CLI (claude — $0 API)" },
+  { value: "codex_cli", label: "Codex CLI (codex — $0 API)" },
+  { value: "opencode_cli", label: "OpenCode CLI (opencode — $0 API)" },
+];
+
+const STAGE_PROVIDER_LABEL: Record<string, string> = {
+  triage: "Triagem",
+  "build-cv": "Build CV",
+  "master-cv": "Master CV",
+  "onboarding-profile": "Onboarding Perfil",
+  "onboarding-questions": "Onboarding Q&A",
+  "cover-letter": "Cover Letter",
+  "interview-prep": "Interview Prep",
+};
+
 function publicSettingsToDraft(s: PublicSettings): EnvFormDraft {
   return {
     OPENROUTER_BASE_URL: s.OPENROUTER_BASE_URL,
+    LLM_PROVIDER: s.LLM_PROVIDER ?? "openrouter",
+    TRIAGE_PROVIDER: s.TRIAGE_PROVIDER ?? "",
+    TAILORING_PROVIDER: s.TAILORING_PROVIDER ?? "",
+    MASTER_CV_PROVIDER: s.MASTER_CV_PROVIDER ?? "",
+    ONBOARDING_PROVIDER: s.ONBOARDING_PROVIDER ?? "",
+    CAREER_KIT_PROVIDER: s.CAREER_KIT_PROVIDER ?? "",
+    CLI_LLM_CONCURRENCY: String(s.CLI_LLM_CONCURRENCY ?? 2),
+    CLI_TRIAGE_CONCURRENCY: String(s.CLI_TRIAGE_CONCURRENCY ?? 2),
+    CLI_LLM_TIMEOUT_SECONDS: String(s.CLI_LLM_TIMEOUT_SECONDS ?? 180),
+    AGY_CLI_BIN: s.AGY_CLI_BIN ?? "",
+    CLAUDE_CLI_BIN: s.CLAUDE_CLI_BIN ?? "",
+    CODEX_CLI_BIN: s.CODEX_CLI_BIN ?? "",
+    OPENCODE_CLI_BIN: s.OPENCODE_CLI_BIN ?? "",
+    AGY_CLI_MODEL: s.AGY_CLI_MODEL ?? "",
+    CLAUDE_CLI_MODEL: s.CLAUDE_CLI_MODEL ?? "",
+    CODEX_CLI_MODEL: s.CODEX_CLI_MODEL ?? "",
+    OPENCODE_CLI_MODEL: s.OPENCODE_CLI_MODEL ?? "",
     TRIAGE_MODEL: s.TRIAGE_MODEL,
     BROWSER_AGENT_MODEL: s.BROWSER_AGENT_MODEL,
     BROWSER_AGENT_MODE: s.BROWSER_AGENT_MODE,
@@ -214,9 +275,10 @@ function buildSettingsDiff(
     changedKeys.push("OPENROUTER_API_KEY");
   }
 
+  const baseDraft = publicSettingsToDraft(baseline);
   const keys = Object.keys(draft) as Array<keyof EnvFormDraft>;
   for (const key of keys) {
-    const baseVal = baseline[key];
+    const baseVal = baseDraft[key];
     const nextVal = draft[key];
 
     if (NUMERIC_ENV_KEYS.has(key)) {
@@ -751,7 +813,12 @@ export function SettingsPage({
                     <StatusPill
                       ok={accounts.openrouter.configured}
                       okLabel="Chave ativa"
-                      failLabel="Sem API key"
+                      failLabel={
+                        accounts.llm_providers?.mode === "cli_only"
+                          ? "Opcional (modo CLI)"
+                          : "Sem API key"
+                      }
+                      warn={accounts.llm_providers?.mode === "cli_only"}
                     />
                   ) : (
                     <span className="h-5 w-20 animate-pulse rounded-full bg-surface-2" />
@@ -1013,6 +1080,104 @@ export function SettingsPage({
               </div>
             </div>
 
+            {/* CLI LLM Providers Status (FUT-5A) */}
+            {accounts?.llm_providers && (
+              <div className="editorial-rule space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-sans text-lg font-semibold tracking-tight text-ink-primary">
+                      Provedores LLM via CLI Local
+                    </h3>
+                    <p className="text-xs text-ink-muted">
+                      Alternativa sem custo de API OpenRouter (<code>$0.00</code>{" "}
+                      em <code>llm_usage_events</code>) para etapas texto → JSON.
+                    </p>
+                  </div>
+                  <StatusPill
+                    ok={accounts.llm_providers.installed_count > 0}
+                    okLabel={
+                      accounts.llm_providers.mode === "cli_only"
+                        ? "Modo 100% CLI ativo"
+                        : accounts.llm_providers.mode === "hybrid"
+                          ? "Modo Híbrido (API + CLI)"
+                          : `${accounts.llm_providers.installed_count} CLI(s) detectado(s)`
+                    }
+                    failLabel="Nenhum CLI no PATH"
+                    warn
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                  {Object.values(accounts.llm_providers.providers).map(
+                    (prov) => (
+                      <div
+                        key={prov.provider}
+                        className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Terminal className="h-3.5 w-3.5 shrink-0 text-accent" />
+                            <span className="truncate text-xs font-semibold text-ink-primary">
+                              {prov.label}
+                            </span>
+                          </div>
+                          <StatusPill
+                            ok={prov.available}
+                            okLabel="Instalado"
+                            failLabel="Ausente"
+                            warn
+                          />
+                        </div>
+                        <div className="mt-2 space-y-1 border-t border-hairline pt-2 text-[0.6875rem] text-ink-muted">
+                          <div className="truncate font-mono">
+                            {prov.binary_path ?? `${prov.cli_name} não encontrado`}
+                          </div>
+                          <div>
+                            Modelo:{" "}
+                            <span className="font-mono text-ink-secondary">
+                              {prov.configured_model || "padrão do CLI"}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    ),
+                  )}
+                </div>
+
+                <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-3">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-ink-primary">
+                      Roteamento ativo por etapa (padrão global:{" "}
+                      <code>{accounts.llm_providers.global_provider}</code>)
+                    </span>
+                    <span className="tabular-nums-mono text-ink-muted">
+                      Concorrência CLI triagem:{" "}
+                      {accounts.llm_providers.cli_triage_concurrency}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {Object.entries(accounts.llm_providers.stages).map(
+                      ([stageId, route]) => (
+                        <span
+                          key={stageId}
+                          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[0.6875rem] ${
+                            route.ready
+                              ? "border-hairline bg-canvas text-ink-secondary"
+                              : "border-status-warn/40 bg-status-warn/10 text-status-warn"
+                          }`}
+                        >
+                          <span className="font-medium text-ink-primary">
+                            {STAGE_PROVIDER_LABEL[stageId] ?? stageId}:
+                          </span>
+                          <span className="font-mono">{route.provider}</span>
+                        </span>
+                      ),
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Native Resume Engine Status */}
             <div className="editorial-rule space-y-3">
               <div className="flex items-center justify-between">
@@ -1206,6 +1371,229 @@ export function SettingsPage({
                     </div>
 
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                      {/* Provedor LLM Global & Overrides por Etapa (FUT-5A) */}
+                      <div className="md:col-span-2 rounded-[var(--radius-card)] border border-hairline bg-canvas p-3.5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Terminal className="h-3.5 w-3.5 text-accent" />
+                            <span className="text-xs font-semibold text-ink-primary">
+                              Provedor LLM (OpenRouter ou CLIs Locais — FUT-5A)
+                            </span>
+                          </div>
+                          <span className="text-[0.6875rem] text-ink-muted">
+                            Selecione um CLI em <code>LLM_PROVIDER</code> para
+                            operar em modo 100% CLI sem chave OpenRouter.
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                          <div>
+                            <label
+                              htmlFor="env-llm-provider"
+                              className="block text-xs font-medium text-ink-secondary"
+                            >
+                              LLM_PROVIDER (padrão global)
+                            </label>
+                            <Select
+                              id="env-llm-provider"
+                              value={envDraft.LLM_PROVIDER}
+                              onChange={(e) =>
+                                setEnvField(
+                                  "LLM_PROVIDER",
+                                  e.target.value as LlmProviderId,
+                                )
+                              }
+                              className={`mt-1.5 ${inputBaseClass(envDirtySet.has("LLM_PROVIDER"))}`}
+                            >
+                              {LLM_PROVIDER_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-medium text-ink-secondary">
+                              TRIAGE_PROVIDER (override)
+                            </label>
+                            <Select
+                              value={envDraft.TRIAGE_PROVIDER}
+                              onChange={(e) =>
+                                setEnvField(
+                                  "TRIAGE_PROVIDER",
+                                  e.target.value as StageLlmProviderOverride,
+                                )
+                              }
+                              className={`mt-1.5 ${inputBaseClass(envDirtySet.has("TRIAGE_PROVIDER"))}`}
+                            >
+                              <option value="">Herdar LLM_PROVIDER</option>
+                              {LLM_PROVIDER_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-medium text-ink-secondary">
+                              TAILORING_PROVIDER (build-cv)
+                            </label>
+                            <Select
+                              value={envDraft.TAILORING_PROVIDER}
+                              onChange={(e) =>
+                                setEnvField(
+                                  "TAILORING_PROVIDER",
+                                  e.target.value as StageLlmProviderOverride,
+                                )
+                              }
+                              className={`mt-1.5 ${inputBaseClass(envDirtySet.has("TAILORING_PROVIDER"))}`}
+                            >
+                              <option value="">Herdar LLM_PROVIDER</option>
+                              {LLM_PROVIDER_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-medium text-ink-secondary">
+                              MASTER_CV_PROVIDER
+                            </label>
+                            <Select
+                              value={envDraft.MASTER_CV_PROVIDER}
+                              onChange={(e) =>
+                                setEnvField(
+                                  "MASTER_CV_PROVIDER",
+                                  e.target.value as StageLlmProviderOverride,
+                                )
+                              }
+                              className={`mt-1.5 ${inputBaseClass(envDirtySet.has("MASTER_CV_PROVIDER"))}`}
+                            >
+                              <option value="">Herdar LLM_PROVIDER</option>
+                              {LLM_PROVIDER_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-medium text-ink-secondary">
+                              ONBOARDING_PROVIDER
+                            </label>
+                            <Select
+                              value={envDraft.ONBOARDING_PROVIDER}
+                              onChange={(e) =>
+                                setEnvField(
+                                  "ONBOARDING_PROVIDER",
+                                  e.target.value as StageLlmProviderOverride,
+                                )
+                              }
+                              className={`mt-1.5 ${inputBaseClass(envDirtySet.has("ONBOARDING_PROVIDER"))}`}
+                            >
+                              <option value="">Herdar LLM_PROVIDER</option>
+                              {LLM_PROVIDER_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-medium text-ink-secondary">
+                              CAREER_KIT_PROVIDER
+                            </label>
+                            <Select
+                              value={envDraft.CAREER_KIT_PROVIDER}
+                              onChange={(e) =>
+                                setEnvField(
+                                  "CAREER_KIT_PROVIDER",
+                                  e.target.value as StageLlmProviderOverride,
+                                )
+                              }
+                              className={`mt-1.5 ${inputBaseClass(envDirtySet.has("CAREER_KIT_PROVIDER"))}`}
+                            >
+                              <option value="">Herdar LLM_PROVIDER</option>
+                              {LLM_PROVIDER_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor="env-cli-triage-concurrency"
+                              className="block text-xs font-medium text-ink-secondary"
+                            >
+                              CLI_TRIAGE_CONCURRENCY (1–4)
+                            </label>
+                            <input
+                              id="env-cli-triage-concurrency"
+                              type="number"
+                              min={1}
+                              max={4}
+                              step={1}
+                              value={envDraft.CLI_TRIAGE_CONCURRENCY}
+                              onChange={(e) =>
+                                setEnvField(
+                                  "CLI_TRIAGE_CONCURRENCY",
+                                  e.target.value,
+                                )
+                              }
+                              className={`mt-1.5 tabular-nums-mono ${inputBaseClass(envDirtySet.has("CLI_TRIAGE_CONCURRENCY"))}`}
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-medium text-ink-secondary">
+                              CLI_LLM_CONCURRENCY (1–8)
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={8}
+                              step={1}
+                              value={envDraft.CLI_LLM_CONCURRENCY}
+                              onChange={(e) =>
+                                setEnvField(
+                                  "CLI_LLM_CONCURRENCY",
+                                  e.target.value,
+                                )
+                              }
+                              className={`mt-1.5 tabular-nums-mono ${inputBaseClass(envDirtySet.has("CLI_LLM_CONCURRENCY"))}`}
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-medium text-ink-secondary">
+                              CLI_LLM_TIMEOUT_SECONDS
+                            </label>
+                            <input
+                              type="number"
+                              min={10}
+                              max={900}
+                              step={10}
+                              value={envDraft.CLI_LLM_TIMEOUT_SECONDS}
+                              onChange={(e) =>
+                                setEnvField(
+                                  "CLI_LLM_TIMEOUT_SECONDS",
+                                  e.target.value,
+                                )
+                              }
+                              className={`mt-1.5 tabular-nums-mono ${inputBaseClass(envDirtySet.has("CLI_LLM_TIMEOUT_SECONDS"))}`}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
                       {/* OPENROUTER_API_KEY */}
                       <div className="md:col-span-2">
                         <div className="flex items-center justify-between gap-2">
@@ -1723,6 +2111,62 @@ export function SettingsPage({
                             setEnvField("SCRAPER_NAV_TIMEOUT_MS", e.target.value)
                           }
                           className={`mt-1.5 tabular-nums-mono ${inputBaseClass(envDirtySet.has("SCRAPER_NAV_TIMEOUT_MS"))}`}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-ink-secondary">
+                          AGY_CLI_MODEL (opcional)
+                        </label>
+                        <input
+                          type="text"
+                          value={envDraft.AGY_CLI_MODEL}
+                          onChange={(e) =>
+                            setEnvField("AGY_CLI_MODEL", e.target.value)
+                          }
+                          placeholder="padrão do agy"
+                          className={`mt-1.5 font-mono ${inputBaseClass(envDirtySet.has("AGY_CLI_MODEL"))}`}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-ink-secondary">
+                          CLAUDE_CLI_MODEL (opcional)
+                        </label>
+                        <input
+                          type="text"
+                          value={envDraft.CLAUDE_CLI_MODEL}
+                          onChange={(e) =>
+                            setEnvField("CLAUDE_CLI_MODEL", e.target.value)
+                          }
+                          placeholder="sonnet / haiku / padrão"
+                          className={`mt-1.5 font-mono ${inputBaseClass(envDirtySet.has("CLAUDE_CLI_MODEL"))}`}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-ink-secondary">
+                          CODEX_CLI_MODEL (opcional)
+                        </label>
+                        <input
+                          type="text"
+                          value={envDraft.CODEX_CLI_MODEL}
+                          onChange={(e) =>
+                            setEnvField("CODEX_CLI_MODEL", e.target.value)
+                          }
+                          placeholder="padrão do codex"
+                          className={`mt-1.5 font-mono ${inputBaseClass(envDirtySet.has("CODEX_CLI_MODEL"))}`}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-ink-secondary">
+                          OPENCODE_CLI_MODEL (opcional)
+                        </label>
+                        <input
+                          type="text"
+                          value={envDraft.OPENCODE_CLI_MODEL}
+                          onChange={(e) =>
+                            setEnvField("OPENCODE_CLI_MODEL", e.target.value)
+                          }
+                          placeholder="provider/model"
+                          className={`mt-1.5 font-mono ${inputBaseClass(envDirtySet.has("OPENCODE_CLI_MODEL"))}`}
                         />
                       </div>
                     </div>
