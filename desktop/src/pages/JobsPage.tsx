@@ -27,6 +27,7 @@ import { AddJobModal } from "../components/AddJobModal";
 import { CopyableText } from "../components/CopyableText";
 import { DuplicateBadge } from "../components/DuplicateBadge";
 import { EditorialJsonView } from "../components/EditorialJsonView";
+import { JobCareerKitPanel } from "../components/JobCareerKitPanel";
 import { PdfSplitButton } from "../components/PdfSplitButton";
 import { PdfViewer } from "../components/PdfViewer";
 import { Select } from "../components/Select";
@@ -2207,6 +2208,13 @@ export function JobsPage({
                     )}
                   </section>
                 )}
+
+              {/* Cover Letter & Interview Prep (FUT-5) */}
+              <JobCareerKitPanel
+                jobId={detail.id}
+                jobTitle={detail.title}
+                company={detail.company}
+              />
 
               {/* Full raw_jd */}
               <section className="editorial-rule">

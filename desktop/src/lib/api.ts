@@ -19,6 +19,7 @@ import type {
   FormQuestionListResponse,
   FormQuestionRecord,
   HealthResponse,
+  JobCareerKitResponse,
   JobDetail,
   JobListQuery,
   JobListResponse,
@@ -870,6 +871,94 @@ export function getOpenRouterCredits(
   });
 }
 
+// ---------------------------------------------------------------------------
+// Cover Letter & Interview Prep (FUT-5)
+// ---------------------------------------------------------------------------
+
+export function getJobCareerKit(
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<JobCareerKitResponse> {
+  return apiRequest<JobCareerKitResponse>(
+    `/api/jobs/${encodeURIComponent(jobId)}/career-kit`,
+    { signal },
+  );
+}
+
+export function generateJobCoverLetter(
+  jobId: string,
+  body: {
+    model?: string;
+    language?: "pt" | "en";
+    custom_instructions?: string;
+  } = {},
+): Promise<JobCareerKitResponse> {
+  return apiRequest<JobCareerKitResponse>(
+    `/api/jobs/${encodeURIComponent(jobId)}/cover-letter/generate`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function saveJobCoverLetter(
+  jobId: string,
+  coverLetter: string,
+): Promise<JobCareerKitResponse> {
+  return apiRequest<JobCareerKitResponse>(
+    `/api/jobs/${encodeURIComponent(jobId)}/cover-letter`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ cover_letter: coverLetter }),
+    },
+  );
+}
+
+export async function exportJobCoverLetterPdf(
+  jobId: string,
+  coverLetter?: string,
+): Promise<Uint8Array> {
+  const res = await fetch(
+    buildUrl(`/api/jobs/${encodeURIComponent(jobId)}/cover-letter/pdf`),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        coverLetter !== undefined ? { cover_letter: coverLetter } : {},
+      ),
+    },
+  );
+  if (!res.ok) {
+    let message = `Falha ao exportar PDF (${res.status})`;
+    try {
+      const errData = (await res.json()) as { error?: string };
+      if (errData?.error) message = errData.error;
+    } catch {
+      // ignore non-json error body
+    }
+    throw new ApiError(message, res.status);
+  }
+  const buf = await res.arrayBuffer();
+  return new Uint8Array(buf);
+}
+
+export function generateJobInterviewPrep(
+  jobId: string,
+  body: {
+    model?: string;
+    language?: "pt" | "en";
+  } = {},
+): Promise<JobCareerKitResponse> {
+  return apiRequest<JobCareerKitResponse>(
+    `/api/jobs/${encodeURIComponent(jobId)}/interview-prep/generate`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
 export const api = {
   baseUrl: API_BASE_URL,
   getHealth,
@@ -885,6 +974,11 @@ export const api = {
   getJobPdfUrl,
   fetchJobPdfBlob,
   reexportJobPdf,
+  getJobCareerKit,
+  generateJobCoverLetter,
+  saveJobCoverLetter,
+  exportJobCoverLetterPdf,
+  generateJobInterviewPrep,
   getPipelineStatus,
   runPipelineStep,
   cancelPipeline,

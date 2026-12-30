@@ -1054,7 +1054,9 @@ export type OnboardingModelTask =
   | "resume_extraction"
   | "resume_translation"
   | "profile_extraction"
-  | "question_drafting";
+  | "question_drafting"
+  | "cover_letter"
+  | "interview_prep";
 
 export type RecommendedModelTier =
   | "recommended"
@@ -1351,4 +1353,52 @@ export interface BackendSidecarStatus {
   managed: boolean;
   url: string;
   pid: number | null;
+}
+
+// ---------------------------------------------------------------------------
+// Cover Letter & Interview Prep (FUT-5)
+// ---------------------------------------------------------------------------
+
+export interface InterviewPrepQuestion {
+  question: string;
+  focus_area?: string | null;
+  suggested_answer_points: string[];
+}
+
+export interface InterviewPrepSkillGap {
+  skill: string;
+  why_it_matters: string;
+  preparation_suggestion: string;
+}
+
+export interface InterviewPrepData {
+  role_fit_analysis: string[];
+  resume_questions: InterviewPrepQuestion[];
+  project_follow_ups: InterviewPrepQuestion[];
+  skill_gaps: InterviewPrepSkillGap[];
+  talking_points: string[];
+}
+
+export interface JobCareerKitResponse {
+  job_id: string;
+  has_tailored_resume: boolean;
+  tailored_resume_id: string | null;
+  language: MasterResumeSlotId;
+  has_raw_jd: boolean;
+  cover_letter: string | null;
+  cover_letter_word_count: number;
+  cover_letter_model: string | null;
+  cover_letter_updated_at: string | null;
+  interview_prep: InterviewPrepData | null;
+  interview_prep_model: string | null;
+  interview_prep_updated_at: string | null;
+  personal_info?: Partial<ResumePersonalInfo>;
+  template_settings?: ResumeTemplateSettings;
+  job_title?: string;
+  company?: string;
+  default_cover_letter_model: string;
+  recommended_cover_letter_models: RecommendedModelPreset[];
+  default_interview_prep_model: string;
+  recommended_interview_prep_models: RecommendedModelPreset[];
+  usage?: OnboardingLlmUsageRecord[];
 }
