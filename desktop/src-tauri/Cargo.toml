@@ -3,6 +3,7 @@ name = "job-agent-desktop"
 version = "0.2.5"
 description = "Tauri v2 desktop shell for job-agent"
 edition = "2021"
+default-run = "job-agent-desktop"
 
 [lib]
 name = "job_agent_desktop_lib"
