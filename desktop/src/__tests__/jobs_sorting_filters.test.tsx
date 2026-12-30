@@ -103,6 +103,9 @@ describe("F3 — Advanced sorting and HITL filters", () => {
       expect(requestedUrls.length).toBeGreaterThan(0);
     });
 
+    // Open the compact Filters & Sorting popover in the HITL queue header
+    fireEvent.click(screen.getByLabelText("Filtros e ordenação da fila"));
+
     fireEvent.click(screen.getByLabelText("Ordenar fila HITL"));
     fireEvent.click(screen.getByRole("option", { name: "Match Score" }));
 

@@ -225,13 +225,68 @@ describe("PdfViewer fit-width & custom zoom", () => {
     });
     expect(screen.queryByText("Renderizando PDF...")).toBeNull();
   });
+
+  it("renders unified toolbar when headerLeading is provided", async () => {
+    render(
+      <PdfViewer
+        url="http://127.0.0.1:8788/api/jobs/j1/pdf"
+        headerLeading={<span>Currículo PDF</span>}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Currículo PDF")).toBeTruthy();
+      expect(screen.getByText("1 página")).toBeTruthy();
+    });
+    expect(screen.getByRole("button", { name: /Ajustar/i })).toBeTruthy();
+  });
 });
 
-describe("HitlReviewPage compact reason banner & workspace modes", () => {
+describe("HitlReviewPage UX redesign: compact header, sub-tabs, mini-popovers, collapsible queue & shortcuts", () => {
   let fetchSpy: MockInstance<typeof globalThis.fetch>;
+
+  const longReason =
+    "Formulário bloqueado por CAPTCHA e campos obrigatórios: Preferred Name, Export Controls. O portal também exige confirmação manual de pretensão salarial e autorização de trabalho antes de prosseguir para o envio final.";
+
+  const job1 = {
+    id: "job-long-1",
+    canonical_url: "https://example.com/jobs/1",
+    source_platform: "greenhouse" as const,
+    title: "Staff Backend Engineer",
+    company: "Canonical",
+    status: "HITL_PENDING" as const,
+    match_score: 91,
+    ats_score: 89,
+    ats_details: { tailored_resume_id: "res-1" },
+    missing_requirements: ["Rust", "Kubernetes"],
+    triage_reasoning: "Alinhamento forte em Python e sistemas distribuídos.",
+    pdf_path: "data/cvs/curriculo_job-long-1.pdf",
+    has_pdf: true,
+    hitl_reason: longReason,
+    hitl_url: "https://boards.greenhouse.io/canonical/jobs/1/apply",
+    applied_at: null,
+    last_error: "Timeout ao aguardar confirmação de captcha",
+    created_at: "2026-12-20T10:00:00Z",
+    updated_at: "2026-12-20T10:15:00Z",
+    raw_jd_length: 90,
+  };
+
+  const job2 = {
+    ...job1,
+    id: "job-long-2",
+    canonical_url: "https://example.com/jobs/2",
+    hitl_url: "https://example.com/jobs/2",
+    title: "Principal Platform Engineer",
+    company: "Datadog",
+    hitl_reason: "Pergunta sobre pretensão salarial",
+    last_error: null,
+    missing_requirements: [],
+    triage_reasoning: "Ótimo match em observabilidade.",
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
     fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46]), {
         status: 200,
@@ -239,41 +294,22 @@ describe("HitlReviewPage compact reason banner & workspace modes", () => {
       }),
     );
 
-    const longReason =
-      "Formulário bloqueado por CAPTCHA e campos obrigatórios: Preferred Name, Export Controls. O portal também exige confirmação manual de pretensão salarial e autorização de trabalho antes de prosseguir para o envio final.";
-
-    const job = {
-      id: "job-long-1",
-      canonical_url: "https://example.com/jobs/1",
-      source_platform: "greenhouse" as const,
-      title: "Staff Backend Engineer",
-      company: "Canonical",
-      status: "HITL_PENDING" as const,
-      match_score: 91,
-      ats_score: 89,
-      ats_details: null,
-      missing_requirements: [],
-      triage_reasoning: "Alinhamento forte em Python e sistemas distribuídos.",
-      pdf_path: "data/cvs/curriculo_job-long-1.pdf",
-      has_pdf: true,
-      hitl_reason: longReason,
-      hitl_url: "https://example.com/jobs/1",
-      applied_at: null,
-      last_error: null,
-      created_at: "2026-12-20T10:00:00Z",
-      updated_at: "2026-12-20T10:15:00Z",
-      raw_jd_length: 90,
-    };
-
     apiMock.listJobs.mockResolvedValue({
-      items: [job],
-      total: 1,
+      items: [job1, job2],
+      total: 2,
       limit: 100,
       offset: 0,
     });
-    apiMock.getJobDetail.mockResolvedValue({
-      ...job,
-      raw_jd: "Build resilient distributed systems in Python.",
+    apiMock.getJobDetail.mockImplementation(async (id: string) =>
+      id === job2.id
+        ? { ...job2, raw_jd: "Design high-throughput telemetry pipelines." }
+        : { ...job1, raw_jd: "Build resilient distributed systems in Python." },
+    );
+    apiMock.updateJobStatus.mockResolvedValue({ ...job1, status: "APPLIED" });
+    apiMock.reexportJobPdf.mockResolvedValue({
+      job_id: job1.id,
+      pdf_path: job1.pdf_path,
+      bytes: 42000,
     });
   });
 
@@ -282,7 +318,7 @@ describe("HitlReviewPage compact reason banner & workspace modes", () => {
     cleanup();
   });
 
-  it("renders extracted chips, Expandir/Recolher toggle, domain verbs, and workspace mode tabs", async () => {
+  it("renders unified blocker banner, sub-tabs, domain verbs, and workspace mode switcher", async () => {
     render(
       <HitlReviewPage
         refreshSignal={0}
@@ -294,18 +330,21 @@ describe("HitlReviewPage compact reason banner & workspace modes", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("CAPTCHA")).toBeTruthy();
+      expect(screen.getAllByText("CAPTCHA").length).toBeGreaterThan(0);
       expect(screen.getByText("Preferred Name")).toBeTruthy();
       expect(screen.getByText("Export Controls")).toBeTruthy();
-      expect(screen.getByText("Salário")).toBeTruthy();
+      expect(screen.getAllByText("Salário").length).toBeGreaterThan(0);
     });
 
-    // Toggle expand/collapse on long HITL reason
-    const expandBtn = screen.getByRole("button", { name: /Expandir/i });
-    fireEvent.click(expandBtn);
-    expect(screen.getByRole("button", { name: /Recolher/i })).toBeTruthy();
+    // Unified banner shows technical error indicator and expands both reason + last_error
+    expect(screen.getByText("Erro técnico")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Expandir$/i }));
+    expect(screen.getByRole("button", { name: /^Recolher$/i })).toBeTruthy();
+    expect(
+      screen.getByText("Timeout ao aguardar confirmação de captcha"),
+    ).toBeTruthy();
 
-    // Clean domain verbs with tooltips preserving internal enums
+    // Clean domain verbs with tooltips preserving internal enums (Retentar agente kept visible)
     expect(screen.getByText("Confirmar envio").closest("button")?.title).toBe(
       "Marcar vaga como APPLIED",
     );
@@ -316,13 +355,149 @@ describe("HitlReviewPage compact reason banner & workspace modes", () => {
       "Mover vaga para TRIAGED_OUT",
     );
 
-    // Switch to PDF-only mode hides JD pane; switch to JD-only hides PDF viewer
-    fireEvent.click(screen.getByRole("button", { name: "Currículo PDF" }));
-    expect(screen.queryByText("Descrição da Vaga & Triagem")).toBeNull();
+    // JD sub-tab is active by default; Triagem & Gaps sub-tab reveals reasoning & missing requirements
+    expect(
+      screen.getByText("Build resilient distributed systems in Python."),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText("Alinhamento forte em Python e sistemas distribuídos."),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByRole("tab", { name: /Triagem & Gaps/i }));
+    expect(
+      screen.getByText("Alinhamento forte em Python e sistemas distribuídos."),
+    ).toBeTruthy();
+    expect(screen.getByText("Rust")).toBeTruthy();
+    expect(screen.getByText("Kubernetes")).toBeTruthy();
+
+    // Switch to PDF-only mode hides JD tablist; switch to JD-only hides PDF viewer
+    fireEvent.click(screen.getByRole("button", { name: "PDF" }));
+    expect(screen.queryByRole("tab", { name: "Job Description" })).toBeNull();
     expect(screen.getByTestId("pdf-viewer")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "JD / Triagem" }));
-    expect(screen.getByText("Descrição da Vaga & Triagem")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "JD" }));
+    expect(screen.getByRole("tab", { name: "Job Description" })).toBeTruthy();
     expect(screen.queryByTestId("pdf-viewer")).toBeNull();
+  });
+
+  it("uses mini-popovers with optional notes for Confirmar envio and Descartar, and supports Escape to cancel", async () => {
+    const onSummaryChanged = vi.fn();
+
+    render(
+      <HitlReviewPage
+        refreshSignal={0}
+        pipelineRunning={false}
+        onLaunchBrowser={vi.fn(async () => undefined)}
+        onRunApplyRetryHitl={vi.fn(async () => undefined)}
+        onSummaryChanged={onSummaryChanged}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Confirmar envio")).toBeTruthy();
+    });
+
+    // Open Confirmar envio popover and cancel via Escape (also verify shortcuts paused)
+    fireEvent.click(screen.getByText("Confirmar envio"));
+    const noteInput = screen.getByLabelText("Nota opcional");
+    fireEvent.keyDown(noteInput, { key: "j" });
+    expect(
+      screen.getByText("Build resilient distributed systems in Python."),
+    ).toBeTruthy();
+    fireEvent.change(noteInput, { target: { value: "Não deve enviar" } });
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByLabelText("Nota opcional")).toBeNull();
+    expect(apiMock.updateJobStatus).not.toHaveBeenCalled();
+
+    // Open Confirmar envio popover again, type note, and confirm
+    fireEvent.click(screen.getByText("Confirmar envio"));
+    fireEvent.change(screen.getByLabelText("Nota opcional"), {
+      target: { value: "Enviado após resolver CAPTCHA" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Confirmar$/ }));
+
+    await waitFor(() => {
+      expect(apiMock.updateJobStatus).toHaveBeenCalledWith("job-long-1", {
+        status: "APPLIED",
+        notes: "Enviado após resolver CAPTCHA",
+      });
+      expect(onSummaryChanged).toHaveBeenCalledTimes(1);
+    });
+
+    // Open Descartar popover and confirm discard with note
+    fireEvent.click(screen.getByText("Descartar"));
+    fireEvent.change(screen.getByLabelText("Nota opcional"), {
+      target: { value: "Exige relocação" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirmar descarte" }),
+    );
+
+    await waitFor(() => {
+      expect(apiMock.updateJobStatus).toHaveBeenCalledWith("job-long-1", {
+        status: "TRIAGED_OUT",
+        notes: "Exige relocação",
+      });
+    });
+  });
+
+  it("supports collapsible queue, micro-stepper, split Chromium button, overflow menu, and keyboard shortcuts", async () => {
+    const onLaunchBrowser = vi.fn(async () => undefined);
+
+    render(
+      <HitlReviewPage
+        refreshSignal={0}
+        pipelineRunning={false}
+        onLaunchBrowser={onLaunchBrowser}
+        onRunApplyRetryHitl={vi.fn(async () => undefined)}
+        onSummaryChanged={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Build resilient distributed systems in Python."),
+      ).toBeTruthy();
+    });
+
+    // Split Chromium button opens canonical_url via dropdown menu
+    fireEvent.click(screen.getByLabelText("Outras opções do Chromium"));
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Abrir link original da vaga" }),
+    );
+    await waitFor(() => {
+      expect(onLaunchBrowser).toHaveBeenCalledWith("https://example.com/jobs/1");
+    });
+
+    // Overflow ••• menu triggers Re-exportar PDF
+    fireEvent.click(screen.getByLabelText("Mais ações"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Re-exportar PDF" }));
+    await waitFor(() => {
+      expect(apiMock.reexportJobPdf).toHaveBeenCalledWith("job-long-1");
+    });
+
+    // Collapse queue via button -> shows micro-stepper 1/2
+    fireEvent.click(screen.getByLabelText("Recolher fila"));
+    expect(screen.queryByLabelText("Fila de Revisão HITL")).toBeNull();
+    expect(screen.getByText("1/2")).toBeTruthy();
+
+    // Navigate to next job via keyboard shortcut 'j'
+    fireEvent.keyDown(window, { key: "j" });
+    await waitFor(() => {
+      expect(
+        screen.getByText("Design high-throughput telemetry pipelines."),
+      ).toBeTruthy();
+      expect(screen.getByText("2/2")).toBeTruthy();
+    });
+
+    // Keyboard shortcut 'o' launches Chromium for job2
+    fireEvent.keyDown(window, { key: "o" });
+    await waitFor(() => {
+      expect(onLaunchBrowser).toHaveBeenCalledWith("https://example.com/jobs/2");
+    });
+
+    // Keyboard shortcut '[' re-expands queue
+    fireEvent.keyDown(window, { key: "[" });
+    expect(screen.getByLabelText("Fila de Revisão HITL")).toBeTruthy();
   });
 });

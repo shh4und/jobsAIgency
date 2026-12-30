@@ -529,12 +529,18 @@ describe("Desktop UI rendering smoke tests", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("Strong Python & FastAPI match.")).toBeTruthy();
+      expect(
+        screen.getByText(/We are looking for a Senior Python Engineer/i),
+      ).toBeTruthy();
     });
 
     expect(
       screen.getAllByText(/Pergunta aberta sobre pretensão salarial/i).length,
     ).toBeGreaterThan(0);
+
+    // Switch to Triagem & Gaps sub-tab to inspect reasoning and missing requirements
+    fireEvent.click(screen.getByRole("tab", { name: /Triagem & Gaps/i }));
+    expect(screen.getByText("Strong Python & FastAPI match.")).toBeTruthy();
     expect(screen.getByText("Kubernetes")).toBeTruthy();
 
     const viewer = screen.getByTestId("pdf-viewer");
@@ -554,7 +560,9 @@ describe("Desktop UI rendering smoke tests", () => {
       }),
     );
 
+    // Open mini-popover and confirm submission without notes
     fireEvent.click(screen.getByText("Confirmar envio"));
+    fireEvent.click(screen.getByRole("button", { name: /^Confirmar$/ }));
     await waitFor(() => {
       expect(apiMock.updateJobStatus).toHaveBeenCalledWith("job-hitl-1", {
         status: "APPLIED",
