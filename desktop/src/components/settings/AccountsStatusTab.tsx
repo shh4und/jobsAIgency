@@ -560,7 +560,8 @@ export function AccountsStatusTab({
               </h3>
               <p className="text-xs text-ink-muted">
                 Alternativa sem custo de API OpenRouter (<code>$0.00</code> em{" "}
-                <code>llm_usage_events</code>) para etapas texto → JSON.
+                <code>llm_usage_events</code>) para todas as etapas do pipeline
+                (texto → JSON e Apply no navegador).
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5">

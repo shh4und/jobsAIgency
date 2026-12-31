@@ -695,6 +695,7 @@ export interface PublicSettings {
   MASTER_CV_PROVIDER?: StageLlmProviderOverride;
   ONBOARDING_PROVIDER?: StageLlmProviderOverride;
   CAREER_KIT_PROVIDER?: StageLlmProviderOverride;
+  APPLY_PROVIDER?: StageLlmProviderOverride;
   CLI_LLM_CONCURRENCY?: number;
   CLI_TRIAGE_CONCURRENCY?: number;
   CLI_LLM_TIMEOUT_SECONDS?: number;

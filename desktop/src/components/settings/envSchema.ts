@@ -22,6 +22,7 @@ export interface EnvFormDraft {
   MASTER_CV_PROVIDER: StageLlmProviderOverride;
   ONBOARDING_PROVIDER: StageLlmProviderOverride;
   CAREER_KIT_PROVIDER: StageLlmProviderOverride;
+  APPLY_PROVIDER: StageLlmProviderOverride;
   CLI_LLM_CONCURRENCY: string;
   CLI_TRIAGE_CONCURRENCY: string;
   CLI_LLM_TIMEOUT_SECONDS: string;
@@ -142,6 +143,7 @@ export const STAGE_PROVIDER_LABEL: Record<string, string> = {
   "onboarding-questions": "Onboarding Q&A",
   "cover-letter": "Cover Letter",
   "interview-prep": "Interview Prep",
+  apply: "Apply (Navegador)",
 };
 
 export const CLI_PROVIDER_BIN_KEY: Record<string, EnvFieldKey> = {
@@ -303,6 +305,16 @@ export const ENV_FIELDS: ReadonlyArray<EnvFieldMeta> = [
     type: "select",
     options: STAGE_OVERRIDE_OPTIONS,
     keywords: ["override", "cover letter", "entrevista", "career kit"],
+  },
+  {
+    key: "APPLY_PROVIDER",
+    section: "llm_providers",
+    label: "Provedor específico do Apply (navegador)",
+    description:
+      "Sobrescreve o provedor global na etapa de candidaturas automatizadas (browser-use). Suporta CLIs locais com sessão stream-json persistente e todos os guardrails.",
+    type: "select",
+    options: STAGE_OVERRIDE_OPTIONS,
+    keywords: ["override", "apply", "navegador", "browser-use", "candidatura", "cli"],
   },
   {
     key: "OPENROUTER_BASE_URL",
@@ -788,6 +800,7 @@ export function publicSettingsToDraft(s: Partial<PublicSettings>): EnvFormDraft 
     MASTER_CV_PROVIDER: s.MASTER_CV_PROVIDER ?? "",
     ONBOARDING_PROVIDER: s.ONBOARDING_PROVIDER ?? "",
     CAREER_KIT_PROVIDER: s.CAREER_KIT_PROVIDER ?? "",
+    APPLY_PROVIDER: s.APPLY_PROVIDER ?? "",
     CLI_LLM_CONCURRENCY: String(s.CLI_LLM_CONCURRENCY ?? 2),
     CLI_TRIAGE_CONCURRENCY: String(s.CLI_TRIAGE_CONCURRENCY ?? 2),
     CLI_LLM_TIMEOUT_SECONDS: String(s.CLI_LLM_TIMEOUT_SECONDS ?? 180),

@@ -91,6 +91,12 @@ const cliOnlyAccounts: AccountsStatus = {
         is_cli: true,
         ready: true,
       },
+      apply: {
+        provider: "agy_cli",
+        model: "agy:default",
+        is_cli: true,
+        ready: true,
+      },
     },
   },
   gmail: {
@@ -126,6 +132,7 @@ const baseSettings: PublicSettings = {
   MASTER_CV_PROVIDER: "",
   ONBOARDING_PROVIDER: "",
   CAREER_KIT_PROVIDER: "",
+  APPLY_PROVIDER: "",
   CLI_LLM_CONCURRENCY: 2,
   CLI_TRIAGE_CONCURRENCY: 2,
   CLI_LLM_TIMEOUT_SECONDS: 180,
@@ -203,14 +210,16 @@ describe("SettingsPage — Provedores CLI Locais", () => {
     expect(screen.getByText("Claude Code CLI (claude)")).toBeTruthy();
     expect(screen.getByText("Codex CLI (codex)")).toBeTruthy();
     expect(screen.getByText("OpenCode CLI (opencode)")).toBeTruthy();
+    expect(screen.getByText(/Apply \(Navegador\)/i)).toBeTruthy();
   });
 
-  it("permite configurar LLM_PROVIDER, CLI_TRIAGE_CONCURRENCY e binários CLI na aba Configurações (.env)", async () => {
+  it("permite configurar LLM_PROVIDER, APPLY_PROVIDER, CLI_TRIAGE_CONCURRENCY e binários CLI na aba Configurações (.env)", async () => {
     render(<SettingsPage initialTab="env" />);
 
     await waitFor(() => {
       expect(screen.getByText("Provedor LLM padrão global")).toBeTruthy();
       expect(screen.getByText("LLM_PROVIDER")).toBeTruthy();
+      expect(screen.getByText("APPLY_PROVIDER")).toBeTruthy();
     });
 
     // Sub-seção CLIs Locais & Binários inicia recolhida por padrão
