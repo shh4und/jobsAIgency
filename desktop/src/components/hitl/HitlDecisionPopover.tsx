@@ -8,14 +8,57 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+export type HitlDecisionVariant = "applied" | "approve" | "discard";
+
 export interface HitlDecisionPopoverProps {
-  variant: "applied" | "discard";
+  variant: HitlDecisionVariant;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   disabled: boolean;
   busy: boolean;
   onConfirm: (notes?: string) => Promise<void> | void;
 }
+
+const VARIANT_META: Record<
+  HitlDecisionVariant,
+  {
+    triggerLabel: string;
+    triggerTitle: string;
+    dialogLabel: string;
+    heading: string;
+    placeholder: string;
+    confirmLabel: string;
+    positive: boolean;
+  }
+> = {
+  applied: {
+    triggerLabel: "Confirmar envio",
+    triggerTitle: "Marcar vaga como APPLIED",
+    dialogLabel: "Confirmar candidatura",
+    heading: "Confirmar envio",
+    placeholder: "Nota opcional sobre o envio...",
+    confirmLabel: "Confirmar",
+    positive: true,
+  },
+  approve: {
+    triggerLabel: "Aprovada",
+    triggerTitle: "Aprovar vaga na triagem (mover para TRIAGED_IN)",
+    dialogLabel: "Aprovar vaga na triagem",
+    heading: "Aprovar vaga na triagem",
+    placeholder: "Nota opcional sobre a aprovação...",
+    confirmLabel: "Aprovar",
+    positive: true,
+  },
+  discard: {
+    triggerLabel: "Descartar",
+    triggerTitle: "Mover vaga para TRIAGED_OUT",
+    dialogLabel: "Descartar vaga da fila",
+    heading: "Descartar vaga",
+    placeholder: "Motivo ou nota opcional...",
+    confirmLabel: "Confirmar descarte",
+    positive: false,
+  },
+};
 
 export function HitlDecisionPopover({
   variant,
@@ -31,7 +74,8 @@ export function HitlDecisionPopover({
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const isApplied = variant === "applied";
+  const meta = VARIANT_META[variant];
+  const isPositive = meta.positive;
 
   useLayoutEffect(() => {
     if (!open || !triggerRef.current) return;
@@ -105,23 +149,21 @@ export function HitlDecisionPopover({
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => onOpenChange(!open)}
-        title={
-          isApplied ? "Marcar vaga como APPLIED" : "Mover vaga para TRIAGED_OUT"
-        }
+        title={meta.triggerTitle}
         className={
-          isApplied
+          isPositive
             ? "inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-status-ok/40 bg-status-ok/14 px-2.5 py-1.5 text-xs font-medium text-status-ok-fg transition-colors hover:bg-status-ok/22 disabled:opacity-50"
             : "inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-status-err/30 bg-transparent px-2.5 py-1.5 text-xs font-medium text-status-err-fg transition-colors hover:bg-status-err/14 disabled:opacity-50"
         }
       >
         {busy ? (
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-        ) : isApplied ? (
+        ) : isPositive ? (
           <CheckCircle2 className="h-3.5 w-3.5" />
         ) : (
           <XCircle className="h-3.5 w-3.5" />
         )}
-        <span>{isApplied ? "Confirmar envio" : "Descartar"}</span>
+        <span>{meta.triggerLabel}</span>
       </button>
 
       {open &&
@@ -130,21 +172,19 @@ export function HitlDecisionPopover({
           <div
             ref={popoverRef}
             role="dialog"
-            aria-label={
-              isApplied ? "Confirmar candidatura" : "Descartar vaga da fila"
-            }
+            aria-label={meta.dialogLabel}
             style={{ position: "fixed", left: pos.left, top: pos.top, width: 288 }}
             className="z-[920] rounded-[var(--radius-card)] border border-hairline-strong bg-surface-1 p-3 shadow-xl shadow-black/30"
           >
             <form onSubmit={(e) => void handleSubmit(e)} className="space-y-2.5">
               <div className="flex items-center gap-1.5">
-                {isApplied ? (
+                {isPositive ? (
                   <CheckCircle2 className="h-3.5 w-3.5 text-status-ok" />
                 ) : (
                   <XCircle className="h-3.5 w-3.5 text-status-err" />
                 )}
                 <span className="text-xs font-semibold text-ink-primary">
-                  {isApplied ? "Confirmar envio" : "Descartar vaga"}
+                  {meta.heading}
                 </span>
               </div>
 
@@ -153,11 +193,7 @@ export function HitlDecisionPopover({
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder={
-                  isApplied
-                    ? "Nota opcional sobre o envio..."
-                    : "Motivo ou nota opcional..."
-                }
+                placeholder={meta.placeholder}
                 aria-label="Nota opcional"
                 className="w-full rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
               />
@@ -174,12 +210,12 @@ export function HitlDecisionPopover({
                   type="submit"
                   disabled={disabled || busy}
                   className={
-                    isApplied
+                    isPositive
                       ? "rounded-[var(--radius-control)] border border-status-ok/50 bg-status-ok/20 px-2.5 py-1 text-xs font-medium text-status-ok-fg transition-colors hover:bg-status-ok/30 disabled:opacity-50"
                       : "rounded-[var(--radius-control)] border border-status-err/45 bg-status-err/18 px-2.5 py-1 text-xs font-medium text-status-err-fg transition-colors hover:bg-status-err/28 disabled:opacity-50"
                   }
                 >
-                  {isApplied ? "Confirmar" : "Confirmar descarte"}
+                  {meta.confirmLabel}
                 </button>
               </div>
             </form>

@@ -7,7 +7,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
-import { parseHitlReason } from "../lib/hitlParser";
+import { getHitlOrigin, parseHitlReason } from "../lib/hitlParser";
 
 const pdfjsMock = vi.hoisted(() => ({
   getDocument: vi.fn((_src?: unknown) => ({
@@ -86,6 +86,22 @@ describe("parseHitlReason", () => {
       chips: [],
       isTruncatable: false,
     });
+  });
+
+  it("classifies HITL origin as apply vs triage based on CV/PDF presence", () => {
+    expect(
+      getHitlOrigin({ status: "HITL_PENDING", has_pdf: false, pdf_path: null }),
+    ).toBe("triage");
+    expect(
+      getHitlOrigin({
+        status: "HITL_PENDING",
+        has_pdf: true,
+        pdf_path: "data/cvs/cv.pdf",
+      }),
+    ).toBe("apply");
+    expect(
+      getHitlOrigin({ status: "CV_READY", has_pdf: false, pdf_path: null }),
+    ).toBe("apply");
   });
 });
 
@@ -499,5 +515,92 @@ describe("HitlReviewPage UX redesign: compact header, sub-tabs, mini-popovers, c
     // Keyboard shortcut '[' re-expands queue
     fireEvent.keyDown(window, { key: "[" });
     expect(screen.getByLabelText("Fila de Revisão HITL")).toBeTruthy();
+  });
+
+  it("hides PDF preview, mode switcher, Confirmar envio, and Retentar agente for triage HITL jobs without PDF, showing Aprovada (TRIAGED_IN) instead", async () => {
+    const onSummaryChanged = vi.fn();
+    const triageHitlJob = {
+      ...job1,
+      id: "job-triage-hitl-1",
+      title: "Desenvolvedor Fullstack Pleno",
+      company: "Jobbol",
+      status: "HITL_PENDING" as const,
+      match_score: 0,
+      ats_score: null,
+      ats_details: null,
+      pdf_path: null,
+      has_pdf: false,
+      hitl_reason: "Possível clone cross-city (similaridade=100%) de e44625cc.",
+      hitl_url: "https://example.com/jobs/triage-1",
+      last_error: null,
+    };
+
+    apiMock.listJobs.mockResolvedValueOnce({
+      items: [triageHitlJob],
+      total: 1,
+      limit: 100,
+      offset: 0,
+    });
+    apiMock.getJobDetail.mockResolvedValueOnce({
+      ...triageHitlJob,
+      raw_jd: "Empresa de Tecnologia busca Desenvolvedor Fullstack Pleno.",
+    });
+    apiMock.updateJobStatus.mockResolvedValueOnce({
+      ...triageHitlJob,
+      status: "TRIAGED_IN",
+    });
+
+    render(
+      <HitlReviewPage
+        refreshSignal={0}
+        pipelineRunning={false}
+        onLaunchBrowser={vi.fn(async () => undefined)}
+        onRunApplyRetryHitl={vi.fn(async () => undefined)}
+        onSummaryChanged={onSummaryChanged}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "Empresa de Tecnologia busca Desenvolvedor Fullstack Pleno.",
+        ),
+      ).toBeTruthy();
+    });
+
+    // No PDF pane and no workspace mode switcher when job has no PDF
+    expect(screen.queryByTestId("pdf-viewer")).toBeNull();
+    expect(screen.queryByText(/Nenhum PDF gerado/i)).toBeNull();
+    expect(
+      screen.queryByRole("group", { name: "Modo de visualização do workspace" }),
+    ).toBeNull();
+
+    // No apply-only buttons; Aprovada + Descartar are shown instead
+    expect(screen.queryByText("Confirmar envio")).toBeNull();
+    expect(screen.queryByText("Retentar agente")).toBeNull();
+    expect(screen.getByText("Descartar")).toBeTruthy();
+
+    const approveBtn = screen.getByText("Aprovada").closest("button");
+    expect(approveBtn?.title).toBe(
+      "Aprovar vaga na triagem (mover para TRIAGED_IN)",
+    );
+
+    // Approve via mini-popover -> sends TRIAGED_IN with optional note
+    fireEvent.click(screen.getByText("Aprovada"));
+    fireEvent.change(screen.getByLabelText("Nota opcional"), {
+      target: { value: "Não é duplicata, vaga distinta" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Aprovar$/ }));
+
+    await waitFor(() => {
+      expect(apiMock.updateJobStatus).toHaveBeenCalledWith(
+        "job-triage-hitl-1",
+        {
+          status: "TRIAGED_IN",
+          notes: "Não é duplicata, vaga distinta",
+        },
+      );
+      expect(onSummaryChanged).toHaveBeenCalledTimes(1);
+    });
   });
 });

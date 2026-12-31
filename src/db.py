@@ -793,7 +793,12 @@ class JobRepository:
             if ats_details is not None
             else None
         )
-        clear_hitl = status in (JobStatus.CV_READY, JobStatus.EXPIRED, JobStatus.APPLIED)
+        clear_hitl = status in (
+            JobStatus.TRIAGED_IN,
+            JobStatus.CV_READY,
+            JobStatus.EXPIRED,
+            JobStatus.APPLIED,
+        )
         hitl_sql = ", hitl_reason = NULL, hitl_url = NULL" if clear_hitl else ""
         with self._transaction() as conn:
             cur = conn.execute(

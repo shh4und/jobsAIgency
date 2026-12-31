@@ -9,7 +9,7 @@ import {
   HitlWorkspaceHeader,
 } from "../components/hitl/HitlWorkspaceHeader";
 import { ApiError, api, getJobPdfUrl } from "../lib/api";
-import { parseHitlReason } from "../lib/hitlParser";
+import { getHitlOrigin, parseHitlReason } from "../lib/hitlParser";
 import { pushNotification } from "../lib/notifications";
 import type {
   HasPdfFilter,
@@ -125,7 +125,7 @@ export function HitlReviewPage({
   const [detailError, setDetailError] = useState<string | null>(null);
 
   const [busyAction, setBusyAction] = useState<
-    "applied" | "discard" | "retry" | "browser" | null
+    "applied" | "approve" | "discard" | "retry" | "browser" | null
   >(null);
   const [copiedJd, setCopiedJd] = useState(false);
   const [pdfRefreshNonce, setPdfRefreshNonce] = useState(0);
@@ -362,8 +362,8 @@ export function HitlReviewPage({
   );
 
   async function handleMarkStatus(
-    nextStatus: "APPLIED" | "TRIAGED_OUT",
-    actionKey: "applied" | "discard",
+    nextStatus: "APPLIED" | "TRIAGED_IN" | "TRIAGED_OUT",
+    actionKey: "applied" | "approve" | "discard",
     notes?: string,
   ) {
     if (!detail) return;
@@ -373,14 +373,17 @@ export function HitlReviewPage({
         status: nextStatus,
         notes: notes?.trim() || undefined,
       });
+      const successTitle =
+        nextStatus === "APPLIED"
+          ? "Candidatura confirmada como enviada."
+          : nextStatus === "TRIAGED_IN"
+            ? "Vaga aprovada na triagem (TRIAGED_IN)."
+            : "Vaga descartada da fila.";
       pushNotification(
         {
           category: "system",
           kind: "success",
-          title:
-            nextStatus === "APPLIED"
-              ? "Candidatura confirmada como enviada."
-              : "Vaga descartada da fila.",
+          title: successTitle,
         },
         { durationMs: 3500, recordInHistory: false },
       );
@@ -584,13 +587,13 @@ export function HitlReviewPage({
       } else if (key === "k") {
         e.preventDefault();
         handleSelectPrev();
-      } else if (key === "1") {
+      } else if (key === "1" && detail?.has_pdf) {
         e.preventDefault();
         setWorkspaceMode("split");
-      } else if (key === "2") {
+      } else if (key === "2" && detail?.has_pdf) {
         e.preventDefault();
         setWorkspaceMode("jd");
-      } else if (key === "3") {
+      } else if (key === "3" && detail?.has_pdf) {
         e.preventDefault();
         setWorkspaceMode("pdf");
       } else if (key === "o" && detail && busyAction === null) {
@@ -645,8 +648,20 @@ export function HitlReviewPage({
     : undefined;
   const pdfUrl = detail ? getJobPdfUrl(detail.id, { cacheKey: pdfCacheKey }) : "";
 
-  const showJdPane = workspaceMode === "split" || workspaceMode === "jd";
-  const showPdfPane = workspaceMode === "split" || workspaceMode === "pdf";
+  const hitlOrigin = useMemo(
+    () => (detail ? getHitlOrigin(detail) : "apply"),
+    [detail],
+  );
+
+  const hasPdf = Boolean(detail?.has_pdf);
+  const effectiveWorkspaceMode: HitlWorkspaceMode = hasPdf
+    ? workspaceMode
+    : "jd";
+  const showJdPane =
+    effectiveWorkspaceMode === "split" || effectiveWorkspaceMode === "jd";
+  const showPdfPane =
+    hasPdf &&
+    (effectiveWorkspaceMode === "split" || effectiveWorkspaceMode === "pdf");
 
   return (
     <div className="flex h-full min-h-0 overflow-hidden">
@@ -727,13 +742,14 @@ export function HitlReviewPage({
           <>
             <HitlWorkspaceHeader
               detail={detail}
+              hitlOrigin={hitlOrigin}
               queueCollapsed={queueCollapsed}
               onExpandQueue={() => setQueueCollapsed(false)}
               currentIndex={currentIndex}
               queueLength={queue.length}
               onSelectPrev={handleSelectPrev}
               onSelectNext={handleSelectNext}
-              workspaceMode={workspaceMode}
+              workspaceMode={effectiveWorkspaceMode}
               onWorkspaceModeChange={setWorkspaceMode}
               busyAction={busyAction}
               pipelineRunning={pipelineRunning}
@@ -746,6 +762,9 @@ export function HitlReviewPage({
               }
               onConfirmApplied={(notes) =>
                 handleMarkStatus("APPLIED", "applied", notes)
+              }
+              onConfirmApprove={(notes) =>
+                handleMarkStatus("TRIAGED_IN", "approve", notes)
               }
               onConfirmDiscard={(notes) =>
                 handleMarkStatus("TRIAGED_OUT", "discard", notes)
@@ -777,15 +796,17 @@ export function HitlReviewPage({
                   copiedJd={copiedJd}
                   onCopyJd={() => void handleCopyJd()}
                   style={
-                    workspaceMode === "split"
+                    effectiveWorkspaceMode === "split"
                       ? { width: `${splitPct}%` }
                       : undefined
                   }
-                  className={workspaceMode === "split" ? "shrink-0" : "flex-1"}
+                  className={
+                    effectiveWorkspaceMode === "split" ? "shrink-0" : "flex-1"
+                  }
                 />
               )}
 
-              {workspaceMode === "split" && (
+              {hasPdf && effectiveWorkspaceMode === "split" && (
                 <div
                   role="separator"
                   aria-orientation="vertical"

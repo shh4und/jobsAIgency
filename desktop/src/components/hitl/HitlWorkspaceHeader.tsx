@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import type { HitlOrigin } from "../../lib/hitlParser";
 import type { JobDetail } from "../../lib/types";
 import { DuplicateBadge } from "../DuplicateBadge";
 import { PlatformBadge, StatusBadge } from "../StatusBadge";
@@ -23,10 +24,11 @@ import { HitlDecisionPopover } from "./HitlDecisionPopover";
 
 export type HitlWorkspaceMode = "split" | "jd" | "pdf";
 
-type ActiveOverlay = "applied" | "discard" | "chromium" | "more" | null;
+type ActiveOverlay = "applied" | "approve" | "discard" | "chromium" | "more" | null;
 
 export interface HitlWorkspaceHeaderProps {
   detail: JobDetail;
+  hitlOrigin: HitlOrigin;
   queueCollapsed: boolean;
   onExpandQueue: () => void;
   currentIndex: number;
@@ -35,7 +37,7 @@ export interface HitlWorkspaceHeaderProps {
   onSelectNext: () => void;
   workspaceMode: HitlWorkspaceMode;
   onWorkspaceModeChange: (mode: HitlWorkspaceMode) => void;
-  busyAction: "applied" | "discard" | "retry" | "browser" | null;
+  busyAction: "applied" | "approve" | "discard" | "retry" | "browser" | null;
   pipelineRunning: boolean;
   reexportingPdf: boolean;
   canReexportPdf: boolean;
@@ -43,6 +45,7 @@ export interface HitlWorkspaceHeaderProps {
   onDismissDuplicate: () => void;
   onOpenChromium: (urlOverride?: string) => void;
   onConfirmApplied: (notes?: string) => Promise<void>;
+  onConfirmApprove: (notes?: string) => Promise<void>;
   onConfirmDiscard: (notes?: string) => Promise<void>;
   onRetryHitl: () => void;
   onReexportPdf: () => void;
@@ -55,6 +58,7 @@ export interface HitlWorkspaceHeaderProps {
 
 export function HitlWorkspaceHeader({
   detail,
+  hitlOrigin,
   queueCollapsed,
   onExpandQueue,
   currentIndex,
@@ -71,6 +75,7 @@ export function HitlWorkspaceHeader({
   onDismissDuplicate,
   onOpenChromium,
   onConfirmApplied,
+  onConfirmApprove,
   onConfirmDiscard,
   onRetryHitl,
   onReexportPdf,
@@ -223,55 +228,57 @@ export function HitlWorkspaceHeader({
           </h2>
         </div>
 
-        {/* Workspace layout mode switcher */}
-        <div
-          role="group"
-          aria-label="Modo de visualização do workspace"
-          className="inline-flex shrink-0 items-center rounded-[var(--radius-control)] border border-hairline bg-canvas p-0.5 text-xs"
-        >
-          {(
-            [
-              {
-                id: "split",
-                label: "Lado a lado",
-                title: "Lado a lado (atalho: 1)",
-                icon: Columns2,
-              },
-              {
-                id: "jd",
-                label: "JD",
-                title: "Apenas JD / Triagem (atalho: 2)",
-                icon: null,
-              },
-              {
-                id: "pdf",
-                label: "PDF",
-                title: "Apenas Currículo PDF (atalho: 3)",
-                icon: null,
-              },
-            ] as const
-          ).map((mode) => {
-            const active = workspaceMode === mode.id;
-            const Icon = mode.icon;
-            return (
-              <button
-                key={mode.id}
-                type="button"
-                aria-pressed={active}
-                title={mode.title}
-                onClick={() => onWorkspaceModeChange(mode.id)}
-                className={`inline-flex items-center gap-1 rounded-[var(--radius-control)] px-2 py-0.5 font-medium transition-colors ${
-                  active
-                    ? "bg-surface-2 text-ink-primary"
-                    : "text-ink-muted hover:text-ink-primary"
-                }`}
-              >
-                {Icon && <Icon className="h-3 w-3" />}
-                <span>{mode.label}</span>
-              </button>
-            );
-          })}
-        </div>
+        {/* Workspace layout mode switcher — only shown when a PDF exists to compare */}
+        {detail.has_pdf && (
+          <div
+            role="group"
+            aria-label="Modo de visualização do workspace"
+            className="inline-flex shrink-0 items-center rounded-[var(--radius-control)] border border-hairline bg-canvas p-0.5 text-xs"
+          >
+            {(
+              [
+                {
+                  id: "split",
+                  label: "Lado a lado",
+                  title: "Lado a lado (atalho: 1)",
+                  icon: Columns2,
+                },
+                {
+                  id: "jd",
+                  label: "JD",
+                  title: "Apenas JD / Triagem (atalho: 2)",
+                  icon: null,
+                },
+                {
+                  id: "pdf",
+                  label: "PDF",
+                  title: "Apenas Currículo PDF (atalho: 3)",
+                  icon: null,
+                },
+              ] as const
+            ).map((mode) => {
+              const active = workspaceMode === mode.id;
+              const Icon = mode.icon;
+              return (
+                <button
+                  key={mode.id}
+                  type="button"
+                  aria-pressed={active}
+                  title={mode.title}
+                  onClick={() => onWorkspaceModeChange(mode.id)}
+                  className={`inline-flex items-center gap-1 rounded-[var(--radius-control)] px-2 py-0.5 font-medium transition-colors ${
+                    active
+                      ? "bg-surface-2 text-ink-primary"
+                      : "text-ink-muted hover:text-ink-primary"
+                  }`}
+                >
+                  {Icon && <Icon className="h-3 w-3" />}
+                  <span>{mode.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Row 2: Metadata badges + Focused Decision & Browser Actions */}
@@ -344,35 +351,53 @@ export function HitlWorkspaceHeader({
             )}
           </div>
 
-          {/* Confirmar envio (with mini-popover for optional note) */}
-          <HitlDecisionPopover
-            variant="applied"
-            open={activeOverlay === "applied"}
-            onOpenChange={(next) => setActiveOverlay(next ? "applied" : null)}
-            disabled={busyAction !== null}
-            busy={busyAction === "applied"}
-            onConfirm={onConfirmApplied}
-          />
+          {hitlOrigin === "apply" ? (
+            <>
+              {/* Confirmar envio (application attempts only) */}
+              <HitlDecisionPopover
+                variant="applied"
+                open={activeOverlay === "applied"}
+                onOpenChange={(next) =>
+                  setActiveOverlay(next ? "applied" : null)
+                }
+                disabled={busyAction !== null}
+                busy={busyAction === "applied"}
+                onConfirm={onConfirmApplied}
+              />
 
-          {/* Retentar agente (kept visible directly in header) */}
-          <button
-            type="button"
-            disabled={busyAction !== null || pipelineRunning}
-            onClick={onRetryHitl}
-            title={
-              pipelineRunning
-                ? "Aguarde a execução atual do pipeline terminar"
-                : "Executar apply --retry-hitl para esta vaga"
-            }
-            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-accent/50 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {busyAction === "retry" ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <RotateCcw className="h-3.5 w-3.5 text-accent" />
-            )}
-            <span>Retentar agente</span>
-          </button>
+              {/* Retentar agente (application attempts only, kept visible directly in header) */}
+              <button
+                type="button"
+                disabled={busyAction !== null || pipelineRunning}
+                onClick={onRetryHitl}
+                title={
+                  pipelineRunning
+                    ? "Aguarde a execução atual do pipeline terminar"
+                    : "Executar apply --retry-hitl para esta vaga"
+                }
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-accent/50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {busyAction === "retry" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="h-3.5 w-3.5 text-accent" />
+                )}
+                <span>Retentar agente</span>
+              </button>
+            </>
+          ) : (
+            /* Aprovada (triage HITL: JD_FETCHED -> TRIAGED_IN) */
+            <HitlDecisionPopover
+              variant="approve"
+              open={activeOverlay === "approve"}
+              onOpenChange={(next) =>
+                setActiveOverlay(next ? "approve" : null)
+              }
+              disabled={busyAction !== null}
+              busy={busyAction === "approve"}
+              onConfirm={onConfirmApprove}
+            />
+          )}
 
           {/* Descartar (with mini-popover for optional note) */}
           <HitlDecisionPopover
