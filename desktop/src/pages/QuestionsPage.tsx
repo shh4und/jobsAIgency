@@ -1,8 +1,8 @@
 import {
   AlertCircle,
   Check,
-  CheckCircle2,
   EyeOff,
+  Info,
   Loader2,
   MessageSquareText,
   Plus,
@@ -10,13 +10,28 @@ import {
   RotateCcw,
   Save,
   Search,
-  Trash2,
+  Undo2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import { Select } from "../components/Select";
+import { DeleteQuestionButton } from "../components/questions/DeleteQuestionButton";
+import {
+  CATEGORY_OPTIONS,
+  LANGUAGE_OPTIONS,
+  categoryLabel,
+  languageLabel,
+} from "../components/questions/questionLabels";
 import { ApiError, api } from "../lib/api";
 import { formatDateTime as formatStandardDateTime } from "../lib/dateFormat";
+import { pushNotification, type NotificationKind } from "../lib/notifications";
 import type { FormQuestionRecord, FormQuestionStatus } from "../lib/types";
 
 export interface QuestionsPageProps {
@@ -26,12 +41,24 @@ export interface QuestionsPageProps {
 
 type StatusFilter = FormQuestionStatus | "ALL";
 
+/** Server-side page size; the UI warns when the list hits this ceiling. */
+export const QUESTIONS_LIST_LIMIT = 150;
+
+/** Sentinel used by the client-side filters for empty category/language. */
+const EMPTY_FILTER_VALUE = "__none__";
+
 const STATUS_TABS: { id: StatusFilter; label: string }[] = [
   { id: "PENDING", label: "Pendentes" },
   { id: "ANSWERED", label: "Respondidas" },
   { id: "IGNORED", label: "Ignoradas" },
   { id: "ALL", label: "Todas" },
 ];
+
+const STATUS_TAB_LABEL: Record<FormQuestionStatus, string> = {
+  PENDING: "Pendentes",
+  ANSWERED: "Respondidas",
+  IGNORED: "Ignoradas",
+};
 
 const STATUS_META: Record<
   FormQuestionStatus,
@@ -54,25 +81,6 @@ const STATUS_META: Record<
   },
 };
 
-const CATEGORY_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: "", label: "Sem categoria" },
-  { value: "experience", label: "Experiência (experience)" },
-  { value: "motivation", label: "Motivação (motivation)" },
-  { value: "salary", label: "Salário (salary)" },
-  { value: "work_authorization", label: "Autorização de Trabalho (work_authorization)" },
-  { value: "technical", label: "Técnica (technical)" },
-  { value: "diversity", label: "Diversidade (diversity)" },
-  { value: "other", label: "Outra (other)" },
-];
-
-const LANGUAGE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: "", label: "Não definido" },
-  { value: "pt-BR", label: "Português (pt-BR)" },
-  { value: "en", label: "Inglês (en)" },
-  { value: "es", label: "Espanhol (es)" },
-  { value: "Outro", label: "Outro" },
-];
-
 function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return "—";
   return formatStandardDateTime(iso, { fallback: iso });
@@ -83,13 +91,56 @@ function isEditableTarget(target: EventTarget | null): boolean {
   const tag = target.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
   if (target.isContentEditable) return true;
-  return Boolean(target.closest("[contenteditable='true']"));
+  return Boolean(
+    target.closest(
+      "[contenteditable='true'], [role='combobox'], [role='listbox']",
+    ),
+  );
+}
+
+function isSubmitChord(e: ReactKeyboardEvent): boolean {
+  return e.key === "Enter" && (e.ctrlKey || e.metaKey);
 }
 
 interface QuestionDraft {
   answer: string;
   category: string;
   language: string;
+}
+
+function savedDraftOf(item: FormQuestionRecord): QuestionDraft {
+  return {
+    answer: item.answer ?? "",
+    category: item.category ?? "",
+    language: item.language ?? "",
+  };
+}
+
+function draftEquals(a: QuestionDraft, b: QuestionDraft): boolean {
+  return (
+    a.answer === b.answer &&
+    a.category === b.category &&
+    a.language === b.language
+  );
+}
+
+function notify(kind: NotificationKind, title: string, body?: string) {
+  pushNotification(
+    { category: "system", kind, title, body },
+    {
+      durationMs: kind === "error" ? 6500 : 3200,
+      recordInHistory: kind === "error",
+    },
+  );
+}
+
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof ApiError ? err.message : fallback;
+}
+
+function filterKey(value: string | null | undefined): string {
+  const v = (value ?? "").trim();
+  return v || EMPTY_FILTER_VALUE;
 }
 
 export function QuestionsPage({
@@ -99,8 +150,11 @@ export function QuestionsPage({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("PENDING");
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("");
+  const [languageFilter, setLanguageFilter] = useState("");
 
   const [items, setItems] = useState<FormQuestionRecord[]>([]);
+  const [total, setTotal] = useState(0);
   const [counts, setCounts] = useState<Record<FormQuestionStatus, number>>({
     PENDING: 0,
     ANSWERED: 0,
@@ -108,12 +162,9 @@ export function QuestionsPage({
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{
-    kind: "ok" | "err";
-    text: string;
-  } | null>(null);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  /** Only *active* edits live here (value diverges from the saved record). */
   const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -124,6 +175,10 @@ export function QuestionsPage({
   const [newCategory, setNewCategory] = useState("");
   const [newLanguage, setNewLanguage] = useState("pt-BR");
   const [creating, setCreating] = useState(false);
+
+  const rowRefs = useRef(new Map<string, HTMLButtonElement>());
+  const scrollPendingRef = useRef(false);
+  const pendingSelectIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -141,36 +196,38 @@ export function QuestionsPage({
           {
             status: statusFilter,
             q: debouncedQuery || undefined,
-            limit: 150,
+            limit: QUESTIONS_LIST_LIMIT,
           },
           signal,
         );
         setItems(res.items);
+        setTotal(typeof res.total === "number" ? res.total : res.items.length);
         setCounts(res.counts);
+        const preferredId = pendingSelectIdRef.current;
+        pendingSelectIdRef.current = null;
         setSelectedId((prev) => {
+          if (preferredId && res.items.some((it) => it.id === preferredId)) {
+            return preferredId;
+          }
           if (prev && res.items.some((it) => it.id === prev)) return prev;
           return res.items[0]?.id ?? null;
         });
+        // Prune drafts that now match the persisted value (no phantom dirty).
         setDrafts((prev) => {
+          let changed = false;
           const next: Record<string, QuestionDraft> = { ...prev };
           for (const item of res.items) {
-            if (!next[item.id]) {
-              next[item.id] = {
-                answer: item.answer ?? "",
-                category: item.category ?? "",
-                language: item.language ?? "",
-              };
+            const draft = next[item.id];
+            if (draft && draftEquals(draft, savedDraftOf(item))) {
+              delete next[item.id];
+              changed = true;
             }
           }
-          return next;
+          return changed ? next : prev;
         });
       } catch (err) {
         if ((err as Error).name === "AbortError") return;
-        setError(
-          err instanceof ApiError
-            ? err.message
-            : "Erro ao carregar perguntas salvas.",
-        );
+        setError(errorMessage(err, "Erro ao carregar perguntas salvas."));
       } finally {
         setLoading(false);
       }
@@ -184,78 +241,138 @@ export function QuestionsPage({
     return () => controller.abort();
   }, [fetchQuestions, refreshSignal]);
 
+  // Client-side filters (category / language) over the loaded page.
+  const categoryFilterOptions = useMemo(() => {
+    const keys = new Set<string>();
+    for (const it of items) keys.add(filterKey(it.category));
+    if (categoryFilter) keys.add(categoryFilter);
+    return Array.from(keys)
+      .map((key) => ({
+        value: key,
+        label:
+          key === EMPTY_FILTER_VALUE ? "Sem categoria" : categoryLabel(key),
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label, "pt-BR"));
+  }, [items, categoryFilter]);
+
+  const languageFilterOptions = useMemo(() => {
+    const keys = new Set<string>();
+    for (const it of items) keys.add(filterKey(it.language));
+    if (languageFilter) keys.add(languageFilter);
+    return Array.from(keys)
+      .map((key) => ({
+        value: key,
+        label:
+          key === EMPTY_FILTER_VALUE ? "Idioma não definido" : languageLabel(key),
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label, "pt-BR"));
+  }, [items, languageFilter]);
+
+  const visibleItems = useMemo(
+    () =>
+      items.filter(
+        (it) =>
+          (!categoryFilter || filterKey(it.category) === categoryFilter) &&
+          (!languageFilter || filterKey(it.language) === languageFilter),
+      ),
+    [items, categoryFilter, languageFilter],
+  );
+
+  const clientFiltersActive = Boolean(categoryFilter || languageFilter);
+  const listTruncated =
+    items.length >= QUESTIONS_LIST_LIMIT || total > items.length;
+
+  // Keep the selection inside the visible (filtered) list.
+  useEffect(() => {
+    if (pendingSelectIdRef.current) return;
+    if (visibleItems.length === 0) return;
+    if (selectedId && visibleItems.some((it) => it.id === selectedId)) return;
+    setSelectedId(visibleItems[0].id);
+  }, [visibleItems, selectedId]);
+
+  // Scroll the keyboard-selected row into view (j/k / arrows only).
+  useEffect(() => {
+    if (!scrollPendingRef.current || !selectedId) return;
+    scrollPendingRef.current = false;
+    const el = rowRefs.current.get(selectedId);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest" });
+    }
+  }, [selectedId]);
+
   // Keyboard shortcuts j/k & ArrowDown/ArrowUp for list navigation
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isEditableTarget(e.target)) return;
-      if (items.length === 0) return;
+      if (visibleItems.length === 0) return;
 
-      if (e.key === "j" || e.key === "ArrowDown") {
-        e.preventDefault();
-        setCreateMode(false);
-        setSelectedId((prev) => {
-          const idx = items.findIndex((it) => it.id === prev);
-          const nextIdx = idx < 0 ? 0 : Math.min(items.length - 1, idx + 1);
-          return items[nextIdx]?.id ?? null;
-        });
-      } else if (e.key === "k" || e.key === "ArrowUp") {
-        e.preventDefault();
-        setCreateMode(false);
-        setSelectedId((prev) => {
-          const idx = items.findIndex((it) => it.id === prev);
-          const nextIdx = idx <= 0 ? 0 : idx - 1;
-          return items[nextIdx]?.id ?? null;
-        });
-      }
+      let delta = 0;
+      if (e.key === "j" || e.key === "ArrowDown") delta = 1;
+      else if (e.key === "k" || e.key === "ArrowUp") delta = -1;
+      if (delta === 0) return;
+
+      e.preventDefault();
+      setCreateMode(false);
+      setSelectedId((prev) => {
+        const idx = visibleItems.findIndex((it) => it.id === prev);
+        const nextIdx =
+          idx < 0
+            ? 0
+            : Math.max(0, Math.min(visibleItems.length - 1, idx + delta));
+        const nextId = visibleItems[nextIdx]?.id ?? null;
+        if (nextId && nextId !== prev) {
+          scrollPendingRef.current = true;
+        }
+        return nextId;
+      });
     }
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [items]);
+  }, [visibleItems]);
 
   function getDraft(item: FormQuestionRecord): QuestionDraft {
-    return (
-      drafts[item.id] ?? {
-        answer: item.answer ?? "",
-        category: item.category ?? "",
-        language: item.language ?? "",
-      }
-    );
+    return drafts[item.id] ?? savedDraftOf(item);
   }
 
   function patchDraft(item: FormQuestionRecord, patch: Partial<QuestionDraft>) {
-    setDrafts((prev) => ({
-      ...prev,
-      [item.id]: {
-        ...getDraft(item),
-        ...patch,
-      },
-    }));
+    setDrafts((prev) => {
+      const saved = savedDraftOf(item);
+      const merged: QuestionDraft = { ...(prev[item.id] ?? saved), ...patch };
+      const next = { ...prev };
+      if (draftEquals(merged, saved)) {
+        delete next[item.id];
+      } else {
+        next[item.id] = merged;
+      }
+      return next;
+    });
+  }
+
+  function discardDraft(itemId: string) {
+    setDrafts((prev) => {
+      if (!(itemId in prev)) return prev;
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
   }
 
   const selectedItem = useMemo(
-    () => items.find((it) => it.id === selectedId) ?? null,
-    [items, selectedId],
+    () => visibleItems.find((it) => it.id === selectedId) ?? null,
+    [visibleItems, selectedId],
   );
 
   const selectedDraft = selectedItem ? getDraft(selectedItem) : null;
-
-  const isSelectedDirty = useMemo(() => {
-    if (!selectedItem || !selectedDraft) return false;
-    return (
-      selectedDraft.answer !== (selectedItem.answer ?? "") ||
-      selectedDraft.category !== (selectedItem.category ?? "") ||
-      selectedDraft.language !== (selectedItem.language ?? "")
-    );
-  }, [selectedItem, selectedDraft]);
+  const isSelectedDirty = Boolean(selectedItem && drafts[selectedItem.id]);
 
   const categoryChoices = useMemo(() => {
     const current = selectedDraft?.category?.trim() ?? "";
     if (!current || CATEGORY_OPTIONS.some((o) => o.value === current)) {
       return CATEGORY_OPTIONS;
     }
-    return [...CATEGORY_OPTIONS, { value: current, label: `${current} (custom)` }];
+    return [...CATEGORY_OPTIONS, { value: current, label: categoryLabel(current) }];
   }, [selectedDraft?.category]);
 
   const languageChoices = useMemo(() => {
@@ -263,43 +380,33 @@ export function QuestionsPage({
     if (!current || LANGUAGE_OPTIONS.some((o) => o.value === current)) {
       return LANGUAGE_OPTIONS;
     }
-    return [...LANGUAGE_OPTIONS, { value: current, label: current }];
+    return [...LANGUAGE_OPTIONS, { value: current, label: languageLabel(current) }];
   }, [selectedDraft?.language]);
 
   async function handleSaveAnswer(item: FormQuestionRecord) {
     const draft = getDraft(item);
     setBusyId(item.id);
-    setFeedback(null);
     try {
       const updated = await api.updateQuestion(item.id, {
         answer: draft.answer.trim() || null,
         category: draft.category.trim() || null,
         language: draft.language.trim() || null,
       });
-      setDrafts((prev) => ({
-        ...prev,
-        [item.id]: {
-          answer: updated.answer ?? "",
-          category: updated.category ?? "",
-          language: updated.language ?? "",
-        },
-      }));
-      setFeedback({
-        kind: "ok",
-        text: updated.answer
+      discardDraft(item.id);
+      notify(
+        "success",
+        updated.answer
           ? "Resposta salva e disponível para o agente."
           : "Pergunta atualizada como pendente.",
-      });
+      );
       onSummaryChanged();
       await fetchQuestions();
     } catch (err) {
-      setFeedback({
-        kind: "err",
-        text:
-          err instanceof ApiError
-            ? err.message
-            : "Não foi possível salvar a resposta.",
-      });
+      notify(
+        "error",
+        "Não foi possível salvar a resposta.",
+        errorMessage(err, "Tente novamente em instantes."),
+      );
     } finally {
       setBusyId(null);
     }
@@ -310,26 +417,22 @@ export function QuestionsPage({
     nextStatus: FormQuestionStatus,
   ) {
     setBusyId(item.id);
-    setFeedback(null);
     try {
       await api.updateQuestion(item.id, { status: nextStatus });
-      setFeedback({
-        kind: "ok",
-        text:
-          nextStatus === "IGNORED"
-            ? "Pergunta marcada como ignorada."
-            : "Pergunta movida para pendentes.",
-      });
+      notify(
+        "success",
+        nextStatus === "IGNORED"
+          ? "Pergunta marcada como ignorada."
+          : "Pergunta movida para pendentes.",
+      );
       onSummaryChanged();
       await fetchQuestions();
     } catch (err) {
-      setFeedback({
-        kind: "err",
-        text:
-          err instanceof ApiError
-            ? err.message
-            : "Erro ao atualizar status da pergunta.",
-      });
+      notify(
+        "error",
+        "Erro ao atualizar status da pergunta.",
+        errorMessage(err, "Tente novamente em instantes."),
+      );
     } finally {
       setBusyId(null);
     }
@@ -337,34 +440,26 @@ export function QuestionsPage({
 
   async function handleDelete(item: FormQuestionRecord) {
     setBusyId(item.id);
-    setFeedback(null);
     try {
       await api.deleteQuestion(item.id);
-      setDrafts((prev) => {
-        const next = { ...prev };
-        delete next[item.id];
-        return next;
-      });
-      setFeedback({ kind: "ok", text: "Pergunta excluída do banco." });
+      discardDraft(item.id);
+      notify("success", "Pergunta excluída definitivamente.");
       onSummaryChanged();
       await fetchQuestions();
     } catch (err) {
-      setFeedback({
-        kind: "err",
-        text:
-          err instanceof ApiError
-            ? err.message
-            : "Erro ao excluir pergunta.",
-      });
+      notify(
+        "error",
+        "Erro ao excluir pergunta.",
+        errorMessage(err, "Tente novamente em instantes."),
+      );
     } finally {
       setBusyId(null);
     }
   }
 
   async function handleCreate() {
-    if (!newQuestion.trim()) return;
+    if (!newQuestion.trim() || creating) return;
     setCreating(true);
-    setFeedback(null);
     try {
       const created = await api.createQuestion({
         question_text: newQuestion.trim(),
@@ -376,50 +471,122 @@ export function QuestionsPage({
       setNewAnswer("");
       setNewCategory("");
       setCreateMode(false);
+      pendingSelectIdRef.current = created.id;
       setSelectedId(created.id);
-      setFeedback({
-        kind: "ok",
-        text: "Pergunta adicionada à memória de Q&A.",
-      });
+
+      // Make sure the new question is actually visible: switch to the tab
+      // that holds its status and drop filters that would hide it.
+      let viewChanged = false;
+      const movedTab =
+        statusFilter !== "ALL" && created.status !== statusFilter;
+      if (movedTab) {
+        setStatusFilter(created.status);
+        viewChanged = true;
+      }
+      if (searchInput || debouncedQuery) {
+        setSearchInput("");
+        setDebouncedQuery("");
+        viewChanged = viewChanged || Boolean(debouncedQuery);
+      }
+      if (categoryFilter && filterKey(created.category) !== categoryFilter) {
+        setCategoryFilter("");
+      }
+      if (languageFilter && filterKey(created.language) !== languageFilter) {
+        setLanguageFilter("");
+      }
+
+      notify(
+        "success",
+        "Pergunta adicionada à memória de Q&A.",
+        movedTab
+          ? `Exibindo a aba ${STATUS_TAB_LABEL[created.status]}, onde ela foi salva.`
+          : undefined,
+      );
       onSummaryChanged();
-      await fetchQuestions();
+      // When the tab/query changed, the fetch effect reloads the right list.
+      if (!viewChanged) await fetchQuestions();
     } catch (err) {
-      setFeedback({
-        kind: "err",
-        text:
-          err instanceof ApiError
-            ? err.message
-            : "Erro ao adicionar pergunta.",
-      });
+      notify(
+        "error",
+        "Erro ao adicionar pergunta.",
+        errorMessage(err, "Tente novamente em instantes."),
+      );
     } finally {
       setCreating(false);
     }
   }
 
   const totalAll = counts.PENDING + counts.ANSWERED + counts.IGNORED;
+  const selectedBusy = Boolean(selectedItem && busyId === selectedItem.id);
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-canvas">
       {/* Compact filter bar + typographic status tabs */}
       <div className="shrink-0 border-b border-hairline bg-surface-1 px-5 pt-3">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-2.5">
-          <div className="relative min-w-[220px] max-w-md flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
-            <input
-              type="text"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Buscar pergunta ou resposta (FTS5)..."
-              className="w-full rounded-[var(--radius-control)] border border-hairline bg-canvas py-1.5 pl-8 pr-7 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
-            />
-            {searchInput && (
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <div className="relative min-w-[220px] max-w-md flex-1">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
+              <input
+                type="text"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="Buscar pergunta ou resposta..."
+                aria-label="Buscar pergunta ou resposta"
+                className="w-full rounded-[var(--radius-control)] border border-hairline bg-canvas py-1.5 pl-8 pr-7 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
+              />
+              {searchInput && (
+                <button
+                  type="button"
+                  onClick={() => setSearchInput("")}
+                  aria-label="Limpar busca"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <Select
+              aria-label="Filtrar por categoria nesta lista"
+              title="Filtra apenas as perguntas carregadas nesta lista"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="w-44 border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary"
+            >
+              <option value="">Todas as categorias</option>
+              {categoryFilterOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </Select>
+
+            <Select
+              aria-label="Filtrar por idioma nesta lista"
+              title="Filtra apenas as perguntas carregadas nesta lista"
+              value={languageFilter}
+              onChange={(e) => setLanguageFilter(e.target.value)}
+              className="w-40 border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary"
+            >
+              <option value="">Todos os idiomas</option>
+              {languageFilterOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </Select>
+
+            {clientFiltersActive && (
               <button
                 type="button"
-                onClick={() => setSearchInput("")}
-                aria-label="Limpar busca"
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
+                onClick={() => {
+                  setCategoryFilter("");
+                  setLanguageFilter("");
+                }}
+                className="text-[0.6875rem] text-ink-muted underline-offset-2 hover:text-ink-primary hover:underline"
               >
-                <X className="h-3.5 w-3.5" />
+                Limpar filtros
               </button>
             )}
           </div>
@@ -427,10 +594,7 @@ export function QuestionsPage({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => {
-                setCreateMode((v) => !v);
-                setFeedback(null);
-              }}
+              onClick={() => setCreateMode((v) => !v)}
               className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-medium transition-opacity ${
                 createMode
                   ? "border border-accent/50 bg-accent-subtle text-accent"
@@ -446,6 +610,7 @@ export function QuestionsPage({
               onClick={() => void fetchQuestions()}
               disabled={loading}
               title="Recarregar"
+              aria-label="Recarregar perguntas"
               className="inline-flex items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-surface-2 p-1.5 text-ink-secondary hover:border-hairline-strong hover:text-ink-primary disabled:opacity-50"
             >
               <RefreshCw
@@ -487,7 +652,7 @@ export function QuestionsPage({
           </div>
 
           <span className="hidden pb-2 font-mono text-[0.6875rem] text-ink-muted xl:inline">
-            j/k navegar
+            j/k navegar · Ctrl+Enter salvar
           </span>
         </div>
       </div>
@@ -496,6 +661,26 @@ export function QuestionsPage({
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Left column: Scannable question list (340-380px) */}
         <aside className="flex w-[340px] shrink-0 flex-col border-r border-hairline bg-surface-1/60 xl:w-[380px]">
+          {(listTruncated || clientFiltersActive) && !error && (
+            <div className="shrink-0 space-y-1 border-b border-hairline px-4 py-2 text-[0.6875rem] text-ink-muted">
+              {listTruncated && (
+                <p role="note" className="flex items-center gap-1.5">
+                  <Info className="h-3 w-3 shrink-0" />
+                  <span>
+                    Exibindo as {items.length} mais recentes
+                    {total > items.length ? ` de ${total}` : ""} — refine a
+                    busca.
+                  </span>
+                </p>
+              )}
+              {clientFiltersActive && (
+                <p className="tabular-nums-mono">
+                  Filtro nesta lista: {visibleItems.length} de {items.length}
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="min-h-0 flex-1 overflow-y-auto">
             {error ? (
               <div className="m-3 flex items-center gap-2 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 p-3 text-xs text-status-err-fg">
@@ -507,36 +692,49 @@ export function QuestionsPage({
                 <Loader2 className="h-4 w-4 animate-spin text-accent" />
                 <span>Carregando perguntas...</span>
               </div>
-            ) : items.length === 0 ? (
+            ) : visibleItems.length === 0 ? (
               <div className="flex h-52 flex-col items-center justify-center gap-2 px-5 text-center">
                 <MessageSquareText className="h-6 w-6 text-ink-muted" />
                 <div className="text-xs font-medium text-ink-primary">
                   Nenhuma pergunta neste filtro
                 </div>
-                <p className="text-xs text-ink-muted">
-                  Perguntas abertas encontradas durante o{" "}
-                  <code className="font-mono text-ink-secondary">apply</code>{" "}
-                  aparecem aqui por recorrência.
-                </p>
+                {clientFiltersActive && items.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCategoryFilter("");
+                      setLanguageFilter("");
+                    }}
+                    className="text-xs text-ink-secondary underline underline-offset-2 hover:text-ink-primary"
+                  >
+                    Limpar filtros de categoria e idioma
+                  </button>
+                ) : (
+                  <p className="text-xs text-ink-muted">
+                    Perguntas abertas encontradas durante o{" "}
+                    <code className="font-mono text-ink-secondary">apply</code>{" "}
+                    aparecem aqui por recorrência.
+                  </p>
+                )}
               </div>
             ) : (
               <div className="divide-y divide-hairline">
-                {items.map((item) => {
+                {visibleItems.map((item) => {
                   const selected = !createMode && item.id === selectedId;
                   const meta = STATUS_META[item.status];
-                  const draft = drafts[item.id];
-                  const rowDirty = Boolean(
-                    draft &&
-                      (draft.answer !== (item.answer ?? "") ||
-                        draft.category !== (item.category ?? "") ||
-                        draft.language !== (item.language ?? "")),
-                  );
+                  const rowDirty = Boolean(drafts[item.id]);
 
                   return (
                     <button
                       key={item.id}
+                      ref={(el) => {
+                        if (el) rowRefs.current.set(item.id, el);
+                        else rowRefs.current.delete(item.id);
+                      }}
                       type="button"
+                      aria-current={selected ? "true" : undefined}
                       onClick={() => {
+                        scrollPendingRef.current = false;
                         setCreateMode(false);
                         setSelectedId(item.id);
                       }}
@@ -577,6 +775,7 @@ export function QuestionsPage({
                         {rowDirty && (
                           <span
                             title="Alterações não salvas"
+                            aria-label="Alterações não salvas"
                             className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
                           />
                         )}
@@ -592,42 +791,15 @@ export function QuestionsPage({
         {/* Right panel: Focused editor OR Dedicated New Question form */}
         <section className="min-w-0 flex-1 overflow-y-auto bg-canvas px-6 py-6 lg:px-8">
           <div className="mx-auto max-w-3xl space-y-5">
-            {feedback && (
-              <div
-                role="status"
-                className={`flex items-center gap-2 rounded-[var(--radius-control)] border px-3.5 py-2 text-xs ${
-                  feedback.kind === "ok"
-                    ? "border-status-ok/35 bg-status-ok/12 text-status-ok-fg"
-                    : "border-status-err/35 bg-status-err/12 text-status-err-fg"
-                }`}
-              >
-                {feedback.kind === "ok" ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                ) : (
-                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                )}
-                <span>{feedback.text}</span>
-              </div>
-            )}
-
             {createMode ? (
               <div className="editorial-rule-accent space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h2 className="editorial-headline text-2xl text-ink-primary">
-                      Nova pergunta na memória de Q&amp;A
-                    </h2>
-                    <p className="editorial-byline mt-0.5 text-xs">
-                      Adicione uma pergunta recorrente e sua resposta aprovada para reutilização automática.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setCreateMode(false)}
-                    className="rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1 text-xs text-ink-secondary hover:text-ink-primary"
-                  >
-                    Cancelar
-                  </button>
+                <div>
+                  <h2 className="editorial-headline text-2xl text-ink-primary">
+                    Nova pergunta na memória de Q&amp;A
+                  </h2>
+                  <p className="editorial-byline mt-0.5 text-xs">
+                    Adicione uma pergunta recorrente e sua resposta aprovada para reutilização automática.
+                  </p>
                 </div>
 
                 <div className="space-y-3 border-t border-hairline pt-4">
@@ -652,6 +824,12 @@ export function QuestionsPage({
                       rows={6}
                       value={newAnswer}
                       onChange={(e) => setNewAnswer(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (isSubmitChord(e)) {
+                          e.preventDefault();
+                          void handleCreate();
+                        }
+                      }}
                       placeholder="Resposta aprovada (deixe em branco para salvar como Pendente)..."
                       className="w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-2 text-sm leading-[1.65] text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                     />
@@ -695,27 +873,32 @@ export function QuestionsPage({
                     </div>
                   </div>
 
-                  <div className="flex justify-end gap-2 border-t border-hairline pt-4">
-                    <button
-                      type="button"
-                      onClick={() => setCreateMode(false)}
-                      className="rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 text-xs text-ink-secondary hover:text-ink-primary"
-                    >
-                      Cancelar
-                    </button>
-                    <button
-                      type="button"
-                      disabled={creating || !newQuestion.trim()}
-                      onClick={() => void handleCreate()}
-                      className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3.5 py-1.5 text-xs font-medium text-canvas hover:opacity-90 disabled:opacity-45"
-                    >
-                      {creating ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Save className="h-3.5 w-3.5" />
-                      )}
-                      <span>Criar pergunta</span>
-                    </button>
+                  <div className="flex items-center justify-between gap-2 border-t border-hairline pt-4">
+                    <span className="font-mono text-[0.6875rem] text-ink-muted">
+                      Ctrl+Enter cria
+                    </span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setCreateMode(false)}
+                        className="rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 text-xs text-ink-secondary hover:text-ink-primary"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={creating || !newQuestion.trim()}
+                        onClick={() => void handleCreate()}
+                        className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3.5 py-1.5 text-xs font-medium text-canvas hover:opacity-90 disabled:opacity-45"
+                      >
+                        {creating ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Save className="h-3.5 w-3.5" />
+                        )}
+                        <span>Criar pergunta</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -726,11 +909,8 @@ export function QuestionsPage({
                   Selecione uma pergunta na coluna à esquerda
                 </p>
                 <p className="editorial-prose mt-1 text-xs text-ink-muted">
-                  Respostas salvas aqui complementam{" "}
-                  <code className="font-mono text-ink-secondary">
-                    open_questions
-                  </code>{" "}
-                  do <code className="font-mono text-ink-secondary">perfil.json</code>.
+                  Respostas salvas aqui complementam as perguntas abertas do
+                  seu perfil.
                 </p>
               </div>
             ) : (
@@ -747,6 +927,11 @@ export function QuestionsPage({
                       <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-[0.6875rem] text-ink-secondary">
                         Vista {selectedItem.times_seen}x
                       </span>
+                      {selectedItem.category && (
+                        <span className="rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-[0.6875rem] text-ink-secondary">
+                          {categoryLabel(selectedItem.category)}
+                        </span>
+                      )}
                       {selectedItem.last_company && (
                         <span className="editorial-byline text-xs">
                           Última empresa: {selectedItem.last_company}
@@ -762,11 +947,11 @@ export function QuestionsPage({
                     </h2>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="flex shrink-0 items-center">
                     {selectedItem.status !== "IGNORED" ? (
                       <button
                         type="button"
-                        disabled={busyId === selectedItem.id}
+                        disabled={selectedBusy}
                         onClick={() =>
                           void handleSetStatus(selectedItem, "IGNORED")
                         }
@@ -779,7 +964,7 @@ export function QuestionsPage({
                     ) : (
                       <button
                         type="button"
-                        disabled={busyId === selectedItem.id}
+                        disabled={selectedBusy}
                         onClick={() =>
                           void handleSetStatus(selectedItem, "PENDING")
                         }
@@ -791,16 +976,16 @@ export function QuestionsPage({
                       </button>
                     )}
 
-                    <button
-                      type="button"
-                      disabled={busyId === selectedItem.id}
-                      onClick={() => void handleDelete(selectedItem)}
-                      title="Excluir pergunta"
-                      aria-label="Excluir pergunta"
-                      className="inline-flex items-center justify-center rounded-[var(--radius-control)] border border-status-err/30 bg-status-err/10 p-1.5 text-status-err-fg hover:bg-status-err/20 disabled:opacity-50"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    {/* Destructive action kept apart from triage actions */}
+                    <span
+                      className="mx-3 h-4 w-px bg-hairline-strong"
+                      aria-hidden="true"
+                    />
+                    <DeleteQuestionButton
+                      key={selectedItem.id}
+                      disabled={selectedBusy}
+                      onConfirm={() => void handleDelete(selectedItem)}
+                    />
                   </div>
                 </div>
 
@@ -816,6 +1001,14 @@ export function QuestionsPage({
                       onChange={(e) =>
                         patchDraft(selectedItem, { answer: e.target.value })
                       }
+                      onKeyDown={(e) => {
+                        if (isSubmitChord(e)) {
+                          e.preventDefault();
+                          if (isSelectedDirty && !selectedBusy) {
+                            void handleSaveAnswer(selectedItem);
+                          }
+                        }
+                      }}
                       placeholder="Escreva sua resposta aprovada (o agente poderá reutilizar ou adaptar veridicamente em perguntas iguais ou similares)..."
                       className="w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3.5 py-2.5 text-sm leading-[1.65] text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                     />
@@ -866,28 +1059,43 @@ export function QuestionsPage({
                   {/* Action bar with isDirty-conditioned CTA */}
                   <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline pt-4">
                     <p className="text-xs text-ink-muted">
-                      Complementa <code className="font-mono text-ink-secondary">open_questions</code> do{" "}
-                      <code className="font-mono text-ink-secondary">perfil.json</code>.
+                      Complementa as perguntas abertas do seu perfil.
+                      <span className="ml-2 font-mono text-[0.6875rem]">
+                        Ctrl+Enter salva
+                      </span>
                     </p>
-                    <button
-                      type="button"
-                      disabled={busyId === selectedItem.id || !isSelectedDirty}
-                      onClick={() => void handleSaveAnswer(selectedItem)}
-                      className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-3.5 py-1.5 text-xs font-medium transition-all ${
-                        isSelectedDirty
-                          ? "bg-ink-primary text-canvas hover:opacity-90"
-                          : "cursor-not-allowed border border-hairline bg-surface-2 text-ink-muted"
-                      }`}
-                    >
-                      {busyId === selectedItem.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : isSelectedDirty ? (
-                        <Save className="h-3.5 w-3.5" />
-                      ) : (
-                        <Check className="h-3.5 w-3.5 text-status-ok" />
+                    <div className="flex items-center gap-2">
+                      {isSelectedDirty && (
+                        <button
+                          type="button"
+                          disabled={selectedBusy}
+                          onClick={() => discardDraft(selectedItem.id)}
+                          className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 text-xs text-ink-secondary hover:border-hairline-strong hover:text-ink-primary disabled:opacity-50"
+                        >
+                          <Undo2 className="h-3.5 w-3.5" />
+                          <span>Descartar</span>
+                        </button>
                       )}
-                      <span>{isSelectedDirty ? "Salvar resposta" : "Salvo"}</span>
-                    </button>
+                      <button
+                        type="button"
+                        disabled={selectedBusy || !isSelectedDirty}
+                        onClick={() => void handleSaveAnswer(selectedItem)}
+                        className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-3.5 py-1.5 text-xs font-medium transition-all ${
+                          isSelectedDirty
+                            ? "bg-ink-primary text-canvas hover:opacity-90"
+                            : "cursor-not-allowed border border-hairline bg-surface-2 text-ink-muted"
+                        }`}
+                      >
+                        {selectedBusy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : isSelectedDirty ? (
+                          <Save className="h-3.5 w-3.5" />
+                        ) : (
+                          <Check className="h-3.5 w-3.5 text-status-ok" />
+                        )}
+                        <span>{isSelectedDirty ? "Salvar resposta" : "Salvo"}</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
