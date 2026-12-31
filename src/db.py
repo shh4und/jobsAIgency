@@ -219,6 +219,33 @@ def _ensure_resume_engine_schema(conn: sqlite3.Connection) -> None:
         if col_name not in existing_tailored_cols:
             conn.execute(f"ALTER TABLE tailored_resumes ADD COLUMN {col_name} {col_ddl}")
 
+
+# Cache de câmbio (UX-5A): cotações cacheadas por dia civil local + controle de
+# tentativas externas (no máximo 1 requisição HTTP por par e por dia civil).
+_FX_RATES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS fx_rates (
+    pair        TEXT NOT NULL,
+    rate_date   TEXT NOT NULL,
+    rate        REAL NOT NULL,
+    source      TEXT NOT NULL,
+    fetched_at  TEXT NOT NULL,
+    PRIMARY KEY (pair, rate_date)
+);
+
+CREATE TABLE IF NOT EXISTS fx_fetch_attempts (
+    pair          TEXT NOT NULL,
+    attempt_date  TEXT NOT NULL,
+    attempted_at  TEXT NOT NULL,
+    success       INTEGER NOT NULL DEFAULT 0,
+    error         TEXT,
+    PRIMARY KEY (pair, attempt_date)
+);
+"""
+
+
+def _ensure_fx_rates_schema(conn: sqlite3.Connection) -> None:
+    conn.executescript(_FX_RATES_SCHEMA)
+
 POSTED_AT_SOURCE_PRIORITY: dict[str, int] = {
     "json_ld": 100,
     "dom_exact": 90,
@@ -572,6 +599,7 @@ class JobRepository:
         self._fts5_enabled = _ensure_form_questions_schema(conn)
         _ensure_llm_usage_schema(conn)
         _ensure_resume_engine_schema(conn)
+        _ensure_fx_rates_schema(conn)
         self._conn = conn
         logger.debug("sqlite aberto", extra={"db_path": str(self._db_path)})
         return self
@@ -1796,6 +1824,84 @@ class JobRepository:
                 ),
             )
             return cur.rowcount == 1
+
+    # ------------------------------------------------------------------ #
+    # Câmbio (fx_rates / fx_fetch_attempts) — UX-5A
+    # ------------------------------------------------------------------ #
+    def get_fx_rate(self, pair: str, rate_date: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT pair, rate_date, rate, source, fetched_at FROM fx_rates "
+            "WHERE pair = ? AND rate_date = ?",
+            (pair, rate_date),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def get_latest_fx_rate(self, pair: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT pair, rate_date, rate, source, fetched_at FROM fx_rates "
+            "WHERE pair = ? ORDER BY rate_date DESC, fetched_at DESC LIMIT 1",
+            (pair,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def upsert_fx_rate(
+        self,
+        *,
+        pair: str,
+        rate_date: str,
+        rate: float,
+        source: str,
+        fetched_at: str,
+    ) -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT INTO fx_rates (pair, rate_date, rate, source, fetched_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(pair, rate_date) DO UPDATE SET
+                    rate = excluded.rate,
+                    source = excluded.source,
+                    fetched_at = excluded.fetched_at
+                """,
+                (pair, rate_date, float(rate), source, fetched_at),
+            )
+
+    def get_fx_attempt(self, pair: str, attempt_date: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT pair, attempt_date, attempted_at, success, error "
+            "FROM fx_fetch_attempts WHERE pair = ? AND attempt_date = ?",
+            (pair, attempt_date),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def claim_fx_attempt(self, pair: str, attempt_date: str, attempted_at: str) -> bool:
+        """Reserva atomicamente a única tentativa externa do dia.
+
+        Retorna ``True`` somente para o primeiro chamador do dia civil; os demais
+        (mesmo em outros processos) recebem ``False`` e NÃO devem fazer HTTP.
+        """
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT OR IGNORE INTO fx_fetch_attempts "
+                "(pair, attempt_date, attempted_at, success, error) VALUES (?, ?, ?, 0, NULL)",
+                (pair, attempt_date, attempted_at),
+            )
+            return cur.rowcount == 1
+
+    def finish_fx_attempt(
+        self,
+        pair: str,
+        attempt_date: str,
+        *,
+        success: bool,
+        error: str | None = None,
+    ) -> None:
+        with self.conn:
+            self.conn.execute(
+                "UPDATE fx_fetch_attempts SET success = ?, error = ? "
+                "WHERE pair = ? AND attempt_date = ?",
+                (1 if success else 0, error, pair, attempt_date),
+            )
 
     def get_costs_summary(
         self,

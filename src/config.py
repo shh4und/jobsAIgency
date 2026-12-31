@@ -168,6 +168,7 @@ class Settings(BaseSettings):
     HEADLESS: bool = False
     USD_BRL_FALLBACK_RATE: float = Field(default=5.5, gt=0.0)
     EUR_BRL_FALLBACK_RATE: float = Field(default=6.2, gt=0.0)
+    FX_IOF_PCT: float = Field(default=3.5, ge=0.0, le=25.0)
     BUILD_CV_PRECHECK_EXPIRED: bool = True
     SCRAPER_MIN_DELAY_SECONDS: float = Field(default=3.0, ge=0.0, le=60.0)
     SCRAPER_MAX_DELAY_SECONDS: float = Field(default=8.0, ge=0.0, le=120.0)

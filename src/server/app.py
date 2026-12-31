@@ -32,6 +32,7 @@ from src.server.career_kit import (
     save_job_cover_letter,
 )
 from src.server.events import EventHub
+from src.server.fx import get_usd_brl_rate
 from src.server.master_resumes import (
     MasterResumeConflictError,
     clear_master_resume_slot,
@@ -888,6 +889,11 @@ def create_app(
         data = await fetch_openrouter_credits(settings)
         return JSONResponse(data)
 
+    async def costs_fx_rate(_request: Request) -> JSONResponse:
+        settings = settings_provider()
+        data = await get_usd_brl_rate(settings)
+        return JSONResponse(data)
+
     async def browser_launch(request: Request) -> JSONResponse:
         settings = settings_provider()
         try:
@@ -1492,6 +1498,7 @@ def create_app(
         Route("/api/costs/events", costs_events, methods=["GET"]),
         Route("/api/costs/backfill", costs_backfill, methods=["POST"]),
         Route("/api/costs/openrouter-credits", costs_openrouter_credits, methods=["GET"]),
+        Route("/api/costs/fx-rate", costs_fx_rate, methods=["GET"]),
         Route("/api/browser/launch", browser_launch, methods=["POST"]),
         WebSocketRoute("/ws/events", ws_events),
     ]
