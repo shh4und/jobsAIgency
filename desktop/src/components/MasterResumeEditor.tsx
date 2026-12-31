@@ -8,6 +8,8 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Download,
   Eye,
   EyeOff,
@@ -19,8 +21,11 @@ import {
   Plus,
   RefreshCw,
   Save,
+  ShieldCheck,
   SlidersHorizontal,
   Trash2,
+  Wand2,
+  X,
 } from "lucide-react";
 import {
   useCallback,
@@ -31,6 +36,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { ApiError, api } from "../lib/api";
+import { pushNotification } from "../lib/notifications";
 import {
   isTauri,
   renderResumePdfTypst,
@@ -38,8 +44,10 @@ import {
   savePdfFile,
 } from "../lib/tauri";
 import type {
+  MasterResumeExtractResponse,
   MasterResumeSlot,
   MasterResumeSlotId,
+  RecommendedModelPreset,
   ResumeAccentColor,
   ResumeCustomSection,
   ResumeDataModel,
@@ -54,6 +62,12 @@ import type {
   ResumeTemplateSettings,
   TemplatePreset,
 } from "../lib/types";
+import {
+  CUSTOM_MODEL_OPTION,
+  DEFAULT_EXTRACTION_MODELS,
+  ExtractionModelPicker,
+  resolveSelectedModel,
+} from "./ExtractionModelPicker";
 import { PdfViewer } from "./PdfViewer";
 import { Select } from "./Select";
 
@@ -522,10 +536,31 @@ const DENSITY_LABELS: Record<number, string> = {
   5: "5 · Amplo",
 };
 
+const PRIMARY_SECTION_KEYS = new Set([
+  "personalInfo",
+  "summary",
+  "workExperience",
+]);
+
+function buildInitialCollapsedSections(
+  data: ResumeDataModel,
+): Record<string, boolean> {
+  const initial: Record<string, boolean> = {
+    personalInfo: false,
+  };
+  for (const sec of data.sectionMeta) {
+    if (sec.key === "personalInfo") continue;
+    initial[sec.key] = !PRIMARY_SECTION_KEYS.has(sec.key);
+  }
+  return initial;
+}
+
 interface MasterResumeEditorProps {
   slot: MasterResumeSlot;
   templatePresets: TemplatePreset[];
   defaultTemplateSettings: ResumeTemplateSettings;
+  defaultExtractionModel?: string;
+  recommendedExtractionModels?: RecommendedModelPreset[];
   onClose: () => void;
   onSaved: (updated: MasterResumeSlot) => Promise<void> | void;
 }
@@ -534,10 +569,21 @@ export function MasterResumeEditor({
   slot,
   templatePresets,
   defaultTemplateSettings: _defaultTemplateSettings,
+  defaultExtractionModel,
+  recommendedExtractionModels,
   onClose,
   onSaved,
 }: MasterResumeEditorProps) {
   const effectiveDefaultSettings = FALLBACK_DEFAULT_TEMPLATE_SETTINGS;
+  const effectiveExtractionModels =
+    recommendedExtractionModels && recommendedExtractionModels.length > 0
+      ? recommendedExtractionModels
+      : DEFAULT_EXTRACTION_MODELS;
+  const initialExtractionModel =
+    defaultExtractionModel ||
+    effectiveExtractionModels.find((m) => m.is_default)?.model ||
+    effectiveExtractionModels[0]?.model ||
+    "";
   const effectivePresets = useMemo<TemplatePreset[]>(() => {
     const defaultPreset: TemplatePreset = {
       id: "default",
@@ -557,10 +603,12 @@ export function MasterResumeEditor({
     return [defaultPreset, ...others];
   }, [templatePresets, effectiveDefaultSettings]);
 
-  const [title, setTitle] = useState(slot.title ?? slot.label);
-  const [resumeData, setResumeData] = useState<ResumeDataModel>(() =>
-    coerceResumeData(slot.structured_data, slot.slot),
+  const initialResumeData = useMemo(
+    () => coerceResumeData(slot.structured_data, slot.slot),
+    [slot.structured_data, slot.slot],
   );
+  const [title, setTitle] = useState(slot.title ?? slot.label);
+  const [resumeData, setResumeData] = useState<ResumeDataModel>(initialResumeData);
   const [templateSettings, setTemplateSettings] =
     useState<ResumeTemplateSettings>(() =>
       coerceTemplateSettings(slot.template_settings, effectiveDefaultSettings),
@@ -569,8 +617,22 @@ export function MasterResumeEditor({
   const [leftTab, setLeftTab] = useState<EditorLeftTab>("visual");
   const [isDirty, setIsDirty] = useState(false);
 
-  // Collapsible sections state
-  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+  // Guard modal when navigating back with unsaved changes
+  const [showDiscardModal, setShowDiscardModal] = useState(false);
+
+  // Optional Re-extract modal sharing <ExtractionModelPicker />
+  const [showReextractModal, setShowReextractModal] = useState(false);
+  const [selectedExtractionPreset, setSelectedExtractionPreset] = useState(
+    initialExtractionModel,
+  );
+  const [customExtractionModel, setCustomExtractionModel] = useState("");
+  const [reextracting, setReextracting] = useState(false);
+  const [reextractError, setReextractError] = useState<string | null>(null);
+
+  // Collapsible sections state (secondary sections start collapsed)
+  const [collapsedSections, setCollapsedSections] = useState<
+    Record<string, boolean>
+  >(() => buildInitialCollapsedSections(initialResumeData));
 
   // Pointer-based drag-and-drop state (works reliably in Tauri/WebKitGTK without broken HTML5 ghosts)
   const [pointerDrag, setPointerDrag] = useState<{
@@ -693,11 +755,31 @@ export function MasterResumeEditor({
   // Save & download state
   const [saving, setSaving] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
-  const [saveFeedback, setSaveFeedback] = useState<{
-    kind: "ok" | "error";
-    text: string;
-    savedPath?: string | null;
-  } | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [lastSavedPdfPath, setLastSavedPdfPath] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!showDiscardModal && !showReextractModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (showDiscardModal) {
+          setShowDiscardModal(false);
+        } else if (showReextractModal && !reextracting) {
+          setShowReextractModal(false);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showDiscardModal, showReextractModal, reextracting]);
+
+  const handleRequestClose = useCallback(() => {
+    if (isDirty) {
+      setShowDiscardModal(true);
+      return;
+    }
+    onClose();
+  }, [isDirty, onClose]);
 
   const previewAbortRef = useRef<AbortController | null>(null);
   const previewSeqRef = useRef(0);
@@ -739,7 +821,7 @@ export function MasterResumeEditor({
     (updater: (prev: ResumeDataModel) => ResumeDataModel) => {
       setResumeData((prev) => updater(prev));
       setIsDirty(true);
-      setSaveFeedback(null);
+      setSaveError(null);
     },
     [],
   );
@@ -748,7 +830,7 @@ export function MasterResumeEditor({
     (updater: (prev: ResumeTemplateSettings) => ResumeTemplateSettings) => {
       setTemplateSettings((prev) => updater(prev));
       setIsDirty(true);
-      setSaveFeedback(null);
+      setSaveError(null);
     },
     [],
   );
@@ -893,10 +975,31 @@ export function MasterResumeEditor({
     setCollapsedSections((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
+  const allSectionKeys = useMemo(
+    () => ["personalInfo", ...orderedSections.map((s) => s.key)],
+    [orderedSections],
+  );
+
+  const allSectionsExpanded = useMemo(
+    () => allSectionKeys.every((key) => !collapsedSections[key]),
+    [allSectionKeys, collapsedSections],
+  );
+
+  const handleToggleAllSections = useCallback(() => {
+    const nextCollapsed = allSectionsExpanded;
+    setCollapsedSections(() => {
+      const next: Record<string, boolean> = {};
+      for (const key of allSectionKeys) {
+        next[key] = nextCollapsed;
+      }
+      return next;
+    });
+  }, [allSectionKeys, allSectionsExpanded]);
+
   const handleSave = useCallback(
     async (markReady: boolean) => {
       setSaving(true);
-      setSaveFeedback(null);
+      setSaveError(null);
       try {
         const res = await api.updateMasterResume(slot.slot, {
           title: title.trim() || slot.label,
@@ -906,23 +1009,25 @@ export function MasterResumeEditor({
         });
         setSlotStatus(res.slot.status);
         setIsDirty(false);
-        setSaveFeedback({
-          kind: "ok",
-          text: markReady
+        pushNotification({
+          category: "system",
+          kind: "success",
+          title: markReady
+            ? `${slot.label} marcado como Pronto`
+            : `Rascunho de ${slot.label} salvo`,
+          body: markReady
             ? `${slot.label} salvo e marcado como Pronto para o build-cv!`
             : `Rascunho de ${slot.label} salvo (aguardando revisão).`,
         });
         await onSaved(res.slot);
       } catch (err) {
-        setSaveFeedback({
-          kind: "error",
-          text:
-            err instanceof ApiError
+        setSaveError(
+          err instanceof ApiError
+            ? err.message
+            : err instanceof Error
               ? err.message
-              : err instanceof Error
-                ? err.message
-                : "Falha ao salvar o currículo Master.",
-        });
+              : "Falha ao salvar o currículo Master.",
+        );
       } finally {
         setSaving(false);
       }
@@ -933,28 +1038,86 @@ export function MasterResumeEditor({
   const handleDownloadPdf = useCallback(async () => {
     if (!pdfBytes) return;
     setDownloadingPdf(true);
+    setSaveError(null);
     try {
       const baseName = title.trim() || `master_${slot.slot}`;
       const result = await savePdfFile(pdfBytes, baseName);
-      setSaveFeedback({
-        kind: "ok",
-        text: result.savedPath
+      setLastSavedPdfPath(result.savedPath);
+      pushNotification({
+        category: "system",
+        kind: "success",
+        title: "PDF exportado",
+        body: result.savedPath
           ? `PDF salvo em ${result.savedPath}`
           : `Download iniciado: ${result.filename}`,
-        savedPath: result.savedPath,
       });
     } catch (err) {
-      setSaveFeedback({
-        kind: "error",
-        text:
-          err instanceof Error
-            ? err.message
-            : "Não foi possível salvar o arquivo PDF.",
-      });
+      setSaveError(
+        err instanceof Error
+          ? err.message
+          : "Não foi possível salvar o arquivo PDF.",
+      );
     } finally {
       setDownloadingPdf(false);
     }
   }, [pdfBytes, slot.slot, title]);
+
+  const handleReextractInEditor = useCallback(async () => {
+    setReextractError(null);
+    if (
+      selectedExtractionPreset === CUSTOM_MODEL_OPTION &&
+      !customExtractionModel.trim()
+    ) {
+      setReextractError(
+        "Informe o identificador do modelo OpenRouter personalizado antes de re-extrair.",
+      );
+      return;
+    }
+
+    const effectiveModel = resolveSelectedModel(
+      selectedExtractionPreset,
+      customExtractionModel,
+    );
+    setReextracting(true);
+    try {
+      const res: MasterResumeExtractResponse = await api.extractMasterResume(
+        slot.slot,
+        { model: effectiveModel || undefined },
+      );
+      const nextData = coerceResumeData(res.slot.structured_data, slot.slot);
+      setResumeData(nextData);
+      setSlotStatus(res.slot.status);
+      setIsDirty(false);
+      setCollapsedSections(buildInitialCollapsedSections(nextData));
+      setShowReextractModal(false);
+      const hasWarnings = res.extraction.warnings.length > 0;
+      pushNotification({
+        category: "system",
+        kind: hasWarnings ? "warning" : "success",
+        title: `${slot.label} re-extraído com ${res.extraction.model}`,
+        body: hasWarnings
+          ? res.extraction.warnings.join(" · ")
+          : "Dados estruturados atualizados a partir do texto fonte.",
+      });
+      await onSaved(res.slot);
+    } catch (err) {
+      setReextractError(
+        err instanceof ApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : "Falha ao re-extrair currículo estruturado via LLM.",
+      );
+    } finally {
+      setReextracting(false);
+    }
+  }, [
+    customExtractionModel,
+    onSaved,
+    selectedExtractionPreset,
+    slot.label,
+    slot.slot,
+  ]);
 
   const uniformMarginValue = useMemo(() => {
     const { top, bottom, left, right } = templateSettings.margins;
@@ -2142,7 +2305,7 @@ export function MasterResumeEditor({
         if (!custom) {
           return (
             <p className="text-xs text-ink-muted">
-              Seção personalizada vazia. Use a aba JSON para estrutura avançada.
+              Seção personalizada sem conteúdo estruturado no momento.
             </p>
           );
         }
@@ -2228,15 +2391,233 @@ export function MasterResumeEditor({
             </div>
           );
         }
+        const items = custom.items ?? [];
         return (
-          <p className="text-xs text-ink-muted">
-            Esta seção personalizada ({custom.items?.length ?? 0} itens) pode ser
-            reordenada aqui e editada em detalhes na aba JSON.
-          </p>
+          <div className="space-y-2.5">
+            {items.length === 0 ? (
+              <p className="text-xs text-ink-muted">
+                Nenhum item nesta seção personalizada.
+              </p>
+            ) : (
+              items.map((item, idx) => (
+                <div
+                  key={`csi-${sec.key}-${item.id}-${idx}`}
+                  className="space-y-2 rounded-[var(--radius-control)] border border-hairline bg-canvas p-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[0.6875rem] text-ink-muted">
+                      Item #{idx + 1}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Remover item ${idx + 1} de ${sec.displayName}`}
+                      onClick={() =>
+                        updateResume((prev) => ({
+                          ...prev,
+                          customSections: {
+                            ...prev.customSections,
+                            [sec.key]: {
+                              ...custom,
+                              items: items.filter((_, i) => i !== idx),
+                            },
+                          },
+                        }))
+                      }
+                      className="rounded p-1 text-ink-muted hover:text-status-err-fg"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <input
+                      type="text"
+                      value={item.title}
+                      onChange={(e) =>
+                        updateResume((prev) => ({
+                          ...prev,
+                          customSections: {
+                            ...prev.customSections,
+                            [sec.key]: {
+                              ...custom,
+                              items: items.map((entry, i) =>
+                                i === idx
+                                  ? { ...entry, title: e.target.value }
+                                  : entry,
+                              ),
+                            },
+                          },
+                        }))
+                      }
+                      placeholder="Título"
+                      className="rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={item.subtitle ?? ""}
+                      onChange={(e) =>
+                        updateResume((prev) => ({
+                          ...prev,
+                          customSections: {
+                            ...prev.customSections,
+                            [sec.key]: {
+                              ...custom,
+                              items: items.map((entry, i) =>
+                                i === idx
+                                  ? {
+                                      ...entry,
+                                      subtitle: e.target.value || null,
+                                    }
+                                  : entry,
+                              ),
+                            },
+                          },
+                        }))
+                      }
+                      placeholder="Subtítulo / organização (opcional)"
+                      className="rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={item.years}
+                      onChange={(e) =>
+                        updateResume((prev) => ({
+                          ...prev,
+                          customSections: {
+                            ...prev.customSections,
+                            [sec.key]: {
+                              ...custom,
+                              items: items.map((entry, i) =>
+                                i === idx
+                                  ? { ...entry, years: e.target.value }
+                                  : entry,
+                              ),
+                            },
+                          },
+                        }))
+                      }
+                      placeholder="Período"
+                      className="rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={item.location ?? ""}
+                      onChange={(e) =>
+                        updateResume((prev) => ({
+                          ...prev,
+                          customSections: {
+                            ...prev.customSections,
+                            [sec.key]: {
+                              ...custom,
+                              items: items.map((entry, i) =>
+                                i === idx
+                                  ? {
+                                      ...entry,
+                                      location: e.target.value || null,
+                                    }
+                                  : entry,
+                              ),
+                            },
+                          },
+                        }))
+                      }
+                      placeholder="Local (opcional)"
+                      className="rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                    />
+                  </div>
+                </div>
+              ))
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                updateResume((prev) => ({
+                  ...prev,
+                  customSections: {
+                    ...prev.customSections,
+                    [sec.key]: {
+                      ...custom,
+                      items: [
+                        ...items,
+                        {
+                          id:
+                            items.reduce((m, entry) => Math.max(m, entry.id), 0) +
+                            1,
+                          title: "",
+                          subtitle: null,
+                          location: null,
+                          years: "",
+                          description: [],
+                        },
+                      ],
+                    },
+                  },
+                }))
+              }
+              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-dashed border-hairline-strong px-2 py-1 text-[0.6875rem] font-medium text-ink-secondary hover:border-accent/50 hover:text-ink-primary"
+            >
+              <Plus className="h-3 w-3" />
+              <span>Adicionar item</span>
+            </button>
+          </div>
         );
       }
     }
   };
+
+  const pdfHeaderLeading = (
+    <div className="flex min-w-0 items-center gap-1.5">
+      <FileText className="h-3.5 w-3.5 shrink-0 text-accent" />
+      <span className="truncate text-xs font-medium text-ink-primary">
+        Preview PDF
+      </span>
+      {showBusyIndicator && (
+        <span className="inline-flex items-center gap-1 text-[0.6875rem] text-ink-muted">
+          <Loader2 className="h-3 w-3 animate-spin text-accent" />
+          <span>Atualizando...</span>
+        </span>
+      )}
+    </div>
+  );
+
+  const pdfHeaderTrailing = (
+    <div className="flex items-center gap-1.5 border-l border-hairline pl-1.5">
+      <button
+        type="button"
+        onClick={() => setPreviewNonce((n) => n + 1)}
+        title="Atualizar preview agora"
+        className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
+      >
+        <RefreshCw className="h-3 w-3" />
+        <span>Atualizar</span>
+      </button>
+      {pdfBytes && (
+        <button
+          type="button"
+          disabled={downloadingPdf}
+          onClick={() => void handleDownloadPdf()}
+          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary disabled:opacity-50"
+        >
+          {downloadingPdf ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : (
+            <Download className="h-3 w-3" />
+          )}
+          <span>Baixar PDF</span>
+        </button>
+      )}
+      {lastSavedPdfPath && (
+        <button
+          type="button"
+          onClick={() => void revealInFileManager(lastSavedPdfPath)}
+          title="Mostrar último PDF na pasta"
+          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
+        >
+          <FolderOpen className="h-3 w-3" />
+          <span>Pasta</span>
+        </button>
+      )}
+    </div>
+  );
 
   return (
     <div
@@ -2248,7 +2629,7 @@ export function MasterResumeEditor({
         <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleRequestClose}
             className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -2287,6 +2668,21 @@ export function MasterResumeEditor({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {slot.has_raw_text && (
+            <button
+              type="button"
+              disabled={saving || reextracting}
+              onClick={() => {
+                setReextractError(null);
+                setShowReextractModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-3 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary disabled:opacity-50"
+            >
+              <Wand2 className="h-3.5 w-3.5" />
+              <span>Re-extrair</span>
+            </button>
+          )}
+
           {slotStatus !== "ready" && (
             <button
               type="button"
@@ -2319,33 +2715,23 @@ export function MasterResumeEditor({
         </div>
       </header>
 
-      {saveFeedback && (
+      {saveError && (
         <div
-          role={saveFeedback.kind === "error" ? "alert" : "status"}
-          className={`flex flex-wrap items-center justify-between gap-2 border-b px-5 py-2 text-xs ${
-            saveFeedback.kind === "ok"
-              ? "border-status-ok/30 bg-status-ok/10 text-status-ok"
-              : "border-status-err/30 bg-status-err/10 text-status-err-fg"
-          }`}
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-status-err/30 bg-status-err/10 px-5 py-2 text-xs text-status-err-fg"
         >
           <div className="flex min-w-0 items-center gap-2">
-            {saveFeedback.kind === "ok" ? (
-              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-            )}
-            <span className="truncate">{saveFeedback.text}</span>
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{saveError}</span>
           </div>
-          {saveFeedback.savedPath && (
-            <button
-              type="button"
-              onClick={() => void revealInFileManager(saveFeedback.savedPath!)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-status-ok/35 bg-surface-1 px-2.5 py-0.5 text-[0.6875rem] font-medium text-ink-primary hover:border-status-ok/60"
-            >
-              <FolderOpen className="h-3 w-3" />
-              <span>Mostrar na pasta</span>
-            </button>
-          )}
+          <button
+            type="button"
+            aria-label="Fechar erro"
+            onClick={() => setSaveError(null)}
+            className="shrink-0 rounded p-0.5 text-status-err-fg/80 transition-colors hover:bg-status-err/15 hover:text-status-err-fg"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
@@ -2353,39 +2739,58 @@ export function MasterResumeEditor({
       <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
         {/* Left Pane: Visual Drag-and-Drop Editor / Template Controls */}
         <div className="flex min-h-0 flex-col border-b border-hairline bg-surface-1 lg:col-span-6 lg:border-b-0 lg:border-r">
-          <div
-            role="tablist"
-            aria-label="Modo de edição do currículo"
-            className="flex items-center gap-1 border-b border-hairline bg-surface-2/60 px-4 py-2"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={leftTab === "visual"}
-              onClick={() => setLeftTab("visual")}
-              className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-medium transition-colors ${
-                leftTab === "visual"
-                  ? "bg-surface-1 text-ink-primary shadow-xs"
-                  : "text-ink-secondary hover:text-ink-primary"
-              }`}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-surface-2/60 px-4 py-2">
+            <div
+              role="tablist"
+              aria-label="Modo de edição do currículo"
+              className="flex items-center gap-1"
             >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span>Seções & Blocos</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={leftTab === "template"}
-              onClick={() => setLeftTab("template")}
-              className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-medium transition-colors ${
-                leftTab === "template"
-                  ? "bg-surface-1 text-ink-primary shadow-xs"
-                  : "text-ink-secondary hover:text-ink-primary"
-              }`}
-            >
-              <Palette className="h-3.5 w-3.5" />
-              <span>Template</span>
-            </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={leftTab === "visual"}
+                onClick={() => setLeftTab("visual")}
+                className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-medium transition-colors ${
+                  leftTab === "visual"
+                    ? "bg-surface-1 text-ink-primary shadow-xs"
+                    : "text-ink-secondary hover:text-ink-primary"
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>Seções & Blocos</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={leftTab === "template"}
+                onClick={() => setLeftTab("template")}
+                className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-medium transition-colors ${
+                  leftTab === "template"
+                    ? "bg-surface-1 text-ink-primary shadow-xs"
+                    : "text-ink-secondary hover:text-ink-primary"
+                }`}
+              >
+                <Palette className="h-3.5 w-3.5" />
+                <span>Template</span>
+              </button>
+            </div>
+
+            {leftTab === "visual" && (
+              <button
+                type="button"
+                onClick={handleToggleAllSections}
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
+              >
+                {allSectionsExpanded ? (
+                  <ChevronsDownUp className="h-3 w-3" />
+                ) : (
+                  <ChevronsUpDown className="h-3 w-3" />
+                )}
+                <span>
+                  {allSectionsExpanded ? "Recolher tudo" : "Expandir tudo"}
+                </span>
+              </button>
+            )}
           </div>
 
           <div ref={leftScrollRef} className="min-h-0 flex-1 overflow-y-auto p-4">
@@ -2402,6 +2807,7 @@ export function MasterResumeEditor({
                 <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-2/35 p-3.5">
                   <button
                     type="button"
+                    aria-expanded={!collapsedSections.personalInfo}
                     onClick={() => toggleCollapse("personalInfo")}
                     className="flex w-full items-center justify-between text-left"
                   >
@@ -2661,6 +3067,7 @@ export function MasterResumeEditor({
                           </button>
                           <button
                             type="button"
+                            aria-expanded={!isCollapsed}
                             aria-label={
                               isCollapsed
                                 ? `Expandir seção ${sec.displayName}`
@@ -3087,77 +3494,228 @@ export function MasterResumeEditor({
           </div>
         </div>
 
-        {/* Right Pane: Live PDF Preview */}
+        {/* Right Pane: Live PDF Preview (unified PdfViewer toolbar via headerLeading/headerTrailing) */}
         <div className="flex min-h-0 flex-col bg-surface-2/50 lg:col-span-6">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-surface-1 px-4 py-2">
-            <div className="flex items-center gap-1.5 text-xs font-medium text-ink-primary">
-              <FileText className="h-3.5 w-3.5 text-accent" />
-              <span>Preview PDF</span>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              {showBusyIndicator && (
-                <span className="inline-flex items-center gap-1 text-[0.6875rem] text-ink-muted">
-                  <Loader2 className="h-3 w-3 animate-spin text-accent" />
-                  <span>Atualizando...</span>
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => setPreviewNonce((n) => n + 1)}
-                title="Atualizar preview agora"
-                className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[0.6875rem] font-medium text-ink-secondary hover:border-accent/40 hover:text-ink-primary"
-              >
-                <RefreshCw className="h-3 w-3" />
-                <span>Atualizar</span>
-              </button>
-              {pdfBytes && (
-                <button
-                  type="button"
-                  disabled={downloadingPdf}
-                  onClick={() => void handleDownloadPdf()}
-                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[0.6875rem] font-medium text-ink-secondary hover:border-accent/40 hover:text-ink-primary disabled:opacity-50"
-                >
-                  {downloadingPdf ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <Download className="h-3 w-3" />
-                  )}
-                  <span>Baixar PDF</span>
-                </button>
-              )}
-            </div>
-          </div>
-
           <div className="relative flex min-h-0 flex-1 flex-col">
             {pdfError ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-                <AlertTriangle className="h-6 w-6 text-status-warn" />
-                <div className="max-w-md space-y-1">
-                  <p className="text-xs font-semibold text-ink-primary">
-                    Não foi possível renderizar o PDF agora
-                  </p>
-                  <p className="text-xs text-ink-secondary">{pdfError}</p>
+              <>
+                <div className="flex min-h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface-1 px-3 py-1.5">
+                  {pdfHeaderLeading}
+                  {pdfHeaderTrailing}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setPreviewNonce((n) => n + 1)}
-                  className="rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 text-xs font-medium text-ink-primary hover:border-accent/40"
-                >
-                  Tentar novamente
-                </button>
-              </div>
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+                  <AlertTriangle className="h-6 w-6 text-status-warn" />
+                  <div className="max-w-md space-y-1">
+                    <p className="text-xs font-semibold text-ink-primary">
+                      Não foi possível renderizar o PDF agora
+                    </p>
+                    <p className="text-xs text-ink-secondary">{pdfError}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewNonce((n) => n + 1)}
+                    className="rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 text-xs font-medium text-ink-primary hover:border-accent/40"
+                  >
+                    Tentar novamente
+                  </button>
+                </div>
+              </>
             ) : pdfBytes ? (
-              <PdfViewer pdfBytes={pdfBytes} fill className="flex-1" />
+              <PdfViewer
+                pdfBytes={pdfBytes}
+                fill
+                className="flex-1"
+                headerLeading={pdfHeaderLeading}
+                headerTrailing={pdfHeaderTrailing}
+              />
             ) : (
-              <div className="flex flex-1 items-center justify-center gap-2 text-xs text-ink-muted">
-                <Loader2 className="h-4 w-4 animate-spin text-accent" />
-                <span>Gerando preview PDF...</span>
-              </div>
+              <>
+                <div className="flex min-h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface-1 px-3 py-1.5">
+                  {pdfHeaderLeading}
+                  {pdfHeaderTrailing}
+                </div>
+                <div className="flex flex-1 items-center justify-center gap-2 text-xs text-ink-muted">
+                  <Loader2 className="h-4 w-4 animate-spin text-accent" />
+                  <span>Gerando preview PDF...</span>
+                </div>
+              </>
             )}
           </div>
         </div>
       </div>
+
+      {/* Modal de confirmação de saída com alterações não salvas */}
+      {showDiscardModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={`discard-editor-title-${slot.slot}`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowDiscardModal(false);
+            }
+          }}
+        >
+          <div className="flex w-full max-w-md flex-col overflow-hidden rounded-[var(--radius-card)] border border-hairline-strong bg-surface-1 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-status-warn" />
+                <h3
+                  id={`discard-editor-title-${slot.slot}`}
+                  className="text-sm font-semibold text-ink-primary"
+                >
+                  Alterações não salvas
+                </h3>
+              </div>
+              <button
+                type="button"
+                aria-label="Fechar confirmação de saída"
+                onClick={() => setShowDiscardModal(false)}
+                className="rounded-[var(--radius-control)] p-1 text-ink-muted transition-colors hover:bg-surface-2 hover:text-ink-primary"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5 px-5 py-4 text-xs leading-relaxed text-ink-secondary">
+              <p>
+                Você tem alterações pendentes em <strong>{slot.label}</strong>. Se
+                voltar aos slots agora, essas edições serão descartadas.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-hairline bg-surface-2/40 px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setShowDiscardModal(false)}
+                className="rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-accent/40"
+              >
+                Continuar editando
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDiscardModal(false);
+                  onClose();
+                }}
+                className="rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/20 px-3.5 py-1.5 text-xs font-medium text-status-err-fg transition-colors hover:bg-status-err/30"
+              >
+                Descartar e voltar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Re-extração no editor usando <ExtractionModelPicker /> compartilhado */}
+      {showReextractModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={`editor-reextract-title-${slot.slot}`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !reextracting) {
+              setShowReextractModal(false);
+            }
+          }}
+        >
+          <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-[var(--radius-card)] border border-hairline-strong bg-surface-1 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
+              <div className="flex items-center gap-2">
+                <Wand2 className="h-4 w-4 text-accent" />
+                <h3
+                  id={`editor-reextract-title-${slot.slot}`}
+                  className="text-sm font-semibold text-ink-primary"
+                >
+                  Re-extrair {slot.label}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={reextracting}
+                aria-label="Fechar popup de re-extração"
+                onClick={() => setShowReextractModal(false)}
+                className="rounded-[var(--radius-control)] p-1 text-ink-muted transition-colors hover:bg-surface-2 hover:text-ink-primary disabled:opacity-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3.5 overflow-y-auto px-5 py-4">
+              <p className="text-xs leading-relaxed text-ink-secondary">
+                Reprocessa o texto fonte salvo em <strong>{slot.label}</strong>{" "}
+                substituindo os campos estruturados atuais no editor.
+              </p>
+
+              <ExtractionModelPicker
+                idPrefix={`editor-reextract-${slot.slot}`}
+                label="Modelo OpenRouter para re-extração"
+                models={effectiveExtractionModels}
+                selectedPreset={selectedExtractionPreset}
+                customModel={customExtractionModel}
+                disabled={reextracting}
+                presetCardClassName="bg-surface-2/60"
+                onSelectedPresetChange={(val) => {
+                  setSelectedExtractionPreset(val);
+                  setReextractError(null);
+                }}
+                onCustomModelChange={(val) => {
+                  setCustomExtractionModel(val);
+                  setReextractError(null);
+                }}
+              />
+
+              <div className="flex items-start gap-2 text-[0.75rem] text-ink-muted">
+                <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-ok" />
+                <span>
+                  Política estrita anti-alucinação ativa: preserva datas literais,
+                  empresas, instituições, contatos e tecnologias do texto fonte.
+                </span>
+              </div>
+
+              {reextractError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/10 px-3 py-2 text-xs text-status-err-fg"
+                >
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{reextractError}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-hairline bg-surface-2/40 px-5 py-3">
+              <button
+                type="button"
+                disabled={reextracting}
+                onClick={() => setShowReextractModal(false)}
+                className="rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:text-ink-primary disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={reextracting}
+                onClick={() => void handleReextractInEditor()}
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-3.5 py-1.5 text-xs font-medium text-accent-contrast transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {reextracting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Wand2 className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {reextracting
+                    ? "Extraindo currículo com IA..."
+                    : "Re-extrair currículo (LLM)"}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

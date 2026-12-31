@@ -6,7 +6,13 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ToastStack } from "../components/ToastStack";
+import {
+  resetNotificationsStoreForTests,
+  useNotifications,
+} from "../lib/notifications";
 import type {
   MasterResumeExtractResponse,
   MasterResumeIngestResponse,
@@ -15,6 +21,16 @@ import type {
   MasterResumesListResponse,
 } from "../lib/types";
 import { MasterResumesPage } from "../pages/MasterResumesPage";
+
+function TestHarness() {
+  const { toasts } = useNotifications();
+  return (
+    <>
+      <MasterResumesPage />
+      <ToastStack toasts={toasts} onNavigateAction={vi.fn()} />
+    </>
+  );
+}
 
 const {
   listMasterResumesMock,
@@ -44,15 +60,24 @@ vi.mock("../components/PdfViewer", () => ({
   PdfViewer: ({
     pdfBytes,
     url,
+    className,
+    headerLeading,
+    headerTrailing,
   }: {
     pdfBytes?: Uint8Array | null;
     url?: string;
+    className?: string;
+    headerLeading?: ReactNode;
+    headerTrailing?: ReactNode;
   }) => (
     <div
       data-testid="mock-pdf-viewer"
       data-bytes-len={pdfBytes ? pdfBytes.byteLength : 0}
       data-url={url ?? ""}
+      data-class={className ?? ""}
     >
+      <div data-testid="mock-pdf-header-leading">{headerLeading}</div>
+      <div data-testid="mock-pdf-header-trailing">{headerTrailing}</div>
       PDF Preview Mock
     </div>
   ),
@@ -169,6 +194,7 @@ const baseListResponse: MasterResumesListResponse = {
 describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetNotificationsStoreForTests();
     listMasterResumesMock.mockResolvedValue(baseListResponse);
     getMasterResumeMock.mockResolvedValue({
       ...ptReadySlot,
@@ -178,6 +204,7 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
 
   afterEach(() => {
     cleanup();
+    resetNotificationsStoreForTests();
   });
 
   it("renders both PT-BR and EN slots with header actions, inline title rename, collapsed input on ready slots, and outgoing PT->EN translation", async () => {
@@ -230,7 +257,12 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
     const enTranslateTab = within(enCard).getByRole("tab", { name: "Traduzir" });
     expect((enTranslateTab as HTMLButtonElement).disabled).toBe(false);
 
-    // PDF do Master CV é exibido diretamente no card ao abrir a página
+    // Preview do Master CV inicia recolhido (compacto) para evitar scroll trap duplo;
+    // expandir sob demanda monta o PdfViewer com toolbar unificada.
+    expect(within(ptCard).queryByTestId("mock-pdf-viewer")).toBeNull();
+    fireEvent.click(
+      within(ptCard).getByRole("button", { name: /Expandir preview PDF/i }),
+    );
     expect(within(ptCard).getByTestId("mock-pdf-viewer")).toBeTruthy();
     expect(within(ptCard).queryByRole("button", { name: "Ver texto bruto" })).toBeNull();
     expect(within(ptCard).queryByRole("button", { name: "Ver ResumeData" })).toBeNull();
@@ -263,7 +295,7 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
     };
     uploadMasterResumeMock.mockResolvedValueOnce(uploadResponse);
 
-    render(<MasterResumesPage />);
+    render(<TestHarness />);
     await waitFor(() => {
       expect(screen.getByRole("region", { name: "Master EN" })).toBeTruthy();
     });
@@ -277,7 +309,7 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
     expect(within(enCard).getByRole("alert").textContent).toContain("Formato não suportado");
     expect(uploadMasterResumeMock).not.toHaveBeenCalled();
 
-    // PDF válido chama uploadMasterResume
+    // PDF válido chama uploadMasterResume e notifica via ToastStack
     const pdfFile = new File(["%PDF-1.4 sample"], "resume_en.pdf", {
       type: "application/pdf",
     });
@@ -289,7 +321,7 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
         pdfFile,
         expect.objectContaining({ title: undefined }),
       );
-      expect(within(enCard).getByRole("status").textContent).toContain("65 palavras");
+      expect(screen.getByRole("status").textContent).toContain("65 palavras");
     });
   });
 
@@ -334,7 +366,7 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
     };
     translateMasterResumeMock.mockResolvedValueOnce(translateResponse);
 
-    render(<MasterResumesPage />);
+    render(<TestHarness />);
     await waitFor(() => {
       expect(screen.getByRole("region", { name: "Master EN" })).toBeTruthy();
     });
@@ -375,9 +407,8 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
       expect(translateMasterResumeMock).toHaveBeenCalledWith("en", {
         model: "google/gemini-2.5-flash",
       });
-      expect(within(enCard).getByRole("status").textContent).toContain(
-        "Master EN gerado a partir de Master PT-BR",
-      );
+      const toasts = screen.getAllByRole("status").map((el) => el.textContent ?? "").join(" ");
+      expect(toasts).toContain("Master EN gerado a partir de Master PT-BR");
     });
   });
 
@@ -444,7 +475,7 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
     };
     extractMasterResumeMock.mockResolvedValueOnce(extractResponse);
 
-    render(<MasterResumesPage />);
+    render(<TestHarness />);
     await waitFor(() => {
       expect(screen.getByRole("region", { name: "Master EN" })).toBeTruthy();
     });
@@ -485,14 +516,17 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
       expect(extractMasterResumeMock).toHaveBeenCalledWith("en", {
         model: "anthropic/claude-sonnet-4.5",
       });
-      const status = within(enCard).getByRole("status").textContent ?? "";
-      expect(status).toContain("Master EN estruturado em ResumeData");
-      expect(status).toContain("anthropic/claude-sonnet-4.5");
-      expect(status).toContain("Rust");
+      const note = within(enCard).getByRole("note").textContent ?? "";
+      expect(note).toContain("Master EN estruturado em ResumeData");
+      expect(note).toContain("anthropic/claude-sonnet-4.5");
+      expect(note).toContain("Rust");
     });
 
-    // Slot PT pronto exibe PDF inline sem botão "Ver ResumeData"
+    // Slot PT pronto permite expandir preview PDF sob demanda sem botão "Ver ResumeData"
     const ptCard = screen.getByRole("region", { name: "Master PT-BR" });
+    fireEvent.click(
+      within(ptCard).getByRole("button", { name: /Expandir preview PDF/i }),
+    );
     expect(within(ptCard).getByTestId("mock-pdf-viewer")).toBeTruthy();
     expect(within(ptCard).queryByRole("button", { name: "Ver ResumeData" })).toBeNull();
   });
@@ -656,7 +690,7 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
       },
     });
 
-    render(<MasterResumesPage />);
+    render(<TestHarness />);
 
     await waitFor(() => {
       expect(screen.getByText("1 aguardando revisão")).toBeTruthy();
@@ -703,7 +737,7 @@ describe("FUT-2 Fluxo 1: MasterResumesPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /Moderno Sans/i }));
     fireEvent.click(screen.getByRole("button", { name: "Padrão" }));
 
-    // Salva e marca como Pronto
+    // Salva e marca como Pronto -> notifica via ToastStack
     fireEvent.click(
       screen.getByRole("button", { name: /Salvar & Marcar como Pronto/i }),
     );

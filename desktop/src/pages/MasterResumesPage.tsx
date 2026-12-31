@@ -2,17 +2,19 @@ import {
   AlertCircle,
   AlertTriangle,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardPaste,
   Download,
+  Eye,
   FileText,
   FileUp,
   FolderOpen,
   Languages,
   LayoutPanelLeft,
   Loader2,
+  Maximize2,
+  Minimize2,
   Pencil,
   RefreshCw,
   ShieldCheck,
@@ -23,14 +25,21 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  CUSTOM_MODEL_OPTION,
+  DEFAULT_EXTRACTION_MODELS,
+  DEFAULT_MODEL_OPTION,
+  ExtractionModelPicker,
+  resolveSelectedModel,
+} from "../components/ExtractionModelPicker";
+import {
   FALLBACK_DEFAULT_TEMPLATE_SETTINGS,
   FALLBACK_TEMPLATE_PRESETS,
   MasterResumeEditor,
 } from "../components/MasterResumeEditor";
 import { PdfViewer } from "../components/PdfViewer";
-import { Select } from "../components/Select";
 import { ApiError, api } from "../lib/api";
 import { formatDateTime as formatStandardDateTime } from "../lib/dateFormat";
+import { pushNotification } from "../lib/notifications";
 import {
   isTauri,
   renderResumePdfTypst,
@@ -52,15 +61,10 @@ import type {
 
 type SlotInputMode = "upload" | "paste" | "translate";
 
-const CUSTOM_MODEL_OPTION = "__custom__";
-const DEFAULT_TRANSLATION_OPTION = "__default__";
-
-interface SlotFeedback {
-  kind: "ok" | "error";
+interface SlotWarningNotice {
   text: string;
-  warnings?: string[];
   groundingNote?: string;
-  savedPath?: string | null;
+  warnings: string[];
 }
 
 const DEFAULT_LIMITS: MasterResumesLimits = {
@@ -69,70 +73,6 @@ const DEFAULT_LIMITS: MasterResumesLimits = {
   max_text_chars: 120_000,
   min_text_chars: 30,
 };
-
-const DEFAULT_EXTRACTION_MODELS: RecommendedModelPreset[] = [
-  {
-    id: "recommended",
-    model: "anthropic/claude-haiku-5.5",
-    label: "Recomendado (Equilíbrio JSON × Custo)",
-    tier: "recommended",
-    description:
-      "Excelente aderência ao schema ResumeData, alta fidelidade factual e custo muito baixo (~$0,002 por CV).",
-    estimated_cost_usd: 0.002,
-    is_default: true,
-    supports_json_mode: true,
-  },
-  {
-    id: "balanced_openai",
-    model: "openai/gpt-4.1-mini",
-    label: "Rápido & Estruturado (GPT-4.1 mini)",
-    tier: "balanced",
-    description:
-      "Alternativa estável para extração estrita de JSON e preservação literal de datas, contatos e bullets.",
-    estimated_cost_usd: 0.003,
-    is_default: false,
-    supports_json_mode: true,
-  },
-];
-
-function formatEstimatedCost(usd: number | null): string {
-  if (usd === null || !Number.isFinite(usd)) return "";
-  if (usd < 0.001) return `~$${usd.toFixed(4)}/CV`;
-  return `~$${usd.toFixed(3)}/CV`;
-}
-
-function tierBadgeMeta(tier: RecommendedModelPreset["tier"]): {
-  label: string;
-  cls: string;
-} {
-  switch (tier) {
-    case "recommended":
-      return {
-        label: "Recomendado",
-        cls: "border-accent/40 bg-accent-subtle text-accent",
-      };
-    case "high_precision":
-      return {
-        label: "Alta Precisão",
-        cls: "border-status-warn/35 bg-status-warn/12 text-status-warn",
-      };
-    case "economic":
-      return {
-        label: "Econômico",
-        cls: "border-status-ok/35 bg-status-ok/12 text-status-ok",
-      };
-    case "configured":
-      return {
-        label: "Configurado",
-        cls: "border-hairline-strong bg-surface-2 text-ink-secondary",
-      };
-    default:
-      return {
-        label: "Equilibrado",
-        cls: "border-hairline-strong bg-surface-2 text-ink-secondary",
-      };
-  }
-}
 
 function formatDateTime(iso: string | null): string {
   if (!iso) return "—";
@@ -205,7 +145,7 @@ function MasterSlotCard({
   const [mode, setMode] = useState<SlotInputMode>("upload");
   const [pasteText, setPasteText] = useState("");
   const [selectedTranslatePreset, setSelectedTranslatePreset] = useState<string>(
-    DEFAULT_TRANSLATION_OPTION,
+    DEFAULT_MODEL_OPTION,
   );
   const [customTranslateModel, setCustomTranslateModel] = useState("");
   const [selectedExtractionPreset, setSelectedExtractionPreset] = useState<string>(
@@ -215,6 +155,8 @@ function MasterSlotCard({
   const [showReextractModal, setShowReextractModal] = useState(false);
   const [reextractModalError, setReextractModalError] = useState<string | null>(null);
   const [showInputPanel, setShowInputPanel] = useState(!slot.has_structured_data);
+  const [previewExpanded, setPreviewExpanded] = useState(false);
+  const [showFullscreenPdf, setShowFullscreenPdf] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(slot.title ?? slot.label);
   const [savingTitle, setSavingTitle] = useState(false);
@@ -222,7 +164,9 @@ function MasterSlotCard({
   const [busy, setBusy] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
-  const [feedback, setFeedback] = useState<SlotFeedback | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [warningNotice, setWarningNotice] = useState<SlotWarningNotice | null>(null);
+  const [lastSavedPdfPath, setLastSavedPdfPath] = useState<string | null>(null);
   const [showClearModal, setShowClearModal] = useState(false);
   const [inlinePdfBytes, setInlinePdfBytes] = useState<Uint8Array | null>(null);
   const [inlinePdfLoading, setInlinePdfLoading] = useState(false);
@@ -255,45 +199,47 @@ function MasterSlotCard({
     ? otherSlotHasData
     : slot.status === "ready";
 
-  const activePreset = recommendedExtractionModels.find(
-    (item) => item.model === selectedExtractionPreset,
+  const effectiveExtractionModel = resolveSelectedModel(
+    selectedExtractionPreset,
+    customExtractionModel,
   );
-  const effectiveExtractionModel =
-    selectedExtractionPreset === CUSTOM_MODEL_OPTION
-      ? customExtractionModel.trim()
-      : selectedExtractionPreset;
+  const effectiveTranslateModel = resolveSelectedModel(
+    selectedTranslatePreset,
+    customTranslateModel,
+  );
 
-  const effectiveTranslateModel =
-    selectedTranslatePreset === DEFAULT_TRANSLATION_OPTION
-      ? ""
-      : selectedTranslatePreset === CUSTOM_MODEL_OPTION
-        ? customTranslateModel.trim()
-        : selectedTranslatePreset;
+  const slotTitleSyncKey = `${slot.title ?? ""}|${slot.label}|${slot.updated_at ?? ""}|${slot.content_hash ?? ""}`;
+  const prevSlotTitleSyncKeyRef = useRef(slotTitleSyncKey);
 
   useEffect(() => {
+    if (prevSlotTitleSyncKeyRef.current === slotTitleSyncKey) return;
+    prevSlotTitleSyncKeyRef.current = slotTitleSyncKey;
     setTitleDraft(slot.title ?? slot.label);
     setEditingTitle(false);
-  }, [slot.title, slot.label, slot.updated_at, slot.content_hash]);
+  }, [slotTitleSyncKey, slot.title, slot.label]);
 
   useEffect(() => {
     if (!slot.has_structured_data) {
       setShowInputPanel(true);
+      setPreviewExpanded(false);
+      setShowFullscreenPdf(false);
     }
   }, [slot.has_structured_data]);
 
   useEffect(() => {
-    if (!showReextractModal && !showClearModal) return;
+    if (!showReextractModal && !showClearModal && !showFullscreenPdf) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !busy) {
         setShowReextractModal(false);
         setShowClearModal(false);
+        setShowFullscreenPdf(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showReextractModal, showClearModal, busy]);
+  }, [showReextractModal, showClearModal, showFullscreenPdf, busy]);
 
-  // Renderiza o PDF do Master CV diretamente ao abrir a tela (Typst Rust no Tauri ou URL do backend)
+  // Carrega o PDF sob demanda quando o usuário expande o preview ou abre em tela cheia
   useEffect(() => {
     if (!slot.has_structured_data) {
       setInlinePdfBytes(null);
@@ -313,6 +259,10 @@ function MasterSlotCard({
       setInlinePdfBytes(null);
       setInlinePdfFallbackUrl(backendUrl);
       setInlinePdfLoading(false);
+      return;
+    }
+
+    if (!previewExpanded && !showFullscreenPdf) {
       return;
     }
 
@@ -351,7 +301,14 @@ function MasterSlotCard({
     return () => {
       cancelled = true;
     };
-  }, [slot.slot, slot.has_structured_data, slot.updated_at, slot.content_hash]);
+  }, [
+    slot.slot,
+    slot.has_structured_data,
+    slot.updated_at,
+    slot.content_hash,
+    previewExpanded,
+    showFullscreenPdf,
+  ]);
 
   useEffect(() => {
     if (
@@ -373,27 +330,23 @@ function MasterSlotCard({
 
   const handleFileUpload = useCallback(
     async (file: File) => {
-      setFeedback(null);
+      setErrorMessage(null);
+      setWarningNotice(null);
       const ext = getFileExtension(file.name);
       if (!limits.allowed_extensions.includes(ext)) {
-        setFeedback({
-          kind: "error",
-          text: `Formato não suportado (${ext || "sem extensão"}). Use ${limits.allowed_extensions.join(", ")}.`,
-        });
+        setErrorMessage(
+          `Formato não suportado (${ext || "sem extensão"}). Use ${limits.allowed_extensions.join(", ")}.`,
+        );
         return;
       }
       if (file.size === 0) {
-        setFeedback({
-          kind: "error",
-          text: "O arquivo selecionado está vazio (0 bytes).",
-        });
+        setErrorMessage("O arquivo selecionado está vazio (0 bytes).");
         return;
       }
       if (file.size > limits.max_upload_bytes) {
-        setFeedback({
-          kind: "error",
-          text: `Arquivo acima do limite máximo de ${formatBytes(limits.max_upload_bytes)}.`,
-        });
+        setErrorMessage(
+          `Arquivo acima do limite máximo de ${formatBytes(limits.max_upload_bytes)}.`,
+        );
         return;
       }
 
@@ -408,22 +361,29 @@ function MasterSlotCard({
           res.ingestion.page_count !== null
             ? ` · ${res.ingestion.page_count} pág.`
             : "";
-        setFeedback({
-          kind: "ok",
-          text: `Arquivo "${res.ingestion.source_filename ?? file.name}" carregado (${res.ingestion.word_count} palavras${pagesNote}).`,
-          warnings: res.ingestion.warnings,
+        const summaryText = `Arquivo "${res.ingestion.source_filename ?? file.name}" carregado (${res.ingestion.word_count} palavras${pagesNote}).`;
+        const hasWarnings = res.ingestion.warnings.length > 0;
+        if (hasWarnings) {
+          setWarningNotice({
+            text: summaryText,
+            warnings: res.ingestion.warnings,
+          });
+        }
+        pushNotification({
+          category: "system",
+          kind: hasWarnings ? "warning" : "success",
+          title: `${slot.label}: arquivo carregado`,
+          body: summaryText,
         });
         await onRefreshAll();
       } catch (err) {
-        setFeedback({
-          kind: "error",
-          text:
-            err instanceof ApiError
+        setErrorMessage(
+          err instanceof ApiError
+            ? err.message
+            : err instanceof Error
               ? err.message
-              : err instanceof Error
-                ? err.message
-                : "Falha ao enviar o arquivo do currículo.",
-        });
+              : "Falha ao enviar o arquivo do currículo.",
+        );
       } finally {
         setBusy(false);
         if (fileInputRef.current) {
@@ -431,17 +391,17 @@ function MasterSlotCard({
         }
       }
     },
-    [limits, onRefreshAll, slot.slot, slot.title],
+    [limits, onRefreshAll, slot.label, slot.slot, slot.title],
   );
 
   const handlePasteSubmit = useCallback(async () => {
-    setFeedback(null);
+    setErrorMessage(null);
+    setWarningNotice(null);
     const trimmed = pasteText.trim();
     if (trimmed.length < limits.min_text_chars) {
-      setFeedback({
-        kind: "error",
-        text: `Cole pelo menos ${limits.min_text_chars} caracteres do currículo (atual: ${trimmed.length}).`,
-      });
+      setErrorMessage(
+        `Cole pelo menos ${limits.min_text_chars} caracteres do currículo (atual: ${trimmed.length}).`,
+      );
       return;
     }
 
@@ -452,37 +412,44 @@ function MasterSlotCard({
         title: slot.title?.trim() || undefined,
       });
       setPasteText("");
-      setFeedback({
-        kind: "ok",
-        text: `Conteúdo colado salvo no ${slot.label} (${res.ingestion.word_count} palavras).`,
-        warnings: res.ingestion.warnings,
+      const summaryText = `Conteúdo colado salvo no ${slot.label} (${res.ingestion.word_count} palavras).`;
+      const hasWarnings = res.ingestion.warnings.length > 0;
+      if (hasWarnings) {
+        setWarningNotice({
+          text: summaryText,
+          warnings: res.ingestion.warnings,
+        });
+      }
+      pushNotification({
+        category: "system",
+        kind: hasWarnings ? "warning" : "success",
+        title: `${slot.label}: texto salvo`,
+        body: summaryText,
       });
       await onRefreshAll();
     } catch (err) {
-      setFeedback({
-        kind: "error",
-        text:
-          err instanceof ApiError
+      setErrorMessage(
+        err instanceof ApiError
+          ? err.message
+          : err instanceof Error
             ? err.message
-            : err instanceof Error
-              ? err.message
-              : "Falha ao salvar o conteúdo colado.",
-      });
+            : "Falha ao salvar o conteúdo colado.",
+      );
     } finally {
       setBusy(false);
     }
   }, [limits.min_text_chars, onRefreshAll, pasteText, slot.label, slot.slot, slot.title]);
 
   const handleTranslate = useCallback(async () => {
-    setFeedback(null);
+    setErrorMessage(null);
+    setWarningNotice(null);
     if (
       selectedTranslatePreset === CUSTOM_MODEL_OPTION &&
       !customTranslateModel.trim()
     ) {
-      setFeedback({
-        kind: "error",
-        text: "Informe o identificador do modelo OpenRouter personalizado antes de traduzir.",
-      });
+      setErrorMessage(
+        "Informe o identificador do modelo OpenRouter personalizado antes de traduzir.",
+      );
       return;
     }
 
@@ -492,22 +459,29 @@ function MasterSlotCard({
         await api.translateMasterResume(translateTargetSlot, {
           model: effectiveTranslateModel || undefined,
         });
-      setFeedback({
-        kind: "ok",
-        text: `${translateTargetLabel} gerado a partir de ${translateSourceLabel} com ${res.translation.model}.`,
-        warnings: res.translation.warnings,
+      const summaryText = `${translateTargetLabel} gerado a partir de ${translateSourceLabel} com ${res.translation.model}.`;
+      const hasWarnings = res.translation.warnings.length > 0;
+      if (hasWarnings) {
+        setWarningNotice({
+          text: summaryText,
+          warnings: res.translation.warnings,
+        });
+      }
+      pushNotification({
+        category: "system",
+        kind: hasWarnings ? "warning" : "success",
+        title: `${translateTargetLabel} traduzido`,
+        body: summaryText,
       });
       await onRefreshAll();
     } catch (err) {
-      setFeedback({
-        kind: "error",
-        text:
-          err instanceof ApiError
+      setErrorMessage(
+        err instanceof ApiError
+          ? err.message
+          : err instanceof Error
             ? err.message
-            : err instanceof Error
-              ? err.message
-              : "Falha ao gerar versão traduzida.",
-      });
+            : "Falha ao gerar versão traduzida.",
+      );
     } finally {
       setBusy(false);
     }
@@ -533,28 +507,33 @@ function MasterSlotCard({
       return;
     }
     setSavingTitle(true);
-    setFeedback(null);
+    setErrorMessage(null);
     try {
       await api.updateMasterResume(slot.slot, { title: trimmed });
       setEditingTitle(false);
+      pushNotification({
+        category: "system",
+        kind: "success",
+        title: `${slot.label} renomeado`,
+        body: `Título atualizado para "${trimmed}".`,
+      });
       await onRefreshAll();
     } catch (err) {
-      setFeedback({
-        kind: "error",
-        text:
-          err instanceof ApiError
+      setErrorMessage(
+        err instanceof ApiError
+          ? err.message
+          : err instanceof Error
             ? err.message
-            : err instanceof Error
-              ? err.message
-              : "Não foi possível atualizar o título do currículo.",
-      });
+            : "Não foi possível atualizar o título do currículo.",
+      );
     } finally {
       setSavingTitle(false);
     }
   }, [onRefreshAll, slot.label, slot.slot, slot.title, titleDraft]);
 
   const handleExtractStructured = useCallback(async () => {
-    setFeedback(null);
+    setErrorMessage(null);
+    setWarningNotice(null);
     setReextractModalError(null);
     if (
       selectedExtractionPreset === CUSTOM_MODEL_OPTION &&
@@ -565,7 +544,7 @@ function MasterSlotCard({
       if (showReextractModal) {
         setReextractModalError(msg);
       } else {
-        setFeedback({ kind: "error", text: msg });
+        setErrorMessage(msg);
       }
       return;
     }
@@ -583,14 +562,27 @@ function MasterSlotCard({
       const statsNote = summary
         ? ` (${summary.experience_count} exp · ${summary.education_count} form · ${summary.projects_count} proj · ${summary.skills_count} skills)`
         : "";
+      const summaryText = `${slot.label} estruturado em ResumeData com ${res.extraction.model}${statsNote}.`;
       const groundingNote = res.extraction.grounding.strict_checks_passed
         ? "Verificação factual anti-alucinação: OK (contatos, datas, empresas e skills validados contra o texto fonte)."
         : "Política anti-alucinação aplicou ajustes/avisos — revise os pontos abaixo.";
-      setFeedback({
-        kind: "ok",
-        text: `${slot.label} estruturado em ResumeData com ${res.extraction.model}${statsNote}.`,
-        warnings: res.extraction.warnings,
-        groundingNote,
+      const hasWarnings =
+        res.extraction.warnings.length > 0 ||
+        !res.extraction.grounding.strict_checks_passed;
+      if (hasWarnings) {
+        setWarningNotice({
+          text: summaryText,
+          groundingNote,
+          warnings: res.extraction.warnings,
+        });
+      }
+      pushNotification({
+        category: "system",
+        kind: hasWarnings ? "warning" : "success",
+        title: `${slot.label} estruturado com ${res.extraction.model}`,
+        body: hasWarnings
+          ? `${summaryText} ${res.extraction.warnings.join(" · ")}`.trim()
+          : summaryText,
       });
       setShowReextractModal(false);
       setReextractModalError(null);
@@ -605,7 +597,7 @@ function MasterSlotCard({
       if (showReextractModal) {
         setReextractModalError(msg);
       } else {
-        setFeedback({ kind: "error", text: msg });
+        setErrorMessage(msg);
       }
     } finally {
       setBusy(false);
@@ -622,69 +614,111 @@ function MasterSlotCard({
   ]);
 
   const handleClearSlot = useCallback(async () => {
-    setFeedback(null);
+    setErrorMessage(null);
+    setWarningNotice(null);
     setBusy(true);
     try {
       await api.deleteMasterResume(slot.slot);
       setShowClearModal(false);
       setShowReextractModal(false);
+      setShowFullscreenPdf(false);
+      setPreviewExpanded(false);
       setInlinePdfBytes(null);
       setInlinePdfFallbackUrl(null);
-      setFeedback({
-        kind: "ok",
-        text: `${slot.label} removido.`,
+      setLastSavedPdfPath(null);
+      pushNotification({
+        category: "system",
+        kind: "success",
+        title: `${slot.label} limpo`,
+        body: `${slot.label} removido.`,
       });
       await onRefreshAll();
     } catch (err) {
       setShowClearModal(false);
-      setFeedback({
-        kind: "error",
-        text:
-          err instanceof ApiError
-            ? err.message
-            : "Não foi possível limpar este slot.",
-      });
+      setErrorMessage(
+        err instanceof ApiError
+          ? err.message
+          : "Não foi possível limpar este slot.",
+      );
     } finally {
       setBusy(false);
     }
   }, [onRefreshAll, slot.label, slot.slot]);
 
   const handleDownloadInlinePdf = useCallback(async () => {
-    setFeedback(null);
+    setErrorMessage(null);
     setDownloadingPdf(true);
     try {
       let bytes = inlinePdfBytes;
-      if (!bytes && inlinePdfFallbackUrl) {
-        const res = await fetch(inlinePdfFallbackUrl, { cache: "no-store" });
-        if (!res.ok) {
-          throw new Error(`Falha ao baixar o PDF (HTTP ${res.status}).`);
+      if (!bytes && isTauri()) {
+        try {
+          const detail = await api.getMasterResume(slot.slot);
+          const structured = detail.structured_data as unknown as ResumeDataModel | null;
+          if (structured && typeof structured === "object") {
+            const localBytes = await renderResumePdfTypst({
+              resumeData: structured,
+              templateSettings:
+                (detail.template_settings as ResumeTemplateSettings | undefined) ??
+                undefined,
+              lang: slot.slot,
+            });
+            if (localBytes && localBytes.byteLength > 0) {
+              bytes = localBytes;
+              setInlinePdfBytes(localBytes);
+            }
+          }
+        } catch {
+          // Fallback para URL do backend
         }
-        bytes = new Uint8Array(await res.arrayBuffer());
+      }
+      if (!bytes) {
+        const downloadUrl =
+          inlinePdfFallbackUrl ||
+          (typeof api?.getMasterResumePdfUrl === "function"
+            ? api.getMasterResumePdfUrl(
+                slot.slot,
+                slot.content_hash || slot.updated_at || undefined,
+              )
+            : null);
+        if (downloadUrl) {
+          const res = await fetch(downloadUrl, { cache: "no-store" });
+          if (!res.ok) {
+            throw new Error(`Falha ao baixar o PDF (HTTP ${res.status}).`);
+          }
+          bytes = new Uint8Array(await res.arrayBuffer());
+        }
       }
       if (!bytes || bytes.byteLength === 0) {
         throw new Error("PDF ainda não disponível para download.");
       }
       const baseName = slot.title?.trim() || `master_${slot.slot}`;
       const result = await savePdfFile(bytes, baseName);
-      setFeedback({
-        kind: "ok",
-        text: result.savedPath
+      setLastSavedPdfPath(result.savedPath);
+      pushNotification({
+        category: "system",
+        kind: "success",
+        title: "PDF exportado",
+        body: result.savedPath
           ? `PDF salvo em ${result.savedPath}`
           : `Download iniciado: ${result.filename}`,
-        savedPath: result.savedPath,
       });
     } catch (err) {
-      setFeedback({
-        kind: "error",
-        text:
-          err instanceof Error
-            ? err.message
-            : "Não foi possível baixar o arquivo PDF.",
-      });
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : "Não foi possível baixar o arquivo PDF.",
+      );
     } finally {
       setDownloadingPdf(false);
     }
-  }, [inlinePdfBytes, inlinePdfFallbackUrl, slot.slot, slot.title]);
+  }, [
+    inlinePdfBytes,
+    inlinePdfFallbackUrl,
+    slot.content_hash,
+    slot.slot,
+    slot.title,
+    slot.updated_at,
+  ]);
 
   return (
     <section
@@ -713,7 +747,7 @@ function MasterSlotCard({
 
         {slot.status !== "empty" && (
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-            {slot.has_structured_data && (
+            {slot.has_structured_data && slot.status !== "needs_review" && (
               <button
                 type="button"
                 disabled={openingEditor}
@@ -725,9 +759,7 @@ function MasterSlotCard({
                 ) : (
                   <LayoutPanelLeft className="h-3.5 w-3.5" />
                 )}
-                <span>
-                  {slot.status === "needs_review" ? "Revisar" : "Editar"}
-                </span>
+                <span>Editar</span>
               </button>
             )}
 
@@ -876,100 +908,66 @@ function MasterSlotCard({
         )}
       </div>
 
-      {/* Feedback & warnings (exibido perto do topo para download/edição imediata) */}
-      {feedback && (
+      {/* Erros de validação / API (permanecem visíveis inline com dismiss) */}
+      {errorMessage && (
         <div
-          role={feedback.kind === "error" ? "alert" : "status"}
-          className={`mt-3 rounded-[var(--radius-control)] border px-3 py-2 text-xs ${
-            feedback.kind === "ok"
-              ? "border-status-ok/35 bg-status-ok/10 text-status-ok"
-              : "border-status-err/35 bg-status-err/10 text-status-err-fg"
-          }`}
+          role="alert"
+          className="mt-3 flex items-start justify-between gap-2 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/10 px-3 py-2 text-xs text-status-err-fg"
         >
-          <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex min-w-0 items-start gap-2">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <p className="break-words font-medium">{errorMessage}</p>
+          </div>
+          <button
+            type="button"
+            aria-label="Fechar erro"
+            onClick={() => setErrorMessage(null)}
+            className="shrink-0 rounded p-0.5 text-status-err-fg/80 transition-colors hover:bg-status-err/15 hover:text-status-err-fg"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Avisos duráveis (ex.: ajustes anti-alucinação na extração) */}
+      {warningNotice && (
+        <div
+          role="note"
+          aria-label={`Avisos de ${slot.label}`}
+          className="mt-3 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/10 px-3 py-2 text-xs text-ink-primary"
+        >
+          <div className="flex items-start justify-between gap-2">
             <div className="flex min-w-0 items-start gap-2">
-              {feedback.kind === "ok" ? (
-                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              )}
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warn" />
               <div className="min-w-0 space-y-1">
-                <p className="break-all font-medium">{feedback.text}</p>
-                {feedback.groundingNote && (
+                <p className="font-medium text-ink-primary">{warningNotice.text}</p>
+                {warningNotice.groundingNote && (
                   <p className="text-[0.75rem] text-ink-secondary">
-                    {feedback.groundingNote}
+                    {warningNotice.groundingNote}
                   </p>
                 )}
-                {feedback.warnings && feedback.warnings.length > 0 && (
+                {warningNotice.warnings.length > 0 && (
                   <ul className="list-disc space-y-0.5 pl-4 text-[0.75rem] text-status-warn">
-                    {feedback.warnings.map((w, idx) => (
+                    {warningNotice.warnings.map((w, idx) => (
                       <li key={idx}>{w}</li>
                     ))}
                   </ul>
                 )}
               </div>
             </div>
-            {feedback.savedPath && (
-              <button
-                type="button"
-                onClick={() => void revealInFileManager(feedback.savedPath!)}
-                className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-status-ok/35 bg-surface-1 px-2.5 py-1 text-[0.6875rem] font-medium text-ink-primary hover:border-status-ok/60"
-              >
-                <FolderOpen className="h-3 w-3" />
-                <span>Mostrar na pasta</span>
-              </button>
-            )}
+            <button
+              type="button"
+              aria-label="Dispensar avisos"
+              onClick={() => setWarningNotice(null)}
+              className="shrink-0 rounded p-0.5 text-ink-muted transition-colors hover:bg-surface-2 hover:text-ink-primary"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
       )}
 
-      {/* Preview PDF inline direto no card do Master CV */}
-      {slot.has_structured_data && (
-        <div
-          aria-label={`Preview PDF de ${slot.label}`}
-          className="mt-4 overflow-hidden rounded-[var(--radius-control)] border border-hairline bg-surface-2/40"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-surface-1 px-3 py-2">
-            <div className="flex items-center gap-2">
-              <FileText className="h-3.5 w-3.5 text-accent" />
-              <span className="text-xs font-medium text-ink-primary">
-                Preview do Currículo (PDF)
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              {(inlinePdfBytes || inlinePdfFallbackUrl) && (
-                <button
-                  type="button"
-                  disabled={downloadingPdf}
-                  onClick={() => void handleDownloadInlinePdf()}
-                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary disabled:opacity-50"
-                >
-                  {downloadingPdf ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <Download className="h-3 w-3" />
-                  )}
-                  <span>Baixar PDF</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {inlinePdfLoading && !inlinePdfBytes && !inlinePdfFallbackUrl ? (
-            <div className="flex h-[480px] items-center justify-center gap-2 text-xs text-ink-muted">
-              <Loader2 className="h-4 w-4 animate-spin text-accent" />
-              <span>Renderizando PDF...</span>
-            </div>
-          ) : inlinePdfBytes ? (
-            <PdfViewer pdfBytes={inlinePdfBytes} className="h-[480px]" />
-          ) : inlinePdfFallbackUrl ? (
-            <PdfViewer url={inlinePdfFallbackUrl} className="h-[480px]" />
-          ) : null}
-        </div>
-      )}
-
-      {/* Painel Fluxo 3: Aguardando revisão do template antes de liberar para build-cv */}
+      {/* Painel Fluxo 3 promovido ACIMA do preview (CTA único sem duplicar no header) */}
       {slot.status === "needs_review" && (
         <div
           aria-label={`Revisão pendente para ${slot.label}`}
@@ -1006,6 +1004,151 @@ function MasterSlotCard({
         </div>
       )}
 
+      {/* Preview PDF compacto / expansível sob demanda (toolbar unificada via PdfViewer.headerLeading/headerTrailing, sem scroll trap duplo) */}
+      {slot.has_structured_data && (
+        <div
+          aria-label={`Preview PDF de ${slot.label}`}
+          className="mt-4 overflow-hidden rounded-[var(--radius-control)] border border-hairline bg-surface-2/40"
+        >
+          {!previewExpanded ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-surface-1 px-3 py-2.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <FileText className="h-3.5 w-3.5 shrink-0 text-accent" />
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-medium text-ink-primary">
+                    Preview do Currículo (PDF)
+                  </p>
+                  <p className="text-[0.6875rem] text-ink-muted">
+                    Recolhido para navegação fluida · expanda sob demanda
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {lastSavedPdfPath && (
+                  <button
+                    type="button"
+                    onClick={() => void revealInFileManager(lastSavedPdfPath)}
+                    title="Mostrar último PDF na pasta"
+                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-1 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
+                  >
+                    <FolderOpen className="h-3 w-3" />
+                    <span>Pasta</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={downloadingPdf}
+                  onClick={() => void handleDownloadInlinePdf()}
+                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary disabled:opacity-50"
+                >
+                  {downloadingPdf ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Download className="h-3 w-3" />
+                  )}
+                  <span>Baixar PDF</span>
+                </button>
+                <button
+                  type="button"
+                  aria-expanded={false}
+                  onClick={() => setPreviewExpanded(true)}
+                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/40 bg-accent-subtle/40 px-2.5 py-1 text-[0.6875rem] font-medium text-accent transition-colors hover:bg-accent-subtle"
+                >
+                  <Eye className="h-3 w-3" />
+                  <span>Expandir preview PDF</span>
+                </button>
+              </div>
+            </div>
+          ) : inlinePdfLoading && !inlinePdfBytes && !inlinePdfFallbackUrl ? (
+            <>
+              <div className="flex min-h-9 items-center justify-between gap-2 border-b border-hairline bg-surface-1 px-3 py-1.5">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-accent" />
+                  <span className="truncate text-xs font-medium text-ink-primary">
+                    Preview do Currículo (PDF)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  aria-expanded={true}
+                  onClick={() => setPreviewExpanded(false)}
+                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
+                >
+                  <Minimize2 className="h-3 w-3" />
+                  <span>Recolher preview</span>
+                </button>
+              </div>
+              <div className="flex h-[360px] items-center justify-center gap-2 text-xs text-ink-muted">
+                <Loader2 className="h-4 w-4 animate-spin text-accent" />
+                <span>Renderizando PDF...</span>
+              </div>
+            </>
+          ) : inlinePdfBytes || inlinePdfFallbackUrl ? (
+            <PdfViewer
+              pdfBytes={inlinePdfBytes}
+              url={inlinePdfBytes ? undefined : inlinePdfFallbackUrl ?? undefined}
+              className="h-[360px]"
+              headerLeading={
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-accent" />
+                  <span className="truncate text-xs font-medium text-ink-primary">
+                    Preview PDF
+                  </span>
+                </div>
+              }
+              headerTrailing={
+                <div className="flex items-center gap-1 border-l border-hairline pl-1.5">
+                  {lastSavedPdfPath && (
+                    <button
+                      type="button"
+                      onClick={() => void revealInFileManager(lastSavedPdfPath)}
+                      title="Mostrar último PDF na pasta"
+                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
+                    >
+                      <FolderOpen className="h-3 w-3" />
+                      <span>Pasta</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={downloadingPdf}
+                    onClick={() => void handleDownloadInlinePdf()}
+                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary disabled:opacity-50"
+                  >
+                    {downloadingPdf ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Download className="h-3 w-3" />
+                    )}
+                    <span>Baixar PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Abrir preview de ${slot.label} em tela cheia`}
+                    title="Abrir em tela cheia"
+                    onClick={() => setShowFullscreenPdf(true)}
+                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
+                  >
+                    <Maximize2 className="h-3 w-3" />
+                    <span>Tela cheia</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-expanded={true}
+                    onClick={() => setPreviewExpanded(false)}
+                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
+                  >
+                    <Minimize2 className="h-3 w-3" />
+                    <span>Recolher preview</span>
+                  </button>
+                </div>
+              }
+            />
+          ) : null}
+        </div>
+      )}
+
       {/* Painel Fluxo 2: Extração Estruturada via LLM (inline apenas quando raw_only) */}
       {slot.has_raw_text && slot.status === "raw_only" && (
         <div
@@ -1027,76 +1170,22 @@ function MasterSlotCard({
             </div>
           </div>
 
-          <div className="space-y-2">
-            <label
-              htmlFor={`extract-model-select-${slot.slot}`}
-              className="block text-[0.75rem] font-medium text-ink-secondary"
-            >
-              Modelo OpenRouter para extração
-            </label>
-            <Select
-              id={`extract-model-select-${slot.slot}`}
-              aria-label="Modelo OpenRouter para extração"
-              value={selectedExtractionPreset}
-              disabled={busy}
-              onChange={(e) => setSelectedExtractionPreset(e.target.value)}
-              className="w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none disabled:opacity-50"
-            >
-              {recommendedExtractionModels.map((preset) => {
-                const costLabel = formatEstimatedCost(preset.estimated_cost_usd);
-                return (
-                  <option key={preset.id} value={preset.model}>
-                    {preset.label} — {preset.model}
-                    {costLabel ? ` (${costLabel})` : ""}
-                  </option>
-                );
-              })}
-              <option value={CUSTOM_MODEL_OPTION}>
-                Outro modelo OpenRouter (personalizado)...
-              </option>
-            </Select>
-
-            {activePreset && (
-              <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-1/80 px-3 py-2 text-[0.75rem]">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[0.6875rem] font-medium ${tierBadgeMeta(activePreset.tier).cls}`}
-                  >
-                    {tierBadgeMeta(activePreset.tier).label}
-                  </span>
-                  <code className="font-mono text-[0.6875rem] text-ink-primary">
-                    {activePreset.model}
-                  </code>
-                  {activePreset.estimated_cost_usd !== null && (
-                    <span className="font-mono text-[0.6875rem] text-ink-muted">
-                      {formatEstimatedCost(activePreset.estimated_cost_usd)}
-                    </span>
-                  )}
-                </div>
-                <p className="mt-1 text-ink-secondary">{activePreset.description}</p>
-              </div>
-            )}
-
-            {selectedExtractionPreset === CUSTOM_MODEL_OPTION && (
-              <div>
-                <label
-                  htmlFor={`extract-model-custom-${slot.slot}`}
-                  className="block text-[0.75rem] font-medium text-ink-secondary"
-                >
-                  ID do modelo OpenRouter personalizado
-                </label>
-                <input
-                  id={`extract-model-custom-${slot.slot}`}
-                  type="text"
-                  value={customExtractionModel}
-                  disabled={busy}
-                  onChange={(e) => setCustomExtractionModel(e.target.value)}
-                  placeholder="Ex.: anthropic/claude-haiku-5.5 ou deepseek/deepseek-v4.1-flash-1214"
-                  className="mt-1 w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 font-mono text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
-                />
-              </div>
-            )}
-          </div>
+          <ExtractionModelPicker
+            idPrefix={`extract-model-${slot.slot}`}
+            label="Modelo OpenRouter para extração"
+            models={recommendedExtractionModels}
+            selectedPreset={selectedExtractionPreset}
+            customModel={customExtractionModel}
+            disabled={busy}
+            onSelectedPresetChange={(val) => {
+              setSelectedExtractionPreset(val);
+              setErrorMessage(null);
+            }}
+            onCustomModelChange={(val) => {
+              setCustomExtractionModel(val);
+              setErrorMessage(null);
+            }}
+          />
 
           <div className="flex items-start gap-2 text-[0.75rem] text-ink-muted">
             <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-ok" />
@@ -1162,7 +1251,7 @@ function MasterSlotCard({
                 aria-selected={mode === "upload"}
                 onClick={() => {
                   setMode("upload");
-                  setFeedback(null);
+                  setErrorMessage(null);
                 }}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1.5 text-xs font-medium transition-colors ${
                   mode === "upload"
@@ -1180,7 +1269,7 @@ function MasterSlotCard({
                 aria-selected={mode === "paste"}
                 onClick={() => {
                   setMode("paste");
-                  setFeedback(null);
+                  setErrorMessage(null);
                 }}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1.5 text-xs font-medium transition-colors ${
                   mode === "paste"
@@ -1204,7 +1293,7 @@ function MasterSlotCard({
                 }
                 onClick={() => {
                   setMode("translate");
-                  setFeedback(null);
+                  setErrorMessage(null);
                 }}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
                   mode === "translate"
@@ -1354,46 +1443,27 @@ function MasterSlotCard({
                   </div>
                 )}
 
-                <div className="space-y-2">
-                  <label
-                    htmlFor={`translate-model-${slot.slot}`}
-                    className="block text-[0.75rem] font-medium text-ink-secondary"
-                  >
-                    Modelo OpenRouter (opcional)
-                  </label>
-                  <Select
-                    id={`translate-model-${slot.slot}`}
-                    aria-label="Modelo OpenRouter (opcional)"
-                    value={selectedTranslatePreset}
-                    disabled={busy}
-                    onChange={(e) => setSelectedTranslatePreset(e.target.value)}
-                    className="w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none disabled:opacity-50"
-                  >
-                    <option value={DEFAULT_TRANSLATION_OPTION}>
-                      Padrão — {defaultTranslationModel}
-                    </option>
-                    {recommendedExtractionModels.map((preset) => (
-                      <option key={preset.id} value={preset.model}>
-                        {preset.label} — {preset.model}
-                      </option>
-                    ))}
-                    <option value={CUSTOM_MODEL_OPTION}>
-                      Outro modelo OpenRouter (personalizado)...
-                    </option>
-                  </Select>
-
-                  {selectedTranslatePreset === CUSTOM_MODEL_OPTION && (
-                    <input
-                      id={`translate-model-custom-${slot.slot}`}
-                      type="text"
-                      value={customTranslateModel}
-                      disabled={busy}
-                      onChange={(e) => setCustomTranslateModel(e.target.value)}
-                      placeholder={`Ex.: ${defaultTranslationModel}`}
-                      className="w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 font-mono text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
-                    />
-                  )}
-                </div>
+                <ExtractionModelPicker
+                  idPrefix={`translate-model-${slot.slot}`}
+                  label="Modelo OpenRouter (opcional)"
+                  models={recommendedExtractionModels}
+                  selectedPreset={selectedTranslatePreset}
+                  customModel={customTranslateModel}
+                  disabled={busy}
+                  defaultOptionLabel={`Padrão — ${defaultTranslationModel}`}
+                  showPresetCard={false}
+                  showCostInOptions={false}
+                  showCustomLabel={false}
+                  customPlaceholder={`Ex.: ${defaultTranslationModel}`}
+                  onSelectedPresetChange={(val) => {
+                    setSelectedTranslatePreset(val);
+                    setErrorMessage(null);
+                  }}
+                  onCustomModelChange={(val) => {
+                    setCustomTranslateModel(val);
+                    setErrorMessage(null);
+                  }}
+                />
 
                 <div className="flex justify-end">
                   <button
@@ -1462,82 +1532,23 @@ function MasterSlotCard({
                 formação, projetos, habilidades, idiomas e certificações.
               </p>
 
-              <div className="space-y-2">
-                <label
-                  htmlFor={`reextract-modal-select-${slot.slot}`}
-                  className="block text-[0.75rem] font-medium text-ink-secondary"
-                >
-                  Modelo OpenRouter para re-extração
-                </label>
-                <Select
-                  id={`reextract-modal-select-${slot.slot}`}
-                  aria-label="Modelo OpenRouter para re-extração"
-                  value={selectedExtractionPreset}
-                  disabled={busy}
-                  onChange={(e) => {
-                    setSelectedExtractionPreset(e.target.value);
-                    setReextractModalError(null);
-                  }}
-                  className="w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none disabled:opacity-50"
-                >
-                  {recommendedExtractionModels.map((preset) => {
-                    const costLabel = formatEstimatedCost(preset.estimated_cost_usd);
-                    return (
-                      <option key={preset.id} value={preset.model}>
-                        {preset.label} — {preset.model}
-                        {costLabel ? ` (${costLabel})` : ""}
-                      </option>
-                    );
-                  })}
-                  <option value={CUSTOM_MODEL_OPTION}>
-                    Outro modelo OpenRouter (personalizado)...
-                  </option>
-                </Select>
-
-                {activePreset && (
-                  <div className="rounded-[var(--radius-control)] border border-hairline bg-surface-2/60 px-3 py-2 text-[0.75rem]">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[0.6875rem] font-medium ${tierBadgeMeta(activePreset.tier).cls}`}
-                      >
-                        {tierBadgeMeta(activePreset.tier).label}
-                      </span>
-                      <code className="font-mono text-[0.6875rem] text-ink-primary">
-                        {activePreset.model}
-                      </code>
-                      {activePreset.estimated_cost_usd !== null && (
-                        <span className="font-mono text-[0.6875rem] text-ink-muted">
-                          {formatEstimatedCost(activePreset.estimated_cost_usd)}
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-1 text-ink-secondary">{activePreset.description}</p>
-                  </div>
-                )}
-
-                {selectedExtractionPreset === CUSTOM_MODEL_OPTION && (
-                  <div>
-                    <label
-                      htmlFor={`reextract-modal-custom-${slot.slot}`}
-                      className="block text-[0.75rem] font-medium text-ink-secondary"
-                    >
-                      ID do modelo OpenRouter personalizado
-                    </label>
-                    <input
-                      id={`reextract-modal-custom-${slot.slot}`}
-                      type="text"
-                      value={customExtractionModel}
-                      disabled={busy}
-                      onChange={(e) => {
-                        setCustomExtractionModel(e.target.value);
-                        setReextractModalError(null);
-                      }}
-                      placeholder="Ex.: anthropic/claude-haiku-5.5 ou deepseek/deepseek-v4.1-flash-1214"
-                      className="mt-1 w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 font-mono text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
-                    />
-                  </div>
-                )}
-              </div>
+              <ExtractionModelPicker
+                idPrefix={`reextract-modal-${slot.slot}`}
+                label="Modelo OpenRouter para re-extração"
+                models={recommendedExtractionModels}
+                selectedPreset={selectedExtractionPreset}
+                customModel={customExtractionModel}
+                disabled={busy}
+                presetCardClassName="bg-surface-2/60"
+                onSelectedPresetChange={(val) => {
+                  setSelectedExtractionPreset(val);
+                  setReextractModalError(null);
+                }}
+                onCustomModelChange={(val) => {
+                  setCustomExtractionModel(val);
+                  setReextractModalError(null);
+                }}
+              />
 
               <div className="flex items-start gap-2 text-[0.75rem] text-ink-muted">
                 <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-ok" />
@@ -1673,6 +1684,69 @@ function MasterSlotCard({
           </div>
         </div>
       )}
+      {/* Modal em altura plena para visualização do PDF */}
+      {showFullscreenPdf && slot.has_structured_data && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Preview PDF em tela cheia de ${slot.label}`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowFullscreenPdf(false);
+            }
+          }}
+        >
+          <div className="flex h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-[var(--radius-card)] border border-hairline-strong bg-surface-1 shadow-2xl">
+            {inlinePdfLoading && !inlinePdfBytes && !inlinePdfFallbackUrl ? (
+              <div className="flex flex-1 items-center justify-center gap-2 text-xs text-ink-muted">
+                <Loader2 className="h-4 w-4 animate-spin text-accent" />
+                <span>Renderizando PDF...</span>
+              </div>
+            ) : (
+              <PdfViewer
+                pdfBytes={inlinePdfBytes}
+                url={inlinePdfBytes ? undefined : inlinePdfFallbackUrl ?? undefined}
+                fill
+                className="flex-1"
+                headerLeading={
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-accent" />
+                    <span className="truncate text-xs font-medium text-ink-primary">
+                      {slot.title || slot.label} · PDF
+                    </span>
+                  </div>
+                }
+                headerTrailing={
+                  <div className="flex items-center gap-1.5 border-l border-hairline pl-1.5">
+                    <button
+                      type="button"
+                      disabled={downloadingPdf}
+                      onClick={() => void handleDownloadInlinePdf()}
+                      className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[0.6875rem] font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary disabled:opacity-50"
+                    >
+                      {downloadingPdf ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Download className="h-3 w-3" />
+                      )}
+                      <span>Baixar PDF</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Fechar preview em tela cheia"
+                      onClick={() => setShowFullscreenPdf(false)}
+                      className="rounded-[var(--radius-control)] border border-hairline bg-surface-2 p-1 text-ink-secondary transition-colors hover:border-accent/40 hover:text-ink-primary"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                }
+              />
+            )}
+          </div>
+        </div>
+      )}
     </section>
   );
 }
@@ -1763,6 +1837,8 @@ export function MasterResumesPage() {
         slot={activeEditorSlot}
         templatePresets={templatePresets}
         defaultTemplateSettings={defaultTemplateSettings}
+        defaultExtractionModel={defaultExtractionModel}
+        recommendedExtractionModels={recommendedExtractionModels}
         onClose={() => {
           setActiveEditorSlot(null);
           void loadSlots();
@@ -1777,7 +1853,42 @@ export function MasterResumesPage() {
 
   return (
     <div className="h-full overflow-y-auto px-6 py-5">
-      <div className="mx-auto max-w-6xl space-y-5">
+      <div className="mx-auto max-w-6xl space-y-4">
+        {/* Barra leve no topo com status dos slots e ação Atualizar (sem footer redundante) */}
+        <div
+          aria-label="Resumo dos currículos Master"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border border-hairline bg-surface-1/75 px-4 py-2.5"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+            <span className="font-mono font-semibold text-ink-primary">
+              {readyCount}/2 slots prontos
+            </span>
+            {needsReviewCount > 0 && (
+              <>
+                <span className="text-ink-muted">·</span>
+                <span className="font-mono font-medium text-status-warn">
+                  {needsReviewCount} aguardando revisão
+                </span>
+              </>
+            )}
+            <span className="text-ink-muted">·</span>
+            <span className="text-ink-secondary">
+              Roteamento automático por idioma da vaga (
+              <code className="font-mono">build-cv</code>)
+            </span>
+          </div>
+
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void loadSlots()}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-3 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-accent/50 hover:text-ink-primary disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>Atualizar</span>
+          </button>
+        </div>
+
         {error && (
           <div
             role="alert"
@@ -1814,43 +1925,6 @@ export function MasterResumesPage() {
             })}
           </div>
         )}
-
-        {/* Rodapé discreto de status e roteamento */}
-        <footer className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border border-hairline bg-surface-1/70 px-4 py-3">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-mono text-xs font-semibold text-ink-primary">
-                {readyCount}/2 slots prontos
-              </span>
-              {needsReviewCount > 0 && (
-                <>
-                  <span className="text-ink-muted">·</span>
-                  <span className="font-mono text-xs font-medium text-status-warn">
-                    {needsReviewCount} aguardando revisão
-                  </span>
-                </>
-              )}
-              <span className="text-ink-muted">·</span>
-              <span className="text-xs text-ink-secondary">
-                Roteamento automático por idioma da vaga (<code className="font-mono">build-cv</code>)
-              </span>
-            </div>
-            <p className="mt-0.5 text-xs text-ink-muted">
-              Carregue seus currículos base em Português e Inglês, extraia com IA e revise o
-              template lado a lado com o preview PDF antes de marcar como Pronto.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => void loadSlots()}
-            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-3 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-accent/50 hover:text-ink-primary disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            <span>Atualizar</span>
-          </button>
-        </footer>
       </div>
     </div>
   );
