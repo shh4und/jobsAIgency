@@ -173,7 +173,6 @@ export default function App() {
     useState<BackendSidecarStatus | null>(null);
   const [restartingBackend, setRestartingBackend] = useState(false);
   const [launchingBrowser, setLaunchingBrowser] = useState(false);
-  const [runningQuickPipeline, setRunningQuickPipeline] = useState(false);
   const [cancellingPipeline, setCancellingPipeline] = useState(false);
 
   const [refreshSignal, setRefreshSignal] = useState(0);
@@ -576,26 +575,6 @@ export default function App() {
     [],
   );
 
-  const handleQuickRunPipeline = useCallback(async () => {
-    setRunningQuickPipeline(true);
-    try {
-      await handleRunStep({ step: "pipeline" });
-    } catch (err) {
-      const msg =
-        err instanceof ApiError
-          ? err.message
-          : "Não foi possível iniciar o pipeline.";
-      pushNotification({
-        category: "system",
-        kind: "error",
-        title: "Erro ao iniciar pipeline",
-        body: msg,
-      });
-    } finally {
-      setRunningQuickPipeline(false);
-    }
-  }, [handleRunStep]);
-
   const handleCancelPipeline = useCallback(async () => {
     setCancellingPipeline(true);
     try {
@@ -841,10 +820,7 @@ export default function App() {
         <TopBar
           activeView={activeView}
           pipeline={pipeline}
-          wsState={wsState}
-          runningQuickPipeline={runningQuickPipeline}
           cancellingPipeline={cancellingPipeline}
-          onRunPipeline={() => void handleQuickRunPipeline()}
           onCancelPipeline={() => void handleCancelPipeline()}
           onOpenSession={handleNavigateToSession}
           onNavigateNotificationAction={handleNavigateNotificationAction}
