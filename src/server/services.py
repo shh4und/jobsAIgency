@@ -38,6 +38,54 @@ from src.ingestion.link_resolver import LinkResolver, canonicalize_url, detect_p
 
 _SAFE_SESSION_ID_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 _ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+_NOISY_TRANSPORT_LOGGER_RE = re.compile(
+    r"^(?:websockets(?:\.|$)|cdp_use(?:\.|$)|httpx(?:\.|$)|httpcore(?:\.|$)|urllib3(?:\.|$))",
+    re.IGNORECASE,
+)
+_SUMMARY_METRIC_PRIORITY: tuple[str, ...] = (
+    "jobs_inserted",
+    "new_jobs",
+    "emails_processed",
+    "jobs_fetched",
+    "jd_fetched",
+    "jobs_evaluated",
+    "jobs_approved",
+    "triaged_in",
+    "jobs_rejected",
+    "triaged_out",
+    "jobs_hitl",
+    "cvs_built",
+    "cvs_generated",
+    "avg_ats_score",
+    "applied",
+    "hitl_pending",
+    "hitl",
+    "dry_run_count",
+    "questions_captured",
+    "jobs_expired",
+    "expired",
+    "errors",
+    "jobs_failed",
+    "emails_failed",
+    "cvs_failed",
+    "failed",
+    "total_cost_usd",
+)
+_NESTED_STAGE_KEYS: tuple[str, ...] = (
+    "ingest",
+    "fetch_jd",
+    "fetch-jd",
+    "fetch",
+    "scrape",
+    "triage",
+    "build_cv",
+    "build-cv",
+    "resume",
+    "apply",
+)
+_ALLOWED_LOG_LEVEL_FILTERS = frozenset(
+    {"ALL", "INFO+", "WARNING+", "DEBUG", "INFO", "WARNING", "WARN", "ERROR", "CRITICAL", "FATAL"}
+)
 
 _EDITABLE_ENV_KEYS = frozenset(
     {
@@ -1716,6 +1764,163 @@ def _validate_session_id(session_id: str) -> str:
     return cleaned
 
 
+def _read_session_report(session_dir: Path) -> dict[str, Any] | None:
+    """Lê ``report.json`` da sessão de forma tolerante a ausência ou JSON inválido."""
+    report_path = session_dir / "report.json"
+    if not report_path.is_file():
+        return None
+    try:
+        parsed = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _is_summary_scalar(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, str) and value.strip():
+        return True
+    return False
+
+
+def _extract_session_summary_metrics(
+    report_doc: dict[str, Any] | None,
+) -> dict[str, int | float | str]:
+    """Extrai métricas escalares leves de ``report.json`` para preview na lista de sessões."""
+    if not isinstance(report_doc, dict):
+        return {}
+    raw_report = report_doc.get("report")
+    if not isinstance(raw_report, dict) or not raw_report:
+        return {}
+
+    summary: dict[str, int | float | str] = {}
+    nested_stages = [
+        (stage_key, raw_report[stage_key])
+        for stage_key in _NESTED_STAGE_KEYS
+        if isinstance(raw_report.get(stage_key), dict)
+    ]
+
+    if nested_stages:
+        total_errors = 0
+        has_error_key = False
+        stage_headlines: dict[str, tuple[str, ...]] = {
+            "ingest": ("jobs_inserted", "new_jobs", "emails_processed"),
+            "fetch_jd": ("jobs_fetched", "jd_fetched"),
+            "fetch-jd": ("jobs_fetched", "jd_fetched"),
+            "fetch": ("jobs_fetched", "jd_fetched"),
+            "scrape": ("jobs_fetched", "jd_fetched"),
+            "triage": ("jobs_approved", "triaged_in", "jobs_hitl", "jobs_evaluated"),
+            "build_cv": ("cvs_built", "cvs_generated"),
+            "build-cv": ("cvs_built", "cvs_generated"),
+            "resume": ("cvs_built", "cvs_generated"),
+            "apply": ("applied", "hitl_pending", "hitl", "dry_run_count"),
+        }
+        for stage_key, stage_data in nested_stages:
+            for metric_key in stage_headlines.get(stage_key, ()):
+                val = stage_data.get(metric_key)
+                if metric_key not in summary and _is_summary_scalar(val):
+                    summary[metric_key] = val
+            for err_key in ("errors", "jobs_failed", "emails_failed", "cvs_failed", "failed"):
+                err_val = stage_data.get(err_key)
+                if isinstance(err_val, (int, float)) and not isinstance(err_val, bool):
+                    has_error_key = True
+                    total_errors += int(err_val)
+        if has_error_key and total_errors > 0:
+            summary["errors"] = total_errors
+        cost_val = raw_report.get("total_cost_usd")
+        if _is_summary_scalar(cost_val):
+            summary["total_cost_usd"] = cost_val
+        return dict(list(summary.items())[:8])
+
+    for key in _SUMMARY_METRIC_PRIORITY:
+        if key in raw_report and _is_summary_scalar(raw_report[key]):
+            summary[key] = raw_report[key]
+            if len(summary) >= 6:
+                break
+
+    if not summary:
+        for key, val in raw_report.items():
+            if key in ("duration_s", "duration_seconds"):
+                continue
+            if _is_summary_scalar(val):
+                summary[str(key)] = val
+                if len(summary) >= 6:
+                    break
+    return summary
+
+
+def _is_transport_noise_logger(logger_name: Any) -> bool:
+    if not isinstance(logger_name, str) or not logger_name.strip():
+        return False
+    return bool(_NOISY_TRANSPORT_LOGGER_RE.match(logger_name.strip()))
+
+
+def _normalize_log_level(level: Any) -> str:
+    upper = str(level or "").strip().upper()
+    if upper == "WARN":
+        return "WARNING"
+    if upper in ("CRITICAL", "FATAL"):
+        return "ERROR"
+    return upper or "INFO"
+
+
+def _parse_log_level_filter(level: str | None) -> str | None:
+    if level is None:
+        return None
+    cleaned = level.strip().upper()
+    if not cleaned or cleaned == "ALL":
+        return None
+    if cleaned not in _ALLOWED_LOG_LEVEL_FILTERS:
+        allowed = ", ".join(sorted(_ALLOWED_LOG_LEVEL_FILTERS))
+        raise ValueError(f"Parâmetro 'level' inválido: {level!r}. Valores aceitos: {allowed}")
+    if cleaned == "WARN":
+        return "WARNING"
+    if cleaned in ("CRITICAL", "FATAL"):
+        return "ERROR"
+    return cleaned
+
+
+def _entry_matches_level(entry: dict[str, Any], level_filter: str | None) -> bool:
+    if level_filter is None:
+        return True
+    norm = _normalize_log_level(entry.get("level"))
+    if level_filter == "INFO+":
+        return norm != "DEBUG"
+    if level_filter == "WARNING+":
+        return norm in ("WARNING", "ERROR")
+    return norm == level_filter
+
+
+def _entry_matches_query(entry: dict[str, Any], needle_lower: str) -> bool:
+    for key in ("message", "event", "logger", "ts", "exc_info"):
+        val = entry.get(key)
+        if isinstance(val, str) and needle_lower in val.casefold():
+            return True
+    raw_val = entry.get("raw")
+    if raw_val is not None:
+        raw_text = raw_val if isinstance(raw_val, str) else json.dumps(raw_val, ensure_ascii=False, default=str)
+        if needle_lower in raw_text.casefold():
+            return True
+    extras_payload: dict[str, Any] = {}
+    for key, val in entry.items():
+        if key in ("ts", "level", "logger", "message", "event", "exc_info", "raw") or val is None:
+            continue
+        extras_payload[key] = val
+    if extras_payload:
+        try:
+            serialized = json.dumps(extras_payload, ensure_ascii=False, default=str)
+            if needle_lower in serialized.casefold():
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def _sum_session_jsonl_cost(jsonl_path: Path) -> float:
     """Soma o custo em USD diretamente de ``session.jsonl`` como fallback quando ausente no DB."""
     if not jsonl_path.is_file():
@@ -1796,6 +2001,9 @@ def list_sessions(settings: Settings, *, limit: int = 30) -> list[dict[str, Any]
         session_cost = float(db_costs.get(folder.name, 0.0) or 0.0)
         if session_cost <= 0.0 and has_jsonl:
             session_cost = _sum_session_jsonl_cost(jsonl_path)
+        report_doc = _read_session_report(folder)
+        raw_steps = report_doc.get("steps") if isinstance(report_doc, dict) else None
+        steps_list = [str(s) for s in raw_steps] if isinstance(raw_steps, list) else []
         items.append(
             {
                 "session_id": folder.name,
@@ -1805,6 +2013,24 @@ def list_sessions(settings: Settings, *, limit: int = 30) -> list[dict[str, Any]
                 "artifacts_count": artifacts_count,
                 "modified_at": folder.stat().st_mtime,
                 "cost_usd": round(session_cost, 8),
+                "has_report": report_doc is not None,
+                "step": (
+                    str(report_doc["step"])
+                    if isinstance(report_doc, dict) and report_doc.get("step")
+                    else None
+                ),
+                "steps": steps_list,
+                "status": (
+                    str(report_doc["status"])
+                    if isinstance(report_doc, dict) and report_doc.get("status")
+                    else None
+                ),
+                "duration_seconds": (
+                    _opt_finite_float(report_doc.get("duration_seconds"))
+                    if isinstance(report_doc, dict)
+                    else None
+                ),
+                "summary_metrics": _extract_session_summary_metrics(report_doc),
             }
         )
     return items
@@ -1899,37 +2125,120 @@ async def fetch_openrouter_credits(
         }
 
 
-def read_session_detail(
+def read_session_logs(
     settings: Settings,
     session_id: str,
     *,
     limit: int = 400,
     offset: int = 0,
+    level: str | None = None,
+    q: str | None = None,
+    hide_transport_noise: bool = False,
 ) -> dict[str, Any]:
-    """Lê entradas do ``session.jsonl`` e lista artefatos de uma sessão."""
+    """Lê e filtra entradas do ``session.jsonl`` de uma sessão no servidor."""
     safe_id = _validate_session_id(session_id)
     session_dir = (settings.SESSION_LOGS_DIR / safe_id).resolve()
     root = settings.SESSION_LOGS_DIR.resolve()
     if not session_dir.is_relative_to(root) or not session_dir.is_dir():
         raise FileNotFoundError(safe_id)
 
+    parsed_level = _parse_log_level_filter(level)
+    needle = q.strip().casefold() if isinstance(q, str) and q.strip() else None
+    clamped_offset = max(0, offset)
+    clamped_limit = max(1, min(limit, 1000))
+
     jsonl_path = session_dir / "session.jsonl"
-    entries: list[dict[str, Any]] = []
-    total_lines = 0
+    all_entries: list[dict[str, Any]] = []
     if jsonl_path.is_file():
         with jsonl_path.open(encoding="utf-8", errors="replace") as fh:
-            lines = fh.readlines()
-        total_lines = len(lines)
-        sliced = lines[max(0, offset) : max(0, offset) + max(1, min(limit, 1000))]
-        for raw in sliced:
-            raw_line = raw.strip()
-            if not raw_line:
+            for raw in fh:
+                raw_line = raw.strip()
+                if not raw_line:
+                    continue
+                try:
+                    parsed = json.loads(raw_line)
+                    all_entries.append(parsed if isinstance(parsed, dict) else {"raw": parsed})
+                except json.JSONDecodeError:
+                    all_entries.append({"raw": raw_line})
+
+    unfiltered_total = len(all_entries)
+    noise_count = 0
+    entries_after_noise: list[dict[str, Any]] = []
+    for entry in all_entries:
+        is_noise = _is_transport_noise_logger(entry.get("logger"))
+        if is_noise:
+            noise_count += 1
+            if hide_transport_noise:
                 continue
-            try:
-                parsed = json.loads(raw_line)
-                entries.append(parsed if isinstance(parsed, dict) else {"raw": parsed})
-            except json.JSONDecodeError:
-                entries.append({"raw": raw_line})
+        entries_after_noise.append(entry)
+
+    level_counts: dict[str, int] = {
+        "INFO+": 0,
+        "ALL": len(entries_after_noise),
+        "DEBUG": 0,
+        "INFO": 0,
+        "WARNING": 0,
+        "ERROR": 0,
+    }
+    for entry in entries_after_noise:
+        norm = _normalize_log_level(entry.get("level"))
+        if norm in level_counts:
+            level_counts[norm] += 1
+        if norm in ("INFO", "WARNING", "ERROR"):
+            level_counts["INFO+"] += 1
+
+    filtered_entries: list[dict[str, Any]] = []
+    for entry in entries_after_noise:
+        if not _entry_matches_level(entry, parsed_level):
+            continue
+        if needle is not None and not _entry_matches_query(entry, needle):
+            continue
+        filtered_entries.append(entry)
+
+    total = len(filtered_entries)
+    page_entries = filtered_entries[clamped_offset : clamped_offset + clamped_limit]
+    has_more = (clamped_offset + len(page_entries)) < total
+
+    return {
+        "session_id": safe_id,
+        "total": total,
+        "unfiltered_total": unfiltered_total,
+        "offset": clamped_offset,
+        "limit": clamped_limit,
+        "has_more": has_more,
+        "filtered_noise_count": noise_count,
+        "level_counts": level_counts,
+        "entries": page_entries,
+    }
+
+
+def read_session_detail(
+    settings: Settings,
+    session_id: str,
+    *,
+    limit: int = 400,
+    offset: int = 0,
+    level: str | None = None,
+    q: str | None = None,
+    hide_transport_noise: bool = False,
+) -> dict[str, Any]:
+    """Lê relatório estruturado (``report.json``), logs filtráveis e artefatos de uma sessão."""
+    safe_id = _validate_session_id(session_id)
+    session_dir = (settings.SESSION_LOGS_DIR / safe_id).resolve()
+    root = settings.SESSION_LOGS_DIR.resolve()
+    if not session_dir.is_relative_to(root) or not session_dir.is_dir():
+        raise FileNotFoundError(safe_id)
+
+    logs_payload = read_session_logs(
+        settings,
+        safe_id,
+        limit=limit,
+        offset=offset,
+        level=level,
+        q=q,
+        hide_transport_noise=hide_transport_noise,
+    )
+    report_doc = _read_session_report(session_dir)
 
     pages_dir = session_dir / "pages"
     artifacts: list[str] = []
@@ -1938,10 +2247,17 @@ def read_session_detail(
 
     return {
         "session_id": safe_id,
-        "total_lines": total_lines,
-        "offset": offset,
-        "limit": limit,
-        "entries": entries,
+        "has_report": report_doc is not None,
+        "report": report_doc,
+        "total_lines": logs_payload["unfiltered_total"],
+        "total": logs_payload["total"],
+        "unfiltered_total": logs_payload["unfiltered_total"],
+        "offset": logs_payload["offset"],
+        "limit": logs_payload["limit"],
+        "has_more": logs_payload["has_more"],
+        "filtered_noise_count": logs_payload["filtered_noise_count"],
+        "level_counts": logs_payload["level_counts"],
+        "entries": logs_payload["entries"],
         "artifacts": artifacts,
     }
 

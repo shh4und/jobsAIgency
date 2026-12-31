@@ -300,6 +300,67 @@ export interface PipelineCancelResponse {
 // Sessions & Artifacts
 // ---------------------------------------------------------------------------
 
+export type SessionReportStatus =
+  | "finished"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "running"
+  | (string & {});
+
+export type SessionSummaryMetrics = Record<string, number | string>;
+
+export interface SessionReportDocument {
+  task_id: string | null;
+  session_id: string | null;
+  step: string;
+  steps: string[];
+  status: SessionReportStatus;
+  started_at: string | null;
+  finished_at: string | null;
+  duration_seconds: number | null;
+  params: Record<string, unknown>;
+  report: Record<string, unknown> | null;
+  error: string | null;
+}
+
+export type SessionLogLevelFilter =
+  | "INFO+"
+  | "ALL"
+  | "DEBUG"
+  | "INFO"
+  | "WARNING"
+  | "ERROR";
+
+export interface SessionLogsQuery {
+  limit?: number;
+  offset?: number;
+  level?: SessionLogLevelFilter | string | null;
+  q?: string | null;
+  hide_transport_noise?: boolean;
+}
+
+export interface SessionLogLevelCounts {
+  "INFO+": number;
+  ALL: number;
+  DEBUG: number;
+  INFO: number;
+  WARNING: number;
+  ERROR: number;
+}
+
+export interface SessionLogsResponse {
+  session_id: string;
+  total: number;
+  unfiltered_total: number;
+  offset: number;
+  limit: number;
+  has_more: boolean;
+  filtered_noise_count?: number;
+  level_counts?: SessionLogLevelCounts;
+  entries: SessionLogEntry[];
+}
+
 export interface SessionSummary {
   session_id: string;
   has_jsonl: boolean;
@@ -308,6 +369,12 @@ export interface SessionSummary {
   artifacts_count: number;
   modified_at: number;
   cost_usd?: number | null;
+  has_report?: boolean;
+  step?: string | null;
+  steps?: string[];
+  status?: SessionReportStatus | null;
+  duration_seconds?: number | null;
+  summary_metrics?: SessionSummaryMetrics;
 }
 
 export interface SessionListResponse {
@@ -326,9 +393,16 @@ export interface SessionLogEntry {
 
 export interface SessionDetailResponse {
   session_id: string;
+  has_report?: boolean;
+  report?: SessionReportDocument | null;
   total_lines: number;
+  total?: number;
+  unfiltered_total?: number;
   offset: number;
   limit: number;
+  has_more?: boolean;
+  filtered_noise_count?: number;
+  level_counts?: SessionLogLevelCounts;
   entries: SessionLogEntry[];
   artifacts: string[];
 }

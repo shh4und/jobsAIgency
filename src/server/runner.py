@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
+import tempfile
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Callable
 
 from src.agent.applicator import apply_for_ready_jobs
@@ -207,6 +211,7 @@ class PipelineRunner:
         pending_q_before: set[str] = set()
         applied_before = 0
         started_monotonic = datetime.now(UTC)
+        report_persisted = False
 
         with JobRepository(settings.DB_PATH) as repo:
             hitl_before = {j.id for j in repo.list_by_status(JobStatus.HITL_PENDING)}
@@ -249,7 +254,7 @@ class PipelineRunner:
                     state.steps or ([state.step] if state.step != "pipeline" else list(PIPELINE_STEPS)),
                     state.params,
                 )
-                state.report = report_dict
+                state.report = json.loads(json.dumps(report_dict, default=str))
                 state.status = "completed"
                 state.finished_at = datetime.now(UTC).isoformat(timespec="milliseconds")
                 logger.info(
@@ -260,6 +265,14 @@ class PipelineRunner:
             state.status = "cancelled"
             state.finished_at = datetime.now(UTC).isoformat(timespec="milliseconds")
             state.error = "Execução cancelada pelo usuário."
+            duration_s = round(max(0.0, (datetime.now(UTC) - started_monotonic).total_seconds()), 2)
+            _persist_session_report(
+                state,
+                settings=settings,
+                session_dir=session_ctx.session_dir if session_ctx is not None else None,
+                duration_seconds=duration_s,
+            )
+            report_persisted = True
             self._hub.publish("task_cancelled", state.to_dict())
             raise
         except Exception as exc:
@@ -268,6 +281,13 @@ class PipelineRunner:
             state.error = str(exc)
             duration_s = round(max(0.0, (datetime.now(UTC) - started_monotonic).total_seconds()), 2)
             logger.exception("falha ao executar etapa", extra={"step": state.step, "steps": state.steps})
+            _persist_session_report(
+                state,
+                settings=settings,
+                session_dir=session_ctx.session_dir if session_ctx is not None else None,
+                duration_seconds=duration_s,
+            )
+            report_persisted = True
             self._hub.publish(
                 "task_failed",
                 {
@@ -277,6 +297,13 @@ class PipelineRunner:
             )
         finally:
             duration_s = round(max(0.0, (datetime.now(UTC) - started_monotonic).total_seconds()), 2)
+            if not report_persisted:
+                _persist_session_report(
+                    state,
+                    settings=settings,
+                    session_dir=session_ctx.session_dir if session_ctx is not None else None,
+                    duration_seconds=duration_s,
+                )
             with JobRepository(settings.DB_PATH) as repo:
                 hitl_after = repo.list_by_status(JobStatus.HITL_PENDING)
                 new_hitl = [job for job in hitl_after if job.id not in hitl_before]
@@ -517,3 +544,75 @@ def _normalize_step_params(raw: dict[str, Any]) -> dict[str, Any]:
         if job_id is not None:
             cleaned["job_id"] = job_id
     return cleaned
+
+
+def _resolve_report_steps(state: TaskRunState) -> list[str]:
+    """Resolve a lista canônica de etapas executadas para persistir em ``report.json``."""
+    if state.steps:
+        return [str(s) for s in state.steps]
+    raw_param_steps = state.params.get("steps")
+    if isinstance(raw_param_steps, list) and raw_param_steps:
+        return [str(s) for s in raw_param_steps]
+    step = (state.step or "").strip()
+    if step in ("pipeline", "all"):
+        return list(PIPELINE_STEPS)
+    return [step] if step else []
+
+
+def _persist_session_report(
+    state: TaskRunState,
+    *,
+    settings: Settings,
+    session_dir: Path | None,
+    duration_seconds: float,
+) -> Path | None:
+    """Grava ``report.json`` atomicamente no diretório da sessão sem derrubar o pipeline."""
+    target_dir = session_dir
+    if target_dir is None and state.session_id:
+        target_dir = settings.SESSION_LOGS_DIR / state.session_id
+    if target_dir is None:
+        return None
+
+    report_status = "finished" if state.status == "completed" else state.status
+    payload: dict[str, Any] = {
+        "task_id": state.task_id,
+        "session_id": state.session_id or target_dir.name,
+        "step": state.step,
+        "steps": _resolve_report_steps(state),
+        "status": report_status,
+        "started_at": state.started_at,
+        "finished_at": state.finished_at or datetime.now(UTC).isoformat(timespec="milliseconds"),
+        "duration_seconds": duration_seconds,
+        "params": state.params,
+        "report": state.report if state.report is not None else {},
+        "error": state.error,
+    }
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        serialized = json.dumps(payload, ensure_ascii=False, indent=2, default=str) + "\n"
+        report_path = target_dir / "report.json"
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".report.",
+            suffix=".json.tmp",
+            dir=str(target_dir),
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(serialized)
+                fh.flush()
+            os.replace(tmp_path, report_path)
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        return report_path
+    except Exception:
+        logger.warning(
+            "falha ao persistir report.json da sessão",
+            extra={"session_id": state.session_id, "task_id": state.task_id},
+            exc_info=True,
+        )
+        return None

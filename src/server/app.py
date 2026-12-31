@@ -70,6 +70,7 @@ from src.server.services import (
     read_public_settings,
     read_session_artifact,
     read_session_detail,
+    read_session_logs,
     reexport_job_pdf_service,
     resolve_job_pdf_path,
     resolve_manual_job_url,
@@ -591,13 +592,56 @@ def create_app(
             return _json_error("Parâmetro 'limit' inválido.", status_code=400)
         return JSONResponse({"items": list_sessions(settings, limit=limit)})
 
+    def _parse_bool_qp(raw: str | None, *, default: bool = False) -> bool:
+        if raw is None or not raw.strip():
+            return default
+        low = raw.strip().lower()
+        if low in ("true", "1", "yes", "sim", "on"):
+            return True
+        if low in ("false", "0", "no", "nao", "não", "off"):
+            return False
+        raise ValueError(f"Parâmetro booleano inválido: {raw!r}")
+
     async def session_detail(request: Request) -> JSONResponse:
         settings = settings_provider()
         session_id = request.path_params["session_id"]
+        qp = request.query_params
         try:
-            limit = int(request.query_params.get("limit", "400"))
-            offset = int(request.query_params.get("offset", "0"))
-            data = read_session_detail(settings, session_id, limit=limit, offset=offset)
+            limit = int(qp.get("limit", "400"))
+            offset = int(qp.get("offset", "0"))
+            hide_noise = _parse_bool_qp(qp.get("hide_transport_noise"), default=False)
+            data = read_session_detail(
+                settings,
+                session_id,
+                limit=limit,
+                offset=offset,
+                level=qp.get("level"),
+                q=qp.get("q"),
+                hide_transport_noise=hide_noise,
+            )
+            return JSONResponse(data)
+        except FileNotFoundError:
+            return _json_error(f"Sessão não encontrada: {session_id}", status_code=404)
+        except ValueError as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def session_logs(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        session_id = request.path_params["session_id"]
+        qp = request.query_params
+        try:
+            limit = int(qp.get("limit", "400"))
+            offset = int(qp.get("offset", "0"))
+            hide_noise = _parse_bool_qp(qp.get("hide_transport_noise"), default=False)
+            data = read_session_logs(
+                settings,
+                session_id,
+                limit=limit,
+                offset=offset,
+                level=qp.get("level"),
+                q=qp.get("q"),
+                hide_transport_noise=hide_noise,
+            )
             return JSONResponse(data)
         except FileNotFoundError:
             return _json_error(f"Sessão não encontrada: {session_id}", status_code=404)
@@ -1391,6 +1435,7 @@ def create_app(
         Route("/api/pipeline/cancel", pipeline_cancel, methods=["POST"]),
         Route("/api/sessions", sessions_list, methods=["GET"]),
         Route("/api/sessions/{session_id:str}", session_detail, methods=["GET"]),
+        Route("/api/sessions/{session_id:str}/logs", session_logs, methods=["GET"]),
         Route(
             "/api/sessions/{session_id:str}/artifacts/{artifact_name:str}",
             session_artifact,

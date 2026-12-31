@@ -52,6 +52,8 @@ import type {
   ServicesHealth,
   SessionDetailResponse,
   SessionListResponse,
+  SessionLogsQuery,
+  SessionLogsResponse,
   StartServiceResponse,
   StopServiceResponse,
   SummaryResponse,
@@ -395,7 +397,7 @@ export function listSessions(
 
 export function getSessionDetail(
   sessionId: string,
-  options: { limit?: number; offset?: number } = {},
+  options: SessionLogsQuery = {},
   signal?: AbortSignal,
 ): Promise<SessionDetailResponse> {
   return apiRequest<SessionDetailResponse>(
@@ -404,6 +406,33 @@ export function getSessionDetail(
     {
       limit: options.limit,
       offset: options.offset,
+      level: options.level && options.level !== "ALL" ? options.level : undefined,
+      q: options.q?.trim() || undefined,
+      hide_transport_noise:
+        options.hide_transport_noise !== undefined
+          ? options.hide_transport_noise
+          : undefined,
+    },
+  );
+}
+
+export function getSessionLogs(
+  sessionId: string,
+  options: SessionLogsQuery = {},
+  signal?: AbortSignal,
+): Promise<SessionLogsResponse> {
+  return apiRequest<SessionLogsResponse>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/logs`,
+    { signal },
+    {
+      limit: options.limit,
+      offset: options.offset,
+      level: options.level && options.level !== "ALL" ? options.level : undefined,
+      q: options.q?.trim() || undefined,
+      hide_transport_noise:
+        options.hide_transport_noise !== undefined
+          ? options.hide_transport_noise
+          : undefined,
     },
   );
 }
@@ -991,6 +1020,7 @@ export const api = {
   cancelPipeline,
   listSessions,
   getSessionDetail,
+  getSessionLogs,
   getSessionArtifact,
   getProfile,
   saveProfile,
