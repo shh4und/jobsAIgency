@@ -1368,7 +1368,7 @@ export interface ExpiringJobsAlertPayload {
 export interface DbUpdatedPayload {
   job_id?: string;
   status?: JobStatus | string;
-  summary: PipelineSummary;
+  summary?: PipelineSummary | null;
 }
 
 export interface TaskFinishedPayload extends TaskRunState {

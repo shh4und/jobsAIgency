@@ -54,6 +54,9 @@ _TASK_TO_STAGE: dict[str, str] = {
 }
 
 
+DEFAULT_RECOMMENDED_MODEL = "anthropic/claude-haiku-5.5"
+
+
 @dataclass(frozen=True, slots=True)
 class RecommendedModelPreset:
     """Preset de modelo (OpenRouter ou CLI local) sugerido para uma tarefa específica."""
@@ -147,7 +150,7 @@ def get_recommended_models(
             [
                 RecommendedModelPreset(
                     id="recommended",
-                    model="google/gemini-2.5-flash",
+                    model=DEFAULT_RECOMMENDED_MODEL,
                     label="Recomendado (Equilíbrio JSON × Custo)",
                     tier="recommended",
                     description=(
@@ -172,19 +175,6 @@ def get_recommended_models(
                     ),
                     estimated_cost_usd=0.003,
                 ),
-                RecommendedModelPreset(
-                    id="high_precision",
-                    model="anthropic/claude-sonnet-4.5",
-                    label="Alta Precisão (CVs complexos / tabelas)",
-                    tier="high_precision",
-                    description=(
-                        "Indicado para PDFs longos, layouts de duas colunas ou históricos com "
-                        "muitos projetos e seções customizadas."
-                        if is_extract
-                        else "Maior nuance estilística em bullets técnicos e cargos sênior."
-                    ),
-                    estimated_cost_usd=0.018,
-                ),
             ]
         )
     elif normalized_task == "profile_extraction":
@@ -192,7 +182,7 @@ def get_recommended_models(
             [
                 RecommendedModelPreset(
                     id="recommended",
-                    model="google/gemini-2.5-flash",
+                    model=DEFAULT_RECOMMENDED_MODEL,
                     label="Recomendado (Equilíbrio JSON × Custo)",
                     tier="recommended",
                     description=(
@@ -213,17 +203,6 @@ def get_recommended_models(
                     ),
                     estimated_cost_usd=0.005,
                 ),
-                RecommendedModelPreset(
-                    id="high_precision",
-                    model="anthropic/claude-sonnet-4.5",
-                    label="Alta Precisão (CV extenso + contexto detalhado)",
-                    tier="high_precision",
-                    description=(
-                        "Melhor síntese quando há currículo longo combinado com documentos "
-                        "complementares e notas detalhadas de contexto."
-                    ),
-                    estimated_cost_usd=0.025,
-                ),
             ]
         )
     elif normalized_task == "cover_letter":
@@ -231,7 +210,7 @@ def get_recommended_models(
             [
                 RecommendedModelPreset(
                     id="recommended",
-                    model="google/gemini-2.5-flash",
+                    model=DEFAULT_RECOMMENDED_MODEL,
                     label="Recomendado (Redação Natural × Custo)",
                     tier="recommended",
                     description=(
@@ -240,18 +219,6 @@ def get_recommended_models(
                     ),
                     estimated_cost_usd=0.002,
                     is_default=True,
-                    supports_json_mode=False,
-                ),
-                RecommendedModelPreset(
-                    id="high_precision",
-                    model="anthropic/claude-sonnet-4.5",
-                    label="Alta Qualidade Editorial (Claude Sonnet 4.5)",
-                    tier="high_precision",
-                    description=(
-                        "Excelente tom executivo e narrativa fluida sem clichês de IA "
-                        "para vagas prioritárias."
-                    ),
-                    estimated_cost_usd=0.015,
                     supports_json_mode=False,
                 ),
                 RecommendedModelPreset(
@@ -270,7 +237,7 @@ def get_recommended_models(
             [
                 RecommendedModelPreset(
                     id="recommended",
-                    model="google/gemini-2.5-flash",
+                    model=DEFAULT_RECOMMENDED_MODEL,
                     label="Recomendado (Preparação Estruturada × Custo)",
                     tier="recommended",
                     description=(
@@ -279,17 +246,6 @@ def get_recommended_models(
                     ),
                     estimated_cost_usd=0.004,
                     is_default=True,
-                ),
-                RecommendedModelPreset(
-                    id="high_precision",
-                    model="anthropic/claude-sonnet-4.5",
-                    label="Alta Profundidade Técnica (Claude Sonnet 4.5)",
-                    tier="high_precision",
-                    description=(
-                        "Ideal para entrevistas sênior/staff com tradeoffs arquiteturais "
-                        "e perguntas comportamentais aprofundadas."
-                    ),
-                    estimated_cost_usd=0.022,
                 ),
                 RecommendedModelPreset(
                     id="balanced_openai",
@@ -306,20 +262,12 @@ def get_recommended_models(
             [
                 RecommendedModelPreset(
                     id="recommended",
-                    model="google/gemini-2.5-flash",
+                    model=DEFAULT_RECOMMENDED_MODEL,
                     label="Recomendado (Redação Ágil PT-BR/EN)",
                     tier="recommended",
                     description="Bom equilíbrio entre naturalidade em 1ª pessoa e custo em lote.",
                     estimated_cost_usd=0.003,
                     is_default=True,
-                ),
-                RecommendedModelPreset(
-                    id="high_precision",
-                    model="anthropic/claude-sonnet-4.5",
-                    label="Alta Naturalidade (Claude Sonnet 4.5)",
-                    tier="high_precision",
-                    description="Excelente escrita natural em PT-BR e EN respeitando restrições factuais.",
-                    estimated_cost_usd=0.02,
                 ),
                 RecommendedModelPreset(
                     id="balanced_openai",

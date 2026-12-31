@@ -72,7 +72,7 @@ const DEFAULT_LIMITS: MasterResumesLimits = {
 const DEFAULT_EXTRACTION_MODELS: RecommendedModelPreset[] = [
   {
     id: "recommended",
-    model: "google/gemini-2.5-flash",
+    model: "anthropic/claude-haiku-5.5",
     label: "Recomendado (Equilíbrio JSON × Custo)",
     tier: "recommended",
     description:
@@ -89,17 +89,6 @@ const DEFAULT_EXTRACTION_MODELS: RecommendedModelPreset[] = [
     description:
       "Alternativa estável para extração estrita de JSON e preservação literal de datas, contatos e bullets.",
     estimated_cost_usd: 0.003,
-    is_default: false,
-    supports_json_mode: true,
-  },
-  {
-    id: "high_precision",
-    model: "anthropic/claude-sonnet-4.5",
-    label: "Alta Precisão (CVs complexos / tabelas)",
-    tier: "high_precision",
-    description:
-      "Indicado para PDFs longos, layouts de duas colunas ou históricos com muitos projetos e seções customizadas.",
-    estimated_cost_usd: 0.018,
     is_default: false,
     supports_json_mode: true,
   },
@@ -1109,7 +1098,7 @@ function MasterSlotCard({
                   value={customExtractionModel}
                   disabled={busy}
                   onChange={(e) => setCustomExtractionModel(e.target.value)}
-                  placeholder="Ex.: google/gemini-2.5-pro ou anthropic/claude-sonnet-4.5"
+                  placeholder="Ex.: anthropic/claude-haiku-5.5 ou deepseek/deepseek-v4.1-flash-1214"
                   className="mt-1 w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 font-mono text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                 />
               </div>
@@ -1550,7 +1539,7 @@ function MasterSlotCard({
                         setCustomExtractionModel(e.target.value);
                         setReextractModalError(null);
                       }}
-                      placeholder="Ex.: google/gemini-2.5-pro ou anthropic/claude-sonnet-4.5"
+                      placeholder="Ex.: anthropic/claude-haiku-5.5 ou deepseek/deepseek-v4.1-flash-1214"
                       className="mt-1 w-full rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-1.5 font-mono text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                     />
                   </div>
@@ -1700,9 +1689,9 @@ export function MasterResumesPage() {
   const [readyCount, setReadyCount] = useState(0);
   const [needsReviewCount, setNeedsReviewCount] = useState(0);
   const [limits, setLimits] = useState<MasterResumesLimits>(DEFAULT_LIMITS);
-  const [defaultModel, setDefaultModel] = useState("google/gemini-2.5-flash");
+  const [defaultModel, setDefaultModel] = useState("anthropic/claude-haiku-5.5");
   const [defaultExtractionModel, setDefaultExtractionModel] = useState(
-    "google/gemini-2.5-flash",
+    "anthropic/claude-haiku-5.5",
   );
   const [recommendedExtractionModels, setRecommendedExtractionModels] =
     useState<RecommendedModelPreset[]>(DEFAULT_EXTRACTION_MODELS);

@@ -425,9 +425,15 @@ def create_app(
                 openai_client=injected_client,
                 llm_transport=injected_transport,
             )
+            with JobRepository(settings.DB_PATH) as repo:
+                db_summary = repo.get_pipeline_summary()
             event_hub.publish(
                 "db_updated",
-                {"job_id": job_id, "action": "cover_letter_generated"},
+                {
+                    "job_id": job_id,
+                    "action": "cover_letter_generated",
+                    "summary": db_summary,
+                },
             )
             return JSONResponse(payload)
         except FileNotFoundError as exc:
@@ -454,9 +460,15 @@ def create_app(
                 job_id,
                 cover_letter=str(body.get("cover_letter") or ""),
             )
+            with JobRepository(settings.DB_PATH) as repo:
+                db_summary = repo.get_pipeline_summary()
             event_hub.publish(
                 "db_updated",
-                {"job_id": job_id, "action": "cover_letter_saved"},
+                {
+                    "job_id": job_id,
+                    "action": "cover_letter_saved",
+                    "summary": db_summary,
+                },
             )
             return JSONResponse(payload)
         except FileNotFoundError as exc:
@@ -519,9 +531,15 @@ def create_app(
                 openai_client=injected_client,
                 llm_transport=injected_transport,
             )
+            with JobRepository(settings.DB_PATH) as repo:
+                db_summary = repo.get_pipeline_summary()
             event_hub.publish(
                 "db_updated",
-                {"job_id": job_id, "action": "interview_prep_generated"},
+                {
+                    "job_id": job_id,
+                    "action": "interview_prep_generated",
+                    "summary": db_summary,
+                },
             )
             return JSONResponse(payload)
         except FileNotFoundError as exc:

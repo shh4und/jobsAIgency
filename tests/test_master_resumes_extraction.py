@@ -165,7 +165,7 @@ class TestRecommendedModelsCatalog(unittest.TestCase):
 
     def test_returns_presets_for_all_tasks_and_deduplicates_configured_models(self) -> None:
         settings = self._make_settings(
-            TAILORING_MODEL="google/gemini-2.5-flash",
+            TAILORING_MODEL="anthropic/claude-haiku-5.5",
             TRIAGE_MODEL="deepseek/deepseek-v4.1-flash-1214",
         )
         for task in (
@@ -186,11 +186,11 @@ class TestRecommendedModelsCatalog(unittest.TestCase):
             self.assertEqual(sum(1 for m in models if m["is_default"]), 1)
 
     def test_includes_custom_tailoring_model_when_distinct(self) -> None:
-        settings = self._make_settings(TAILORING_MODEL="anthropic/claude-haiku-5.5")
+        settings = self._make_settings(TAILORING_MODEL="openai/gpt-5-mini")
         payload = get_recommended_models(settings, task="resume_extraction")
         by_id = {m["id"]: m for m in payload["models"]}
         self.assertIn("configured_tailoring", by_id)
-        self.assertEqual(by_id["configured_tailoring"]["model"], "anthropic/claude-haiku-5.5")
+        self.assertEqual(by_id["configured_tailoring"]["model"], "openai/gpt-5-mini")
 
     def test_rejects_unknown_task(self) -> None:
         settings = self._make_settings()
@@ -319,14 +319,14 @@ class TestMasterResumeExtractionApi(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         body = resp.json()
         self.assertEqual(body["task"], "resume_extraction")
-        self.assertEqual(body["default_model"], "google/gemini-2.5-flash")
+        self.assertEqual(body["default_model"], "anthropic/claude-haiku-5.5")
         self.assertGreaterEqual(len(body["models"]), 3)
 
         bad = client.get("/api/onboarding/recommended-models?task=invalid")
         self.assertEqual(bad.status_code, 400)
 
         listing = client.get("/api/master-resumes").json()
-        self.assertEqual(listing["default_extraction_model"], "google/gemini-2.5-flash")
+        self.assertEqual(listing["default_extraction_model"], "anthropic/claude-haiku-5.5")
         self.assertGreaterEqual(len(listing["recommended_extraction_models"]), 3)
 
     def test_extract_endpoint_conflict_when_empty_and_success_after_paste(self) -> None:

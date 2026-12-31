@@ -904,7 +904,7 @@ export function generateJobCoverLetter(
     `/api/jobs/${encodeURIComponent(jobId)}/cover-letter/generate`,
     {
       method: "POST",
-      body: JSON.stringify(body),
+      body,
     },
   );
 }
@@ -917,7 +917,7 @@ export function saveJobCoverLetter(
     `/api/jobs/${encodeURIComponent(jobId)}/cover-letter`,
     {
       method: "PUT",
-      body: JSON.stringify({ cover_letter: coverLetter }),
+      body: { cover_letter: coverLetter },
     },
   );
 }
@@ -961,7 +961,7 @@ export function generateJobInterviewPrep(
     `/api/jobs/${encodeURIComponent(jobId)}/interview-prep/generate`,
     {
       method: "POST",
-      body: JSON.stringify(body),
+      body,
     },
   );
 }

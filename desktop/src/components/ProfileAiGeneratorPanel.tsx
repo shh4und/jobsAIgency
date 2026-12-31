@@ -139,7 +139,7 @@ export function ProfileAiGeneratorPanel({
             modelsRes.default_model || modelsRes.models[0].model,
           );
         } else {
-          setSelectedModel("google/gemini-2.5-flash");
+          setSelectedModel("anthropic/claude-haiku-5.5");
         }
       })
       .finally(() => {

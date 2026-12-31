@@ -504,7 +504,7 @@ export function JobCareerKitPanel({
                   type="text"
                   value={clCustomModel}
                   onChange={(e) => setClCustomModel(e.target.value)}
-                  placeholder="Ex.: anthropic/claude-sonnet-4.5 ou google/gemini-2.5-flash"
+                  placeholder="Ex.: anthropic/claude-haiku-5.5 ou deepseek/deepseek-v4.1-flash-1214"
                   className="w-full rounded-[var(--radius-control)] border border-hairline-strong bg-surface-1 px-2.5 py-1.5 font-mono text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                 />
               )}
@@ -662,7 +662,7 @@ export function JobCareerKitPanel({
                   type="text"
                   value={ipCustomModel}
                   onChange={(e) => setIpCustomModel(e.target.value)}
-                  placeholder="Ex.: anthropic/claude-sonnet-4.5 ou google/gemini-2.5-flash"
+                  placeholder="Ex.: anthropic/claude-haiku-5.5 ou deepseek/deepseek-v4.1-flash-1214"
                   className="w-full rounded-[var(--radius-control)] border border-hairline-strong bg-surface-1 px-2.5 py-1.5 font-mono text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
                 />
               )}

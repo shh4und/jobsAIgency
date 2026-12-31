@@ -45,8 +45,11 @@ const DEFAULT_BROWSER_URL = "https://www.linkedin.com/jobs/";
 
 function mergeSummary(
   prev: SummaryResponse | null,
-  incoming: PipelineSummary,
-): SummaryResponse {
+  incoming: PipelineSummary | null | undefined,
+): SummaryResponse | null {
+  if (!incoming || typeof incoming !== "object" || !incoming.counts) {
+    return prev;
+  }
   return {
     counts: incoming.counts,
     total_jobs: incoming.total_jobs,
@@ -251,7 +254,7 @@ export default function App() {
         setPipeline(message.payload.pipeline);
         setLoadingInitial(false);
 
-        if (message.payload.summary.max_daily_applications === undefined) {
+        if (message.payload.summary?.max_daily_applications === undefined) {
           void api
             .getSummary()
             .then((full) => setSummary(full))
@@ -304,7 +307,9 @@ export default function App() {
 
       switch (message.type) {
         case "db_updated": {
-          setSummary((prev) => mergeSummary(prev, message.payload.summary));
+          if (message.payload?.summary) {
+            setSummary((prev) => mergeSummary(prev, message.payload.summary));
+          }
           setRefreshSignal((n) => n + 1);
           break;
         }
@@ -320,7 +325,9 @@ export default function App() {
           break;
         }
         case "task_finished": {
-          setSummary((prev) => mergeSummary(prev, message.payload.summary));
+          if (message.payload?.summary) {
+            setSummary((prev) => mergeSummary(prev, message.payload.summary));
+          }
           void api
             .getPipelineStatus()
             .then((st) => setPipeline(st))
