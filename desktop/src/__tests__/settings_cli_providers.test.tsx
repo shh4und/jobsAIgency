@@ -129,6 +129,10 @@ const baseSettings: PublicSettings = {
   CLI_LLM_CONCURRENCY: 2,
   CLI_TRIAGE_CONCURRENCY: 2,
   CLI_LLM_TIMEOUT_SECONDS: 180,
+  AGY_CLI_BIN: "",
+  CLAUDE_CLI_BIN: "",
+  CODEX_CLI_BIN: "",
+  OPENCODE_CLI_BIN: "",
   AGY_CLI_MODEL: "",
   CLAUDE_CLI_MODEL: "",
   CODEX_CLI_MODEL: "",
@@ -174,7 +178,7 @@ const servicesHealth: ServicesHealth = {
   },
 };
 
-describe("SettingsPage — Provedores CLI Locais (FUT-5A)", () => {
+describe("SettingsPage — Provedores CLI Locais", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     apiMock.getAccountsStatus.mockResolvedValue(cliOnlyAccounts);
@@ -190,9 +194,7 @@ describe("SettingsPage — Provedores CLI Locais (FUT-5A)", () => {
     render(<SettingsPage initialTab="accounts" />);
 
     await waitFor(() => {
-      expect(
-        screen.getByText("Provedores LLM via CLI Local"),
-      ).toBeTruthy();
+      expect(screen.getByText("Provedores LLM via CLI Local")).toBeTruthy();
     });
 
     expect(screen.getByText("Modo 100% CLI ativo")).toBeTruthy();
@@ -203,19 +205,29 @@ describe("SettingsPage — Provedores CLI Locais (FUT-5A)", () => {
     expect(screen.getByText("OpenCode CLI (opencode)")).toBeTruthy();
   });
 
-  it("permite configurar LLM_PROVIDER e CLI_TRIAGE_CONCURRENCY na aba Configurações (.env)", async () => {
+  it("permite configurar LLM_PROVIDER, CLI_TRIAGE_CONCURRENCY e binários CLI na aba Configurações (.env)", async () => {
     render(<SettingsPage initialTab="env" />);
 
     await waitFor(() => {
-      expect(
-        screen.getByText(/LLM_PROVIDER \(padrão global\)/i),
-      ).toBeTruthy();
+      expect(screen.getByText("Provedor LLM padrão global")).toBeTruthy();
+      expect(screen.getByText("LLM_PROVIDER")).toBeTruthy();
     });
 
-    const concurrencyInput = screen.getByLabelText(
-      /CLI_TRIAGE_CONCURRENCY/i,
-    );
+    // Sub-seção CLIs Locais & Binários inicia recolhida por padrão
+    const cliSectionToggle = screen.getByRole("button", {
+      name: /CLIs Locais & Binários/i,
+    });
+    expect(cliSectionToggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(cliSectionToggle);
+    expect(cliSectionToggle.getAttribute("aria-expanded")).toBe("true");
+
+    const concurrencyInput = screen.getByLabelText(/CLI_TRIAGE_CONCURRENCY/i);
     fireEvent.change(concurrencyInput, { target: { value: "1" } });
+
+    const agyBinInput = screen.getByLabelText(/AGY_CLI_BIN/i);
+    fireEvent.change(agyBinInput, {
+      target: { value: "/opt/bin/agy" },
+    });
 
     const saveBtn = screen.getByRole("button", { name: /Salvar no \.env/i });
     fireEvent.click(saveBtn);
@@ -223,6 +235,7 @@ describe("SettingsPage — Provedores CLI Locais (FUT-5A)", () => {
     await waitFor(() => {
       expect(apiMock.patchSettings).toHaveBeenCalledWith({
         CLI_TRIAGE_CONCURRENCY: 1,
+        AGY_CLI_BIN: "/opt/bin/agy",
       });
     });
   });
