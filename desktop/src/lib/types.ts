@@ -986,6 +986,16 @@ export interface OpenRouterCreditsResponse {
   error?: string | null;
 }
 
+export interface FxRateResponse {
+  pair: string;
+  rate: number | null;
+  rate_date: string | null;
+  source: string | null;
+  fetched_at: string | null;
+  stale: boolean;
+  iof_pct: number;
+}
+
 // ---------------------------------------------------------------------------
 // WebSocket Events (/ws/events)
 // ---------------------------------------------------------------------------

@@ -4,22 +4,38 @@ import {
   ChevronLeft,
   ChevronRight,
   Cpu,
-  DatabaseBackup,
   Layers,
   Loader2,
   RefreshCw,
+  RotateCcw,
   TerminalSquare,
   TrendingUp,
   Wallet,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { BrlHint } from "../components/costs/BrlHint";
+import { CostsActionsMenu } from "../components/costs/CostsActionsMenu";
+import {
+  buildFxTooltip,
+  formatBrl,
+  formatIofPctPtBr,
+  readIncludeIofPreference,
+  writeIncludeIofPreference,
+} from "../components/costs/fxUtils";
 import { formatEventCostUsd } from "../components/LiveLogDrawer";
 import { Select } from "../components/Select";
 import { ApiError, api, type CostsBackfillResponse } from "../lib/api";
-import { formatDateTime, formatPeriodBucket } from "../lib/dateFormat";
+import {
+  formatDate,
+  formatDateTime,
+  formatPeriodBucket,
+} from "../lib/dateFormat";
+import { pushNotification } from "../lib/notifications";
 import type {
   CostGroupBy,
   CostsSummaryResponse,
+  FxRateResponse,
   LlmUsageEventsResponse,
   OpenRouterCreditsResponse,
 } from "../lib/types";
@@ -35,7 +51,7 @@ const EVENTS_PAGE_SIZE = 50;
 
 const DEFAULT_STAGES = ["triage", "build-cv", "apply"] as const;
 
-const STAGE_META: Record<
+export const STAGE_META: Record<
   string,
   { label: string; badgeClass: string; barClass: string }
 > = {
@@ -59,13 +75,38 @@ const STAGE_META: Record<
     badgeClass: "border-status-warn/35 bg-status-warn/12 text-status-warn-fg",
     barClass: "bg-status-warn",
   },
+  "master-cv": {
+    label: "Master CV",
+    badgeClass: "border-accent/35 bg-accent-subtle text-accent",
+    barClass: "bg-accent",
+  },
+  "cover-letter": {
+    label: "Cover Letter",
+    badgeClass: "border-status-info/35 bg-status-info/12 text-status-info-fg",
+    barClass: "bg-status-info",
+  },
+  "interview-prep": {
+    label: "Interview Prep",
+    badgeClass: "border-status-warn/35 bg-status-warn/12 text-status-warn-fg",
+    barClass: "bg-status-warn",
+  },
+  "onboarding-profile": {
+    label: "Onboarding Perfil",
+    badgeClass: "border-hairline bg-surface-2 text-ink-secondary",
+    barClass: "bg-ink-secondary",
+  },
+  "onboarding-questions": {
+    label: "Onboarding Q&A",
+    badgeClass: "border-hairline bg-surface-2 text-ink-secondary",
+    barClass: "bg-ink-secondary",
+  },
 };
 
-function getStageMeta(stage: string) {
+export function getStageMeta(stage: string) {
   const key = stage.trim().toLowerCase();
   return (
     STAGE_META[key] ?? {
-      label: stage || "other",
+      label: stage || "Outro",
       badgeClass: "border-hairline bg-surface-2 text-ink-secondary",
       barClass: "bg-ink-secondary",
     }
@@ -154,11 +195,24 @@ export function CostsPage({
   const [error, setError] = useState<string | null>(null);
 
   const [backfilling, setBackfilling] = useState(false);
-  const [backfillFeedback, setBackfillFeedback] = useState<string | null>(null);
-  const [backfillError, setBackfillError] = useState<string | null>(null);
 
-  const [credits, setCredits] = useState<OpenRouterCreditsResponse | null>(null);
+  const [credits, setCredits] = useState<OpenRouterCreditsResponse | null>(
+    null,
+  );
   const [creditsLoading, setCreditsLoading] = useState(false);
+
+  const [fxRate, setFxRate] = useState<FxRateResponse | null>(null);
+  const [includeIof, setIncludeIof] = useState<boolean>(() =>
+    readIncludeIofPreference(),
+  );
+
+  const handleToggleIof = useCallback(() => {
+    setIncludeIof((prev) => {
+      const next = !prev;
+      writeIncludeIofPreference(next);
+      return next;
+    });
+  }, []);
 
   const fetchData = useCallback(
     async (signal?: AbortSignal) => {
@@ -187,7 +241,14 @@ export function CostsPage({
         setEventsData(eventsRes);
       } catch (err) {
         if (signal?.aborted) return;
-        setError(formatError(err));
+        const message = formatError(err);
+        setError(message);
+        pushNotification({
+          category: "system",
+          kind: "error",
+          title: "Falha ao carregar custos",
+          body: message,
+        });
       } finally {
         if (!signal?.aborted) {
           setLoading(false);
@@ -225,11 +286,27 @@ export function CostsPage({
     }
   }, []);
 
+  const fetchFxRate = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const res = await api.getFxRate(signal);
+      if (!signal?.aborted) {
+        setFxRate(res);
+      }
+    } catch {
+      // Falha silenciosa: não quebra a tela nem exibe anotações BRL.
+    }
+  }, []);
+
   useEffect(() => {
     const controller = new AbortController();
     void fetchCredits(controller.signal);
+    void fetchFxRate(controller.signal);
     return () => controller.abort();
-  }, [fetchCredits]);
+  }, [fetchCredits, fetchFxRate]);
+
+  const handleRefreshAll = useCallback(() => {
+    void Promise.all([fetchData(), fetchCredits(), fetchFxRate()]);
+  }, [fetchData, fetchCredits, fetchFxRate]);
 
   const handleQuickRange = useCallback(
     (range: Exclude<QuickRangeId, "custom">) => {
@@ -242,19 +319,51 @@ export function CostsPage({
     [],
   );
 
+  const hasActiveFilters =
+    quickRange !== "all" ||
+    dateFrom !== "" ||
+    dateTo !== "" ||
+    modelFilter !== "all" ||
+    stageFilter !== "all";
+
+  const handleClearFilters = useCallback(() => {
+    setQuickRange("all");
+    setDateFrom("");
+    setDateTo("");
+    setModelFilter("all");
+    setStageFilter("all");
+    setEventsOffset(0);
+  }, []);
+
+  const handleToggleStageFilter = useCallback((stageName: string) => {
+    setStageFilter((prev) => (prev === stageName ? "all" : stageName));
+    setEventsOffset(0);
+  }, []);
+
+  const handleToggleModelFilter = useCallback((modelName: string) => {
+    setModelFilter((prev) => (prev === modelName ? "all" : modelName));
+    setEventsOffset(0);
+  }, []);
+
   const handleBackfill = useCallback(async () => {
     setBackfilling(true);
-    setBackfillFeedback(null);
-    setBackfillError(null);
     try {
       const res: CostsBackfillResponse = await api.backfillCosts();
-      setBackfillFeedback(
-        `Sincronização concluída: ${res.inserted} novos eventos importados (${res.sessions_scanned} sessões verificadas, ${res.skipped} já registrados).`,
-      );
+      pushNotification({
+        category: "system",
+        kind: "success",
+        title: "Logs históricos importados",
+        body: `${res.inserted} novos eventos importados (${res.sessions_scanned} sessões verificadas, ${res.skipped} já registrados).`,
+      });
       setEventsOffset(0);
       await fetchData();
     } catch (err) {
-      setBackfillError(formatError(err));
+      pushNotification({
+        category: "system",
+        kind: "error",
+        title: "Falha ao importar logs históricos",
+        body: formatError(err),
+      });
     } finally {
       setBackfilling(false);
     }
@@ -273,16 +382,6 @@ export function CostsPage({
     [summary?.available_models],
   );
 
-  const maxStageCost = useMemo(() => {
-    const vals = (summary?.by_stage ?? []).map((item) => item.cost_usd);
-    return Math.max(...vals, 0);
-  }, [summary?.by_stage]);
-
-  const maxModelCost = useMemo(() => {
-    const vals = (summary?.by_model ?? []).map((item) => item.cost_usd);
-    return Math.max(...vals, 0);
-  }, [summary?.by_model]);
-
   const maxSeriesCost = useMemo(() => {
     const vals = (summary?.series ?? []).map((pt) => pt.cost_usd);
     return Math.max(...vals, 0);
@@ -300,17 +399,45 @@ export function CostsPage({
     return Math.max(0, Math.min(100, (avgSeriesCost / maxSeriesCost) * 100));
   }, [avgSeriesCost, maxSeriesCost]);
 
+  const openRouterDisplayUsd = useMemo(() => {
+    if (!credits?.available) return null;
+    if (
+      credits.remaining_credits !== null &&
+      credits.remaining_credits !== undefined
+    ) {
+      return credits.remaining_credits;
+    }
+    if (
+      credits.limit_remaining !== null &&
+      credits.limit_remaining !== undefined
+    ) {
+      return credits.limit_remaining;
+    }
+    if (credits.total_usage !== null && credits.total_usage !== undefined) {
+      return credits.total_usage;
+    }
+    return null;
+  }, [credits]);
+
+  const iofPct = fxRate?.iof_pct ?? 3.5;
+  const hasValidFx =
+    fxRate !== null &&
+    fxRate.rate !== null &&
+    Number.isFinite(fxRate.rate) &&
+    fxRate.rate > 0;
+
   const totalEvents = eventsData?.total ?? 0;
   const events = eventsData?.items ?? [];
   const hasPrevEvents = eventsOffset > 0;
   const hasNextEvents = eventsOffset + events.length < totalEvents;
+  const isRefreshing = loading || creditsLoading;
 
   return (
     <div className="h-full overflow-y-auto bg-canvas text-ink-primary">
       <div className="mx-auto max-w-[1360px] space-y-6 px-6 py-5">
-        {/* Clean Utility Bar (deduplicated from TopBar) */}
+        {/* Clean Utility Bar: OpenRouter Balance + Cached FX Rate + IOF Toggle + Unified Refresh & Overflow Menu */}
         <section className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline pb-3.5">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             {/* OpenRouter live balance pill */}
             <button
               type="button"
@@ -321,7 +448,7 @@ export function CostsPage({
                   ? `Créditos totais: ${formatUsdBalance(credits.total_credits)} · Uso total: ${formatUsdBalance(credits.total_usage)} — clique para atualizar`
                   : credits?.error || "Consultar saldo ao vivo na OpenRouter"
               }
-              className="inline-flex items-center gap-2 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1.5 text-xs transition-colors hover:border-hairline-strong hover:bg-surface-2 disabled:opacity-60"
+              className="inline-flex flex-wrap items-center gap-2 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1.5 text-xs transition-colors hover:border-hairline-strong hover:bg-surface-2 disabled:opacity-60"
             >
               {creditsLoading ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
@@ -334,101 +461,140 @@ export function CostsPage({
               )}
               <span className="text-ink-secondary">OpenRouter:</span>
               {credits?.available ? (
-                <span className="tabular-nums-mono font-medium text-status-ok-fg">
-                  {credits.remaining_credits !== null &&
-                  credits.remaining_credits !== undefined
-                    ? `${formatUsdBalance(credits.remaining_credits)} restantes`
-                    : credits.limit_remaining !== null &&
-                        credits.limit_remaining !== undefined
-                      ? `${formatUsdBalance(credits.limit_remaining)} restantes`
-                      : `${formatUsdBalance(credits.total_usage)} usados`}
-                </span>
+                <>
+                  <span className="tabular-nums-mono font-medium text-status-ok-fg">
+                    {credits.remaining_credits !== null &&
+                    credits.remaining_credits !== undefined
+                      ? `${formatUsdBalance(credits.remaining_credits)} restantes`
+                      : credits.limit_remaining !== null &&
+                          credits.limit_remaining !== undefined
+                        ? `${formatUsdBalance(credits.limit_remaining)} restantes`
+                        : `${formatUsdBalance(credits.total_usage)} usados`}
+                  </span>
+                  <BrlHint
+                    usd={openRouterDisplayUsd}
+                    fx={fxRate}
+                    includeIof={includeIof}
+                    compact
+                  />
+                </>
               ) : credits && !credits.configured ? (
                 <span className="text-ink-muted">chave não configurada</span>
               ) : (
                 <span className="text-ink-muted">indisponível</span>
               )}
             </button>
+
+            {/* Cached FX Rate indicator (no manual force-refresh button) */}
+            {hasValidFx && fxRate && fxRate.rate !== null && (
+              <div
+                title={buildFxTooltip(fxRate, includeIof)}
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1.5 text-xs text-ink-secondary"
+              >
+                <span className="tabular-nums-mono">
+                  1 USD ≈ {formatBrl(fxRate.rate)}
+                </span>
+                {fxRate.rate_date && (
+                  <span className="tabular-nums-mono text-ink-muted">
+                    · {formatDate(fxRate.rate_date)}
+                  </span>
+                )}
+                {fxRate.stale && (
+                  <span className="rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/12 px-1.5 py-0.5 text-[0.6875rem] font-medium text-status-warn-fg">
+                    desatualizada
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* IOF toggle */}
+            {hasValidFx && (
+              <label className="inline-flex cursor-pointer select-none items-center gap-2 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1.5 text-xs text-ink-secondary transition-colors hover:border-hairline-strong">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  aria-checked={includeIof}
+                  checked={includeIof}
+                  onChange={handleToggleIof}
+                  className="h-3.5 w-3.5 accent-[var(--color-accent)]"
+                />
+                <span>Incluir IOF ({formatIofPctPtBr(iofPct)}%)</span>
+              </label>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Historical backfill sync button */}
             <button
               type="button"
-              onClick={() => void handleBackfill()}
-              disabled={backfilling}
-              className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-hairline-strong hover:bg-surface-2 hover:text-ink-primary disabled:opacity-50"
-            >
-              {backfilling ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
-              ) : (
-                <DatabaseBackup className="h-3.5 w-3.5 text-accent" />
-              )}
-              <span>
-                {backfilling ? "Importando..." : "Importar logs históricos"}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void fetchData()}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-hairline-strong hover:bg-surface-2 hover:text-ink-primary disabled:opacity-50"
+              onClick={handleRefreshAll}
+              disabled={isRefreshing}
+              className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 text-xs font-medium text-ink-secondary transition-colors hover:border-hairline-strong hover:bg-surface-2 hover:text-ink-primary disabled:opacity-50"
             >
               <RefreshCw
-                className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+                className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`}
               />
               <span>Atualizar</span>
             </button>
+
+            <CostsActionsMenu
+              backfilling={backfilling}
+              onBackfill={() => void handleBackfill()}
+            />
           </div>
         </section>
 
-        {/* Feedback / Error Banners */}
-        {backfillFeedback && (
-          <div
-            role="status"
-            className="rounded-[var(--radius-card)] border border-status-ok/35 bg-status-ok/10 px-3.5 py-2.5 text-xs text-status-ok-fg"
-          >
-            {backfillFeedback}
-          </div>
-        )}
-        {(error || backfillError) && (
+        {/* Empty-state error fallback (transient feedback goes via ToastStack) */}
+        {error && !summary && (
           <div
             role="alert"
             className="flex items-start gap-2 rounded-[var(--radius-card)] border border-status-err/35 bg-status-err/10 px-3.5 py-2.5 text-xs text-status-err"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{error || backfillError}</span>
+            <span>{error}</span>
           </div>
         )}
 
-        {/* Top KPI Strip */}
-        <section className="grid grid-cols-1 border-b border-hairline pb-6 sm:grid-cols-2 xl:grid-cols-4 xl:divide-x xl:divide-hairline">
+        {/* Top KPI Strip: Fixed Rolling Windows */}
+        <section className="grid grid-cols-1 border-b border-hairline pb-6 sm:grid-cols-3 sm:divide-x sm:divide-hairline">
           <div className="flex flex-col justify-between px-4 py-3 first:pl-1">
             <span className="text-xs font-medium uppercase tracking-[0.08em] text-ink-secondary">
               Hoje ($)
             </span>
-            <div className="mt-2 flex items-baseline gap-2">
+            <div className="mt-2 flex flex-col gap-0.5">
               <span className="font-editorial tabular-data text-3xl font-normal tracking-tight text-ink-primary">
                 {loading && !summary ? "…" : formatUsd4(summary?.today_usd)}
               </span>
+              {(!loading || summary) && (
+                <BrlHint
+                  usd={summary?.today_usd}
+                  fx={fxRate}
+                  includeIof={includeIof}
+                />
+              )}
             </div>
             <p className="mt-2 text-xs text-ink-muted">
               Consumo acumulado no dia atual (UTC)
             </p>
           </div>
 
-          <div className="flex flex-col justify-between px-4 py-3 sm:border-l sm:border-hairline xl:border-l-0">
+          <div className="flex flex-col justify-between px-4 py-3">
             <span className="text-xs font-medium uppercase tracking-[0.08em] text-ink-secondary">
               Últimos 7 dias ($)
             </span>
-            <div className="mt-2 flex items-baseline gap-2">
+            <div className="mt-2 flex flex-col gap-0.5">
               <span className="font-editorial tabular-data text-3xl font-normal tracking-tight text-ink-primary">
                 {loading && !summary ? "…" : formatUsd4(summary?.week_usd)}
               </span>
+              {(!loading || summary) && (
+                <BrlHint
+                  usd={summary?.week_usd}
+                  fx={fxRate}
+                  includeIof={includeIof}
+                />
+              )}
             </div>
             <p className="mt-2 text-xs text-ink-muted">
-              Janela móvel dos últimos 7 dias
+              Janela móvel dos últimos 7 dias (UTC)
             </p>
           </div>
 
@@ -436,43 +602,27 @@ export function CostsPage({
             <span className="text-xs font-medium uppercase tracking-[0.08em] text-ink-secondary">
               Últimos 30 dias ($)
             </span>
-            <div className="mt-2 flex items-baseline gap-2">
+            <div className="mt-2 flex flex-col gap-0.5">
               <span className="font-editorial tabular-data text-3xl font-normal tracking-tight text-ink-primary">
                 {loading && !summary ? "…" : formatUsd4(summary?.month_usd)}
               </span>
+              {(!loading || summary) && (
+                <BrlHint
+                  usd={summary?.month_usd}
+                  fx={fxRate}
+                  includeIof={includeIof}
+                />
+              )}
             </div>
             <p className="mt-2 text-xs text-ink-muted">
-              Janela móvel dos últimos 30 dias
+              Janela móvel dos últimos 30 dias (UTC)
             </p>
-          </div>
-
-          <div className="flex flex-col justify-between px-4 py-3 sm:border-l sm:border-hairline xl:border-l-0">
-            <span className="text-xs font-medium uppercase tracking-[0.08em] text-ink-secondary">
-              Total Filtrado ($)
-            </span>
-            <div className="mt-2 flex items-baseline gap-2">
-              <span className="font-editorial tabular-data text-3xl font-normal tracking-tight text-accent">
-                {loading && !summary ? "…" : formatUsd4(summary?.total_usd)}
-              </span>
-            </div>
-            <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-ink-muted">
-              <span className="tabular-nums-mono">
-                <strong className="font-medium text-ink-secondary">
-                  {formatInt(summary?.total_calls)}
-                </strong>{" "}
-                chamadas
-              </span>
-              <span className="tabular-nums-mono">
-                {formatInt(summary?.total_input_tokens)} in ·{" "}
-                {formatInt(summary?.total_output_tokens)} out
-              </span>
-            </div>
           </div>
         </section>
 
-        {/* Filter Bar */}
-        <section className="editorial-grid px-4 py-3.5">
-          <div className="flex flex-wrap items-end justify-between gap-3">
+        {/* Coupled Filter Bar + Total Filtrado ($) KPI */}
+        <section className="editorial-grid divide-y divide-hairline">
+          <div className="flex flex-wrap items-end justify-between gap-3 px-4 py-3.5">
             {/* Quick Range Buttons */}
             <div className="space-y-1.5">
               <span className="block text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
@@ -509,7 +659,7 @@ export function CostsPage({
               <label className="space-y-1">
                 <span className="flex items-center gap-1 text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
                   <Calendar className="h-3 w-3" />
-                  De
+                  De (UTC)
                 </span>
                 <input
                   type="date"
@@ -527,7 +677,7 @@ export function CostsPage({
               <label className="space-y-1">
                 <span className="flex items-center gap-1 text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
                   <Calendar className="h-3 w-3" />
-                  Até
+                  Até (UTC)
                 </span>
                 <input
                   type="date"
@@ -566,7 +716,7 @@ export function CostsPage({
               </Select>
             </div>
 
-            {/* Stage filter */}
+            {/* Stage filter — displays STAGE_META.label */}
             <div className="min-w-[150px] space-y-1">
               <span className="block text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
                 Etapa
@@ -583,7 +733,7 @@ export function CostsPage({
                 <option value="all">Todas as etapas</option>
                 {stageOptions.map((st) => (
                   <option key={st} value={st}>
-                    {st}
+                    {getStageMeta(st).label}
                   </option>
                 ))}
               </Select>
@@ -618,16 +768,96 @@ export function CostsPage({
                 ))}
               </div>
             </div>
+
+            {/* Clear filters button */}
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={handleClearFilters}
+                className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 text-xs font-medium text-ink-secondary transition-colors hover:border-hairline-strong hover:bg-surface-2 hover:text-ink-primary"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Limpar filtros</span>
+              </button>
+            )}
+          </div>
+
+          {/* Total Filtrado ($) directly paired with Filters */}
+          <div className="flex flex-wrap items-center justify-between gap-4 bg-surface-1/60 px-4 py-3">
+            <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+              <div>
+                <span className="block text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+                  Total Filtrado ($)
+                </span>
+                <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                  <span className="font-editorial tabular-data text-2xl font-normal tracking-tight text-accent">
+                    {loading && !summary ? "…" : formatUsd4(summary?.total_usd)}
+                  </span>
+                  {(!loading || summary) && (
+                    <BrlHint
+                      usd={summary?.total_usd}
+                      fx={fxRate}
+                      includeIof={includeIof}
+                    />
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink-muted">
+                <span className="tabular-nums-mono">
+                  <strong className="font-medium text-ink-secondary">
+                    {formatInt(summary?.total_calls)}
+                  </strong>{" "}
+                  chamadas
+                </span>
+                <span className="tabular-nums-mono">
+                  {formatInt(summary?.total_input_tokens)} in ·{" "}
+                  {formatInt(summary?.total_output_tokens)} out
+                </span>
+              </div>
+            </div>
+
+            {/* Active cross-filter chips */}
+            {(stageFilter !== "all" || modelFilter !== "all") && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {stageFilter !== "all" && (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleStageFilter(stageFilter)}
+                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/35 bg-accent-subtle px-2 py-0.5 text-[0.6875rem] font-medium text-accent transition-colors hover:bg-accent/15"
+                  >
+                    <span>Etapa: {getStageMeta(stageFilter).label}</span>
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+                {modelFilter !== "all" && (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleModelFilter(modelFilter)}
+                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/35 bg-accent-subtle px-2 py-0.5 font-mono text-[0.6875rem] font-medium text-accent transition-colors hover:bg-accent/15"
+                  >
+                    <span className="max-w-[200px] truncate">{modelFilter}</span>
+                    <X className="h-3 w-3 shrink-0" />
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </section>
 
-        {/* Time-series Breakdown — Editorial 5px Bars + Average Reference Line + $/call */}
+        {/* Time-series Breakdown — Bounded Height + Horizontal Scroll */}
         <section className="editorial-rule space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <TrendingUp className="h-4 w-4 text-accent" />
               <h3 className="font-sans text-xl font-semibold tracking-tight text-ink-primary">
-                Evolução de Gastos ({groupBy === "day" ? "Diário" : groupBy === "week" ? "Semanal" : "Mensal"})
+                Evolução de Gastos (
+                {groupBy === "day"
+                  ? "Diário"
+                  : groupBy === "week"
+                    ? "Semanal"
+                    : "Mensal"}
+                )
               </h3>
             </div>
             <div className="tabular-nums-mono flex flex-wrap items-center gap-3 text-xs text-ink-muted">
@@ -652,76 +882,89 @@ export function CostsPage({
               Nenhum dado de custo encontrado para os filtros selecionados.
             </div>
           ) : (
-            <div className="editorial-grid px-4 py-3">
-              {/* Column labels */}
-              <div className="mb-2 grid grid-cols-[100px_1fr_84px_82px_68px] items-center gap-3 border-b border-hairline pb-1.5 text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
-                <span>Período</span>
-                <span>Distribuição</span>
-                <span className="text-right">Custo</span>
-                <span className="text-right">$/call</span>
-                <span className="text-right">Chamadas</span>
-              </div>
+            <div className="editorial-grid overflow-x-auto px-4 py-3">
+              <div className="min-w-[520px]">
+                {/* Column labels */}
+                <div className="mb-2 grid grid-cols-[100px_1fr_84px_82px_68px] items-center gap-3 border-b border-hairline pb-1.5 text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
+                  <span>Período</span>
+                  <span>Distribuição</span>
+                  <span className="text-right">Custo</span>
+                  <span className="text-right">$/call</span>
+                  <span className="text-right">Chamadas</span>
+                </div>
 
-              <div className="relative space-y-2 py-1">
-                {(summary?.series ?? []).map((pt) => {
-                  const widthPct =
-                    maxSeriesCost > 0
-                      ? Math.max(2, Math.round((pt.cost_usd / maxSeriesCost) * 100))
-                      : 0;
-                  const costPerCall = pt.calls > 0 ? pt.cost_usd / pt.calls : 0;
-                  return (
-                    <div
-                      key={pt.bucket}
-                      className="grid grid-cols-[100px_1fr_84px_82px_68px] items-center gap-3 text-xs"
-                    >
-                      <span
-                        title={pt.bucket}
-                        className="tabular-nums-mono text-xs text-ink-secondary"
+                <div
+                  data-testid="costs-series-scroll"
+                  className="relative max-h-[320px] space-y-2 overflow-y-auto py-1 pr-1"
+                >
+                  {(summary?.series ?? []).map((pt) => {
+                    const widthPct =
+                      maxSeriesCost > 0
+                        ? Math.max(
+                            2,
+                            Math.round((pt.cost_usd / maxSeriesCost) * 100),
+                          )
+                        : 0;
+                    const costPerCall = pt.calls > 0 ? pt.cost_usd / pt.calls : 0;
+                    return (
+                      <div
+                        key={pt.bucket}
+                        className="grid grid-cols-[100px_1fr_84px_82px_68px] items-center gap-3 text-xs"
                       >
-                        {formatPeriodBucket(pt.bucket)}
-                      </span>
-                      <div className="relative flex h-4 items-center">
-                        <div className="h-[5px] w-full overflow-hidden rounded-none bg-track">
-                          <div
-                            className="h-full rounded-none bg-accent transition-all duration-300"
-                            style={{ width: `${widthPct}%` }}
-                          />
+                        <span
+                          title={pt.bucket}
+                          className="tabular-nums-mono text-xs text-ink-secondary"
+                        >
+                          {formatPeriodBucket(pt.bucket)}
+                        </span>
+                        <div className="relative flex h-4 items-center">
+                          <div className="h-[5px] w-full overflow-hidden rounded-none bg-track">
+                            <div
+                              className="h-full rounded-none bg-accent transition-all duration-300"
+                              style={{ width: `${widthPct}%` }}
+                            />
+                          </div>
+                          {avgSeriesPct > 0 && (
+                            <span
+                              aria-hidden="true"
+                              title={`Média do período: ${formatUsd4(avgSeriesCost)}`}
+                              className="pointer-events-none absolute inset-y-0 border-l border-dashed border-ink-secondary/60"
+                              style={{ left: `${avgSeriesPct}%` }}
+                            />
+                          )}
                         </div>
-                        {avgSeriesPct > 0 && (
-                          <span
-                            aria-hidden="true"
-                            title={`Média do período: ${formatUsd4(avgSeriesCost)}`}
-                            className="pointer-events-none absolute inset-y-0 border-l border-dashed border-ink-secondary/60"
-                            style={{ left: `${avgSeriesPct}%` }}
-                          />
-                        )}
+                        <span className="tabular-nums-mono text-right text-xs font-medium text-ink-primary">
+                          {formatUsd4(pt.cost_usd)}
+                        </span>
+                        <span className="tabular-nums-mono text-right text-xs text-ink-secondary">
+                          {formatUsd4(costPerCall)}
+                        </span>
+                        <span className="tabular-nums-mono text-right text-xs text-ink-muted">
+                          {pt.calls} call{pt.calls === 1 ? "" : "s"}
+                        </span>
                       </div>
-                      <span className="tabular-nums-mono text-right text-xs font-medium text-ink-primary">
-                        {formatUsd4(pt.cost_usd)}
-                      </span>
-                      <span className="tabular-nums-mono text-right text-xs text-ink-secondary">
-                        {formatUsd4(costPerCall)}
-                      </span>
-                      <span className="tabular-nums-mono text-right text-xs text-ink-muted">
-                        {pt.calls} call{pt.calls === 1 ? "" : "s"}
-                      </span>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
             </div>
           )}
         </section>
 
-        {/* Breakdown Grid: By Stage + By Model */}
+        {/* Breakdown Grid: By Stage + By Model (Share-normalized + Clickable Cross-filtering) */}
         <section className="grid grid-cols-1 gap-8 lg:grid-cols-2">
           {/* Cost by Stage */}
           <div className="editorial-rule space-y-4">
-            <div className="flex items-center gap-2">
-              <Layers className="h-4 w-4 text-accent" />
-              <h3 className="font-sans text-xl font-semibold tracking-tight text-ink-primary">
-                Custo por Etapa
-              </h3>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Layers className="h-4 w-4 text-accent" />
+                <h3 className="font-sans text-xl font-semibold tracking-tight text-ink-primary">
+                  Custo por Etapa
+                </h3>
+              </div>
+              <span className="text-[0.6875rem] text-ink-muted">
+                Clique para filtrar
+              </span>
             </div>
 
             {(summary?.by_stage ?? []).length === 0 ? (
@@ -729,49 +972,68 @@ export function CostsPage({
                 Sem custos registrados por etapa.
               </p>
             ) : (
-              <div className="space-y-3.5">
+              <div className="space-y-2">
                 {(summary?.by_stage ?? []).map((row) => {
                   const stageName = row.stage ?? "other";
                   const meta = getStageMeta(stageName);
-                  const pct =
-                    maxStageCost > 0
-                      ? Math.max(3, Math.round((row.cost_usd / maxStageCost) * 100))
-                      : 0;
-                  const share =
+                  const isActive = stageFilter === stageName;
+                  const shareNum =
                     summary && summary.total_usd > 0
-                      ? ((row.cost_usd / summary.total_usd) * 100).toFixed(1)
-                      : "0.0";
+                      ? (row.cost_usd / summary.total_usd) * 100
+                      : 0;
+                  const shareLabel = shareNum.toFixed(1);
+                  const barWidthPct =
+                    row.cost_usd > 0
+                      ? Math.max(2, Math.min(100, shareNum))
+                      : 0;
                   return (
-                    <div key={stageName} className="space-y-1.5">
+                    <button
+                      key={stageName}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => handleToggleStageFilter(stageName)}
+                      className={`block w-full space-y-1.5 rounded-[var(--radius-control)] px-2 py-1.5 text-left transition-colors ${
+                        isActive
+                          ? "bg-accent-subtle/60 ring-1 ring-accent"
+                          : "hover:bg-surface-2/60"
+                      }`}
+                    >
                       <div className="flex items-center justify-between gap-2 text-xs">
-                        <div className="flex items-center gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
                           <span
-                            className={`rounded-[var(--radius-control)] border px-1.5 py-0.5 font-mono text-[0.6875rem] font-medium ${meta.badgeClass}`}
+                            className={`shrink-0 rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[0.6875rem] font-medium ${meta.badgeClass}`}
                           >
-                            {stageName}
+                            {meta.label}
                           </span>
-                          <span className="tabular-nums-mono text-xs text-ink-muted">
+                          <span className="tabular-nums-mono truncate text-xs text-ink-muted">
                             {formatInt(row.calls)} chamadas ·{" "}
                             {formatInt(row.input_tokens)} in /{" "}
                             {formatInt(row.output_tokens)} out
                           </span>
                         </div>
-                        <div className="flex items-baseline gap-2">
+                        <div className="flex shrink-0 items-baseline gap-2">
                           <span className="tabular-nums-mono font-medium text-ink-primary">
                             {formatUsd4(row.cost_usd)}
                           </span>
+                          <BrlHint
+                            usd={row.cost_usd}
+                            fx={fxRate}
+                            includeIof={includeIof}
+                            compact
+                          />
                           <span className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
-                            {share}%
+                            {shareLabel}%
                           </span>
                         </div>
                       </div>
                       <div className="h-[5px] w-full overflow-hidden rounded-none bg-track">
                         <div
+                          data-testid={`stage-bar-${stageName}`}
                           className={`h-full rounded-none transition-all duration-300 ${meta.barClass}`}
-                          style={{ width: `${pct}%` }}
+                          style={{ width: `${barWidthPct}%` }}
                         />
                       </div>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
@@ -780,11 +1042,16 @@ export function CostsPage({
 
           {/* Cost by Model */}
           <div className="editorial-rule space-y-4">
-            <div className="flex items-center gap-2">
-              <Cpu className="h-4 w-4 text-accent" />
-              <h3 className="font-sans text-xl font-semibold tracking-tight text-ink-primary">
-                Custo por Modelo
-              </h3>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Cpu className="h-4 w-4 text-accent" />
+                <h3 className="font-sans text-xl font-semibold tracking-tight text-ink-primary">
+                  Custo por Modelo
+                </h3>
+              </div>
+              <span className="text-[0.6875rem] text-ink-muted">
+                Clique para filtrar
+              </span>
             </div>
 
             {(summary?.by_model ?? []).length === 0 ? (
@@ -792,19 +1059,31 @@ export function CostsPage({
                 Sem custos registrados por modelo.
               </p>
             ) : (
-              <div className="space-y-3.5">
+              <div className="space-y-2">
                 {(summary?.by_model ?? []).map((row) => {
                   const modelName = row.model ?? "unknown";
-                  const pct =
-                    maxModelCost > 0
-                      ? Math.max(3, Math.round((row.cost_usd / maxModelCost) * 100))
-                      : 0;
-                  const share =
+                  const isActive = modelFilter === modelName;
+                  const shareNum =
                     summary && summary.total_usd > 0
-                      ? ((row.cost_usd / summary.total_usd) * 100).toFixed(1)
-                      : "0.0";
+                      ? (row.cost_usd / summary.total_usd) * 100
+                      : 0;
+                  const shareLabel = shareNum.toFixed(1);
+                  const barWidthPct =
+                    row.cost_usd > 0
+                      ? Math.max(2, Math.min(100, shareNum))
+                      : 0;
                   return (
-                    <div key={modelName} className="space-y-1.5">
+                    <button
+                      key={modelName}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => handleToggleModelFilter(modelName)}
+                      className={`block w-full space-y-1.5 rounded-[var(--radius-control)] px-2 py-1.5 text-left transition-colors ${
+                        isActive
+                          ? "bg-accent-subtle/60 ring-1 ring-accent"
+                          : "hover:bg-surface-2/60"
+                      }`}
+                    >
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <div className="min-w-0 flex-1">
                           <div
@@ -823,18 +1102,25 @@ export function CostsPage({
                           <span className="tabular-nums-mono font-medium text-ink-primary">
                             {formatUsd4(row.cost_usd)}
                           </span>
+                          <BrlHint
+                            usd={row.cost_usd}
+                            fx={fxRate}
+                            includeIof={includeIof}
+                            compact
+                          />
                           <span className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
-                            {share}%
+                            {shareLabel}%
                           </span>
                         </div>
                       </div>
                       <div className="h-[5px] w-full overflow-hidden rounded-none bg-track">
                         <div
+                          data-testid={`model-bar-${modelName}`}
                           className="h-full rounded-none bg-status-ok transition-all duration-300"
-                          style={{ width: `${pct}%` }}
+                          style={{ width: `${barWidthPct}%` }}
                         />
                       </div>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
@@ -895,9 +1181,9 @@ export function CostsPage({
                         </td>
                         <td className="whitespace-nowrap px-3 py-2">
                           <span
-                            className={`inline-flex rounded-[var(--radius-control)] border px-1.5 py-0.5 font-mono text-[0.6875rem] font-medium ${stageMeta.badgeClass}`}
+                            className={`inline-flex rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[0.6875rem] font-medium ${stageMeta.badgeClass}`}
                           >
-                            {evt.stage}
+                            {stageMeta.label}
                           </span>
                         </td>
                         <td className="max-w-[260px] px-3 py-2">
@@ -923,7 +1209,8 @@ export function CostsPage({
                           {evt.model || "—"}
                         </td>
                         <td className="tabular-nums-mono whitespace-nowrap px-3 py-2 text-right text-xs text-ink-meta">
-                          {evt.input_tokens !== null || evt.output_tokens !== null
+                          {evt.input_tokens !== null ||
+                          evt.output_tokens !== null
                             ? `${formatInt(evt.input_tokens)} / ${formatInt(evt.output_tokens)}`
                             : "—"}
                         </td>
@@ -949,7 +1236,9 @@ export function CostsPage({
                   type="button"
                   disabled={!hasPrevEvents || loading}
                   onClick={() =>
-                    setEventsOffset((prev) => Math.max(0, prev - EVENTS_PAGE_SIZE))
+                    setEventsOffset((prev) =>
+                      Math.max(0, prev - EVENTS_PAGE_SIZE),
+                    )
                   }
                   className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink-primary transition-colors hover:border-hairline-strong disabled:cursor-not-allowed disabled:opacity-40"
                 >

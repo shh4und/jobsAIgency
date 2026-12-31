@@ -18,6 +18,7 @@ import type {
   FormQuestionListQuery,
   FormQuestionListResponse,
   FormQuestionRecord,
+  FxRateResponse,
   HealthResponse,
   JobCareerKitResponse,
   JobDetail,
@@ -907,6 +908,12 @@ export function getOpenRouterCredits(
   });
 }
 
+export function getFxRate(signal?: AbortSignal): Promise<FxRateResponse> {
+  return apiRequest<FxRateResponse>("/api/costs/fx-rate", {
+    signal,
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Cover Letter & Interview Prep (FUT-5)
 // ---------------------------------------------------------------------------
@@ -1054,4 +1061,5 @@ export const api = {
   listCostEvents,
   backfillCosts,
   getOpenRouterCredits,
+  getFxRate,
 } as const;

@@ -14,8 +14,10 @@ import {
 } from "../components/LiveLogDrawer";
 import { Sidebar } from "../components/Sidebar";
 import { api } from "../lib/api";
+import * as notifications from "../lib/notifications";
 import type {
   CostsSummaryResponse,
+  FxRateResponse,
   LlmUsageEventsResponse,
   OpenRouterCreditsResponse,
   SessionDetailResponse,
@@ -112,6 +114,16 @@ const mockCredits: OpenRouterCreditsResponse = {
   error: null,
 };
 
+const mockFxRate: FxRateResponse = {
+  pair: "USD-BRL",
+  rate: 5.5,
+  rate_date: "2026-12-31",
+  source: "awesomeapi",
+  fetched_at: "2026-12-31T10:00:00Z",
+  stale: false,
+  iof_pct: 3.5,
+};
+
 describe("extractEventCostUsd & formatEventCostUsd", () => {
   it("extracts positive USD costs from all supported shapes", () => {
     expect(extractEventCostUsd({ cost_usd: 0.0016 })).toBeCloseTo(0.0016, 8);
@@ -162,6 +174,8 @@ describe("CostsPage, Sidebar, LiveLogDrawer & SessionsPage costs UI", () => {
     const creditsSpy = vi
       .spyOn(api, "getOpenRouterCredits")
       .mockResolvedValue(mockCredits);
+    const fxSpy = vi.spyOn(api, "getFxRate").mockResolvedValue(mockFxRate);
+    const notifySpy = vi.spyOn(notifications, "pushNotification");
     const backfillSpy = vi.spyOn(api, "backfillCosts").mockResolvedValue({
       sessions_scanned: 4,
       events_found: 9,
@@ -176,6 +190,7 @@ describe("CostsPage, Sidebar, LiveLogDrawer & SessionsPage costs UI", () => {
       expect(summarySpy).toHaveBeenCalledTimes(1);
       expect(eventsSpy).toHaveBeenCalledTimes(1);
       expect(creditsSpy).toHaveBeenCalledTimes(1);
+      expect(fxSpy).toHaveBeenCalledTimes(1);
     });
 
     // KPI values & OpenRouter balance pill
@@ -214,15 +229,22 @@ describe("CostsPage, Sidebar, LiveLogDrawer & SessionsPage costs UI", () => {
       );
     });
 
-    // Trigger historical backfill
+    // Trigger historical backfill from secondary overflow menu
     fireEvent.click(
-      screen.getByRole("button", { name: /Importar logs históricos/i }),
+      screen.getByRole("button", { name: /Mais ações de custos/i }),
+    );
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: /Importar logs históricos/i }),
     );
     await waitFor(() => {
       expect(backfillSpy).toHaveBeenCalledTimes(1);
-      expect(
-        screen.getByText(/3 novos eventos importados/i),
-      ).toBeTruthy();
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "success",
+          title: "Logs históricos importados",
+          body: expect.stringMatching(/3 novos eventos importados/i),
+        }),
+      );
     });
   });
 
