@@ -1,8 +1,18 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JobCareerKitPanel } from "../components/JobCareerKitPanel";
+import { ToastStack } from "../components/ToastStack";
 import { api } from "../lib/api";
+import {
+  resetNotificationsStoreForTests,
+  useNotifications,
+} from "../lib/notifications";
 import type { JobCareerKitResponse } from "../lib/types";
+
+function ToastHarness() {
+  const { toasts } = useNotifications();
+  return <ToastStack toasts={toasts} onNavigateAction={vi.fn()} />;
+}
 
 function makeKit(
   overrides: Partial<JobCareerKitResponse> = {},
@@ -55,6 +65,7 @@ function makeKit(
 describe("JobCareerKitPanel (FUT-5)", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    resetNotificationsStoreForTests();
   });
 
   it("shows guidance when the job does not have a tailored resume yet", async () => {
@@ -183,11 +194,14 @@ describe("JobCareerKitPanel (FUT-5)", () => {
 
     try {
       render(
-        <JobCareerKitPanel
-          jobId="job-123"
-          company="FinScale"
-          onRenderCoverLetterPdfLocal={localPdfSpy}
-        />,
+        <>
+          <JobCareerKitPanel
+            jobId="job-123"
+            company="FinScale"
+            onRenderCoverLetterPdfLocal={localPdfSpy}
+          />
+          <ToastHarness />
+        </>,
       );
 
       const pdfBtn = await screen.findByRole("button", { name: /^PDF$/i });
