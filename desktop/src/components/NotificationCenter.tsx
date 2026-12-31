@@ -10,6 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { formatRelativeDate } from "../lib/dateFormat";
 import {
   clearNotificationHistory,
   markAllNotificationsRead,
@@ -20,24 +21,7 @@ import {
 } from "../lib/notifications";
 
 function formatAlertTime(iso: string): string {
-  try {
-    const dt = new Date(iso);
-    if (Number.isNaN(dt.getTime())) return "";
-    const diffMs = Date.now() - dt.getTime();
-    const diffMin = Math.floor(diffMs / 60_000);
-    if (diffMin < 1) return "agora";
-    if (diffMin < 60) return `há ${diffMin} min`;
-    const diffHours = Math.floor(diffMin / 60);
-    if (diffHours < 24) return `há ${diffHours}h`;
-    return dt.toLocaleDateString("pt-BR", {
-      day: "2-digit",
-      month: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return "";
-  }
+  return formatRelativeDate(iso, { fallback: "" });
 }
 
 function KindIcon({ kind }: { kind: NotificationKind }) {

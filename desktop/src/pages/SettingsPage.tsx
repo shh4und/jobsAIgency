@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
+import { formatTime } from "../lib/dateFormat";
 import { AppearanceSettingsTab } from "../components/AppearanceSettingsTab";
 import { CopyableText } from "../components/CopyableText";
 import { NotificationsSettingsTab } from "../components/NotificationsSettingsTab";
@@ -517,13 +518,7 @@ export function SettingsPage({
       if (signal?.aborted) return;
       setAccounts(acc);
       setServices(svc);
-      setLastCheckedAt(
-        new Date().toLocaleTimeString("pt-BR", {
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-        }),
-      );
+      setLastCheckedAt(formatTime(new Date(), { seconds: true }));
     } catch (err) {
       if (signal?.aborted) return;
       setStatusError(parseApiError(err));

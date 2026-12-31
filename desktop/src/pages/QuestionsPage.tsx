@@ -16,6 +16,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Select } from "../components/Select";
 import { ApiError, api } from "../lib/api";
+import { formatDateTime as formatStandardDateTime } from "../lib/dateFormat";
 import type { FormQuestionRecord, FormQuestionStatus } from "../lib/types";
 
 export interface QuestionsPageProps {
@@ -74,15 +75,7 @@ const LANGUAGE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
 
 function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString("pt-BR", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatStandardDateTime(iso, { fallback: iso });
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {

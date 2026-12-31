@@ -22,21 +22,6 @@ import {
 } from "../pages/SessionsPage";
 import { SettingsPage } from "../pages/SettingsPage";
 
-const MONTHS_PT = [
-  "Jan",
-  "Fev",
-  "Mar",
-  "Abr",
-  "Mai",
-  "Jun",
-  "Jul",
-  "Ago",
-  "Set",
-  "Out",
-  "Nov",
-  "Dez",
-] as const;
-
 describe("Wave 4: QuestionsPage Master-Detail & isDirty CTA", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -144,17 +129,17 @@ describe("Wave 4: SessionsPage UTC -> Local conversion & signal-focused log filt
     cleanup();
   });
 
-  it("converts UTC session_id timestamps to local time", () => {
+  it("converts UTC session_id timestamps to local time in BR standard format", () => {
     const res = formatSessionHeader("20261216_225906_ui_apply_17538");
     const expectedLocal = new Date(Date.UTC(2026, 11, 16, 22, 59, 6));
     const expectedDay = String(expectedLocal.getDate()).padStart(2, "0");
-    const expectedMonth = MONTHS_PT[expectedLocal.getMonth()];
+    const expectedMonth = String(expectedLocal.getMonth() + 1).padStart(2, "0");
     const expectedHour = String(expectedLocal.getHours()).padStart(2, "0");
     const expectedMin = String(expectedLocal.getMinutes()).padStart(2, "0");
 
     expect(res.isParsed).toBe(true);
     expect(res.title).toBe(
-      `Apply · ${expectedDay} ${expectedMonth}, ${expectedHour}:${expectedMin}`,
+      `Apply · ${expectedDay}/${expectedMonth} ${expectedHour}:${expectedMin}`,
     );
   });
 

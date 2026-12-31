@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, api } from "../lib/api";
+import { formatDateTime } from "../lib/dateFormat";
 import type {
   InterviewPrepData,
   JobCareerKitResponse,
@@ -44,14 +45,7 @@ function countWords(text: string): number {
 
 function formatDateShort(iso: string | null | undefined): string | null {
   if (!iso) return null;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString("pt-BR", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatDateTime(iso, { fallback: iso });
 }
 
 function formatInterviewPrepMarkdown(

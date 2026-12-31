@@ -32,6 +32,11 @@ import { PdfSplitButton } from "../components/PdfSplitButton";
 import { PdfViewer } from "../components/PdfViewer";
 import { Select } from "../components/Select";
 import {
+  DATE_ONLY_RE,
+  formatDate as formatStandardDate,
+  formatDateTime,
+} from "../lib/dateFormat";
+import {
   JOB_STATUS_META,
   PlatformBadge,
   StatusBadge,
@@ -153,35 +158,16 @@ function formatScore(value: number): string {
 
 function formatDate(iso: string | null | undefined): string {
   if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString("pt-BR", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatDateTime(iso, { fallback: iso });
 }
 
-const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const EXPIRING_SOON_MS = 3 * 24 * 60 * 60 * 1000;
 
 function formatShortDate(iso: string | null | undefined): string | null {
   if (!iso) return null;
   const trimmed = iso.trim();
   if (!trimmed) return null;
-  const match = DATE_ONLY_RE.exec(trimmed);
-  if (match) {
-    return `${match[3]}/${match[2]}/${match[1]}`;
-  }
-  const d = new Date(trimmed);
-  if (Number.isNaN(d.getTime())) return trimmed;
-  return d.toLocaleDateString("pt-BR", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
+  return formatStandardDate(trimmed, { fallback: trimmed });
 }
 
 function getPostedDateInfo(

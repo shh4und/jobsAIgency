@@ -22,6 +22,13 @@ import {
   formatEventCostUsd,
 } from "@/components/LiveLogDrawer";
 import { ApiError, api } from "@/lib/api";
+import {
+  formatDateTime,
+  formatShortDate,
+  formatTime,
+  fromEpochSeconds,
+} from "@/lib/dateFormat";
+import { isTransportNoiseLogger } from "@/lib/logFilters";
 import type {
   SessionDetailResponse,
   SessionLogEntry,
@@ -44,31 +51,10 @@ const LOG_LEVELS: readonly LogLevelFilter[] = [
   "ERROR",
 ];
 
-const NOISY_TRANSPORT_LOGGER_RE =
-  /^(?:websockets(?:\.|$)|cdp_use(?:\.|$)|httpx(?:\.|$)|httpcore(?:\.|$)|urllib3(?:\.|$))/i;
-
-export function isTransportNoiseLogger(logger?: string | null): boolean {
-  if (!logger) return false;
-  return NOISY_TRANSPORT_LOGGER_RE.test(logger.trim());
-}
+export { isTransportNoiseLogger };
 
 const PAGE_SIZE = 200;
 const BASE_LOG_KEYS = new Set(["ts", "level", "logger", "message"]);
-
-const MONTHS_PT = [
-  "Jan",
-  "Fev",
-  "Mar",
-  "Abr",
-  "Mai",
-  "Jun",
-  "Jul",
-  "Ago",
-  "Set",
-  "Out",
-  "Nov",
-  "Dez",
-] as const;
 
 const SESSION_STEP_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
   { pattern: /(?:^|[_-])fetch[_-]jd(?:$|[_-])/i, label: "Fetch JD" },
@@ -124,12 +110,8 @@ export function formatSessionHeader(sessionId: string): {
         ),
       );
       const stepLabel = extractStepLabel(rest) ?? "Sessão";
-      const localDay = String(localDate.getDate()).padStart(2, "0");
-      const localMonth = MONTHS_PT[localDate.getMonth()];
-      const localHour = String(localDate.getHours()).padStart(2, "0");
-      const localMin = String(localDate.getMinutes()).padStart(2, "0");
       return {
-        title: `${stepLabel} · ${localDay} ${localMonth}, ${localHour}:${localMin}`,
+        title: `${stepLabel} · ${formatShortDate(localDate)} ${formatTime(localDate, { seconds: false })}`,
         isParsed: true,
       };
     }
@@ -155,12 +137,8 @@ export function formatSessionHeader(sessionId: string): {
         ),
       );
       const stepLabel = extractStepLabel(rest) ?? "Sessão";
-      const localDay = String(localDate.getDate()).padStart(2, "0");
-      const localMonth = MONTHS_PT[localDate.getMonth()];
-      const localHour = String(localDate.getHours()).padStart(2, "0");
-      const localMin = String(localDate.getMinutes()).padStart(2, "0");
       return {
-        title: `${stepLabel} · ${localDay} ${localMonth}, ${localHour}:${localMin}`,
+        title: `${stepLabel} · ${formatShortDate(localDate)} ${formatTime(localDate, { seconds: false })}`,
         isParsed: true,
       };
     }
@@ -182,29 +160,18 @@ function formatBytes(bytes: number): string {
 
 function formatModifiedAt(epochSeconds: number): string {
   if (!Number.isFinite(epochSeconds) || epochSeconds <= 0) return "—";
-  const date = new Date(epochSeconds * 1000);
-  if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleString("pt-BR", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatDateTime(fromEpochSeconds(epochSeconds));
 }
 
 function formatLogTimestamp(ts?: string): { short: string; full: string } {
   if (!ts) return { short: "—", full: "" };
-  const date = new Date(ts);
-  if (Number.isNaN(date.getTime())) {
+  const short = formatTime(ts, { ms: true, fallback: "" });
+  if (!short) {
     return { short: ts.slice(0, 19), full: ts };
   }
-  const hh = String(date.getHours()).padStart(2, "0");
-  const mm = String(date.getMinutes()).padStart(2, "0");
-  const ss = String(date.getSeconds()).padStart(2, "0");
-  const ms = String(date.getMilliseconds()).padStart(3, "0");
   return {
-    short: `${hh}:${mm}:${ss}.${ms}`,
-    full: date.toLocaleString("pt-BR") + ` (${ts})`,
+    short,
+    full: `${formatDateTime(ts, { seconds: true, fallback: ts })} (${ts})`,
   };
 }
 

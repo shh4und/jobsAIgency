@@ -30,6 +30,7 @@ import {
 import { PdfViewer } from "../components/PdfViewer";
 import { Select } from "../components/Select";
 import { ApiError, api } from "../lib/api";
+import { formatDateTime as formatStandardDateTime } from "../lib/dateFormat";
 import {
   isTauri,
   renderResumePdfTypst,
@@ -135,15 +136,7 @@ function tierBadgeMeta(tier: RecommendedModelPreset["tier"]): {
 
 function formatDateTime(iso: string | null): string {
   if (!iso) return "—";
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return iso;
-  return dt.toLocaleString("pt-BR", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatStandardDateTime(iso, { fallback: iso });
 }
 
 function formatBytes(bytes: number): string {

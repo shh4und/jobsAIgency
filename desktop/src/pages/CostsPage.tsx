@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { formatEventCostUsd } from "../components/LiveLogDrawer";
 import { Select } from "../components/Select";
 import { ApiError, api, type CostsBackfillResponse } from "../lib/api";
+import { formatDateTime, formatPeriodBucket } from "../lib/dateFormat";
 import type {
   CostGroupBy,
   CostsSummaryResponse,
@@ -120,15 +121,7 @@ function formatInt(value: number | null | undefined): string {
 
 function formatEventTimestamp(ts: string): string {
   if (!ts) return "—";
-  const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return ts.slice(0, 19);
-  return d.toLocaleString("pt-BR", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  return formatDateTime(ts, { seconds: true, fallback: ts.slice(0, 19) });
 }
 
 function formatError(err: unknown): string {
@@ -681,8 +674,11 @@ export function CostsPage({
                       key={pt.bucket}
                       className="grid grid-cols-[100px_1fr_84px_82px_68px] items-center gap-3 text-xs"
                     >
-                      <span className="tabular-nums-mono text-xs text-ink-secondary">
-                        {pt.bucket}
+                      <span
+                        title={pt.bucket}
+                        className="tabular-nums-mono text-xs text-ink-secondary"
+                      >
+                        {formatPeriodBucket(pt.bucket)}
                       </span>
                       <div className="relative flex h-4 items-center">
                         <div className="h-[5px] w-full overflow-hidden rounded-none bg-track">

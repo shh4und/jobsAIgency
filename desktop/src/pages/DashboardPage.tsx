@@ -25,6 +25,10 @@ import { EditorialJsonView } from "../components/EditorialJsonView";
 import { Select } from "../components/Select";
 import { JOB_STATUS_META } from "../components/StatusBadge";
 import { ApiError, api } from "../lib/api";
+import {
+  formatDateTime as formatStandardDateTime,
+  fromEpochSeconds,
+} from "../lib/dateFormat";
 import type {
   AtomicPipelineStep,
   JobRecord,
@@ -197,27 +201,12 @@ function clampScorePct(value: number | null | undefined): number {
 
 function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString("pt-BR", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  return formatStandardDateTime(iso, { seconds: true, fallback: iso });
 }
 
 function formatEpochDateTime(epochSeconds: number): string {
   if (!Number.isFinite(epochSeconds) || epochSeconds <= 0) return "—";
-  const d = new Date(epochSeconds * 1000);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString("pt-BR", {
-    day: "2-digit",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatStandardDateTime(fromEpochSeconds(epochSeconds));
 }
 
 function formatTaskStatus(status: TaskRunState["status"]): {
