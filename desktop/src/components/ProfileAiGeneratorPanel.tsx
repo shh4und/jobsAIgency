@@ -61,10 +61,12 @@ export function ProfileAiGeneratorPanel({
   hasExistingProfile,
   onDraftGenerated,
   onClose,
+  inModal = false,
 }: {
   hasExistingProfile: boolean;
   onDraftGenerated: (result: ExtractProfileResponse) => void;
   onClose?: () => void;
+  inModal?: boolean;
 }) {
   const [loadingOptions, setLoadingOptions] = useState<boolean>(true);
   const [masterSlots, setMasterSlots] = useState<MasterResumeSlot[]>([]);
@@ -281,7 +283,11 @@ export function ProfileAiGeneratorPanel({
   return (
     <section
       aria-label="Gerar perfil com IA"
-      className="rounded-[var(--radius-card)] border border-accent/40 bg-surface-1 p-5 space-y-5"
+      className={
+        inModal
+          ? "space-y-5 p-5"
+          : "space-y-5 rounded-[var(--radius-card)] border border-accent/40 bg-surface-1 p-5"
+      }
     >
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-hairline pb-3.5">
         <div className="space-y-1">

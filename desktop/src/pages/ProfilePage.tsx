@@ -1,77 +1,46 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
-  Check,
-  CheckCircle2,
-  Code2,
-  FileCode2,
+  ArrowUpRight,
   FileJson,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
-  ShieldAlert,
-  Sliders,
   Sparkles,
   X,
 } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
+import { pushNotification } from "@/lib/notifications";
 import { evaluateEssentialProfileFields } from "@/lib/profileValidation";
-import { Select } from "../components/Select";
 import { ProfileAiGeneratorPanel } from "../components/ProfileAiGeneratorPanel";
 import { ProfileReviewChecklist } from "../components/ProfileReviewChecklist";
 import {
   DEFAULT_DIVERSITY_INFO,
-  IsoDateInput,
-  ProfileFormSections,
   normalizeDiversity,
 } from "../components/ProfileFormSections";
-import type {
-  CandidateProfile,
-  ContractType,
-  ExtractProfileResponse,
-  SeniorityLevel,
-  UnknownAnswerPolicy,
-  WorkModel,
-} from "@/lib/types";
+import { ProfileCareerTab } from "../components/profile/ProfileCareerTab";
+import { ProfileDiversityTab } from "../components/profile/ProfileDiversityTab";
+import { ProfileIdentityTab } from "../components/profile/ProfileIdentityTab";
+import { ProfileJsonTab } from "../components/profile/ProfileJsonTab";
+import { ProfileRulesTab } from "../components/profile/ProfileRulesTab";
+import { ProfileSalaryTab } from "../components/profile/ProfileSalaryTab";
+import {
+  PROFILE_TABS,
+  focusAndScrollProfileField,
+  parseProfileApiError,
+  resolveEssentialCheckTarget,
+  type ParsedApiError,
+  type ProfileFieldTarget,
+  type ProfileSectionKey,
+  type ProfileTabId,
+  type SalaryConditionalKey,
+} from "../components/profile/profileNavigation";
+import type { CandidateProfile, ExtractProfileResponse } from "@/lib/types";
 
-type ProfileEditorMode = "form" | "json";
-
-interface ParsedApiError {
-  message: string;
-  issues: string[];
+export interface ProfilePageProps {
+  onDirtyChange?: (dirty: boolean) => void;
 }
-
-interface PydanticIssue {
-  loc?: Array<string | number>;
-  msg?: string;
-  type?: string;
-}
-
-const SENIORITY_OPTIONS: ReadonlyArray<{ value: SeniorityLevel; label: string }> =
-  [
-    { value: "intern", label: "Intern (Estágio)" },
-    { value: "junior", label: "Junior" },
-    { value: "mid", label: "Mid (Pleno)" },
-    { value: "senior", label: "Senior" },
-    { value: "staff", label: "Staff" },
-    { value: "principal", label: "Principal" },
-    { value: "lead", label: "Lead" },
-  ];
-
-const CONTRACT_TYPE_OPTIONS: ReadonlyArray<ContractType> = [
-  "CLT",
-  "PJ",
-  "contractor",
-  "internship",
-  "other",
-];
-
-const WORK_MODEL_OPTIONS: ReadonlyArray<{ value: WorkModel; label: string }> = [
-  { value: "remote", label: "Remoto" },
-  { value: "hybrid", label: "Híbrido" },
-  { value: "onsite", label: "Presencial" },
-];
 
 const DEFAULT_PROFILE_TEMPLATE: CandidateProfile = {
   schema_version: 2,
@@ -102,6 +71,7 @@ const DEFAULT_PROFILE_TEMPLATE: CandidateProfile = {
     seniority: "mid",
     total_years_of_experience: 2,
     skills: [],
+    familiar_concepts: [],
     certifications: [],
   },
   experience: [],
@@ -134,6 +104,7 @@ const DEFAULT_PROFILE_TEMPLATE: CandidateProfile = {
     last_remuneration: null,
     last_benefits: null,
     prefer_not_disclose_last_salary: true,
+    max_salary_multiplier_hitl: null,
   },
   location: {
     current_location: "",
@@ -141,6 +112,8 @@ const DEFAULT_PROFILE_TEMPLATE: CandidateProfile = {
     hybrid_cities: [],
     onsite_cities: [],
     willing_to_relocate: false,
+    willing_to_travel: false,
+    require_explicit_work_model_for_remote: false,
     relocation_targets: [],
     accepted_timezones: ["America/Sao_Paulo"],
     work_authorization: [
@@ -160,6 +133,19 @@ const DEFAULT_PROFILE_TEMPLATE: CandidateProfile = {
     fixed_answers: {},
     rules: [],
   },
+};
+
+const INITIAL_SECTION_OPEN: Record<ProfileSectionKey, boolean> = {
+  other_links: false,
+  summary: true,
+  skills: false,
+  experience: false,
+  projects: false,
+  education: true,
+  languages: false,
+  open_questions: true,
+  advanced_rules: false,
+  salary_advanced: false,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -186,101 +172,64 @@ function getMissingProfileSections(obj: unknown): string[] {
   return required.filter((key) => !isRecord(obj[key]));
 }
 
-function parseApiError(err: unknown): ParsedApiError {
-  if (err instanceof ApiError) {
-    const issues: string[] = [];
-    if (Array.isArray(err.details)) {
-      for (const raw of err.details) {
-        if (raw && typeof raw === "object") {
-          const item = raw as PydanticIssue;
-          const loc = Array.isArray(item.loc)
-            ? item.loc.map(String).join(".")
-            : "";
-          const msg = item.msg ?? JSON.stringify(raw);
-          issues.push(loc ? `${loc}: ${msg}` : msg);
-        } else {
-          issues.push(String(raw));
-        }
-      }
-    } else if (typeof err.details === "string" && err.details.trim()) {
-      issues.push(err.details.trim());
-    } else if (err.details && typeof err.details === "object") {
-      issues.push(JSON.stringify(err.details));
-    }
-    return {
-      message: `${err.message} (HTTP ${err.status})`,
-      issues,
-    };
-  }
-  if (err instanceof Error) {
-    return { message: err.message, issues: [] };
-  }
-  return { message: "Erro inesperado ao comunicar com o servidor.", issues: [] };
+function deriveInitialSalaryToggles(
+  profile: CandidateProfile,
+): Record<SalaryConditionalKey, boolean> {
+  const s = profile.salary;
+  return {
+    pj:
+      (s.contract_types ?? []).includes("PJ") ||
+      (s.pj_minimum !== null && s.pj_minimum !== undefined) ||
+      (s.pj_target !== null && s.pj_target !== undefined) ||
+      Boolean(s.has_active_cnpj) ||
+      Boolean(s.has_pj_experience),
+    usd:
+      (s.usd_minimum !== null && s.usd_minimum !== undefined) ||
+      (s.usd_target !== null && s.usd_target !== undefined),
+    eur:
+      (s.eur_minimum !== null && s.eur_minimum !== undefined) ||
+      (s.eur_target !== null && s.eur_target !== undefined),
+  };
 }
 
-function ToggleSwitch({
-  checked,
-  onChange,
-  label,
-  description,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  label: string;
-  description?: string;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-3 rounded-[var(--radius-control)] border border-hairline bg-canvas px-3 py-2.5 transition">
-      <div className="min-w-0">
-        <div className="flex items-center gap-1.5 text-xs font-medium text-ink-primary">
-          <span>{label}</span>
-        </div>
-        {description && (
-          <p className="mt-0.5 text-xs text-ink-muted">{description}</p>
-        )}
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        onClick={() => onChange(!checked)}
-        className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition ${
-          checked
-            ? "border-accent bg-accent"
-            : "border-hairline-strong bg-surface-2"
-        }`}
-      >
-        <span
-          className={`inline-block h-3.5 w-3.5 transform rounded-full shadow-xs transition ${
-            checked
-              ? "translate-x-4 bg-canvas"
-              : "translate-x-0.5 bg-ink-primary"
-          }`}
-        />
-      </button>
-    </div>
-  );
-}
-
-function ErrorAlert({
+function ProfileErrorAlert({
   error,
+  alertRef,
   onDismiss,
+  onNavigateTarget,
 }: {
   error: ParsedApiError;
+  alertRef: React.RefObject<HTMLDivElement | null>;
   onDismiss?: () => void;
+  onNavigateTarget?: (target: ProfileFieldTarget) => void;
 }) {
   return (
-    <div className="rounded-[var(--radius-card)] border border-status-err/40 bg-status-err/10 p-3 text-xs text-status-err">
+    <div
+      ref={alertRef}
+      role="alert"
+      className="rounded-[var(--radius-card)] border border-status-err/40 bg-status-err/10 p-3 text-xs text-status-err"
+    >
       <div className="flex items-start justify-between gap-2">
-        <div className="flex items-start gap-2">
+        <div className="flex min-w-0 items-start gap-2">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-status-err" />
           <div className="min-w-0">
             <p className="font-semibold text-ink-primary">{error.message}</p>
             {error.issues.length > 0 && (
-              <ul className="mt-1.5 list-disc space-y-1 pl-4 font-mono text-xs text-status-err">
+              <ul className="mt-1.5 space-y-1 font-mono text-xs text-status-err">
                 {error.issues.map((issue, idx) => (
                   <li key={idx} className="break-words">
-                    {issue}
+                    {issue.target && onNavigateTarget ? (
+                      <button
+                        type="button"
+                        onClick={() => onNavigateTarget(issue.target!)}
+                        className="inline-flex items-center gap-1 text-left underline decoration-status-err/50 underline-offset-2 transition hover:text-ink-primary"
+                      >
+                        <span>{issue.text}</span>
+                        <ArrowUpRight className="h-3 w-3 shrink-0" />
+                      </button>
+                    ) : (
+                      <span>{issue.text}</span>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -302,191 +251,144 @@ function ErrorAlert({
   );
 }
 
-function SuccessAlert({
-  message,
-  onDismiss,
-}: {
-  message: string;
-  onDismiss?: () => void;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-2 rounded-[var(--radius-card)] border border-status-ok/40 bg-status-ok/12 px-3 py-2 text-xs text-status-ok">
-      <div className="flex items-center gap-2">
-        <CheckCircle2 className="h-4 w-4 shrink-0 text-status-ok" />
-        <span>{message}</span>
-      </div>
-      {onDismiss && (
-        <button
-          type="button"
-          onClick={onDismiss}
-          className="text-status-ok hover:text-ink-primary"
-          aria-label="Fechar aviso"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
-      )}
-    </div>
-  );
-}
-
-function TagListInput({
-  label,
-  helper,
-  values,
-  placeholder,
-  onChange,
-  accent = "accent",
-}: {
-  label: string;
-  helper?: string;
-  values: string[];
-  placeholder: string;
-  onChange: (next: string[]) => void;
-  accent?: "accent" | "err";
-}) {
-  const [input, setInput] = useState("");
-
-  const addItems = () => {
-    const parts = input
-      .split(",")
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    if (parts.length === 0) return;
-    const existing = new Set(values.map((v) => v.toLowerCase()));
-    const next = [...values];
-    for (const part of parts) {
-      if (!existing.has(part.toLowerCase())) {
-        next.push(part);
-        existing.add(part.toLowerCase());
-      }
-    }
-    onChange(next);
-    setInput("");
-  };
-
-  const removeItem = (idx: number) => {
-    onChange(values.filter((_, i) => i !== idx));
-  };
-
-  const chipClass =
-    accent === "err"
-      ? "border-status-err/35 bg-status-err/12 text-status-err"
-      : "border-accent/35 bg-accent-subtle text-accent";
-
-  return (
-    <div>
-      <label className="block text-xs font-medium text-ink-secondary">
-        {label}
-      </label>
-      {helper && <p className="mt-0.5 text-xs text-ink-muted">{helper}</p>}
-      <div className="mt-1.5 flex gap-1.5">
-        <input
-          type="text"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              addItems();
-            }
-          }}
-          placeholder={placeholder}
-          className="min-w-0 flex-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
-        />
-        <button
-          type="button"
-          onClick={addItems}
-          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-primary transition hover:border-hairline-strong hover:bg-surface-3"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>Adicionar</span>
-        </button>
-      </div>
-      <div className="mt-2 flex flex-wrap gap-1.5">
-        {values.length === 0 ? (
-          <span className="text-xs text-ink-muted">Nenhum item adicionado.</span>
-        ) : (
-          values.map((item, idx) => (
-            <span
-              key={`${item}-${idx}`}
-              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium ${chipClass}`}
-            >
-              <span>{item}</span>
-              <button
-                type="button"
-                onClick={() => removeItem(idx)}
-                className="opacity-75 hover:opacity-100"
-                aria-label={`Remover ${item}`}
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </span>
-          ))
-        )}
-      </div>
-    </div>
-  );
-}
-
-export function ProfilePage() {
+export function ProfilePage({ onDirtyChange }: ProfilePageProps = {}) {
   const [profile, setProfile] = useState<CandidateProfile | null>(null);
   const [profileBaselineJson, setProfileBaselineJson] = useState<string>("");
   const [profileJsonText, setProfileJsonText] = useState<string>("");
   const [profileJsonError, setProfileJsonError] = useState<string | null>(null);
-  const [profileMode, setProfileMode] = useState<ProfileEditorMode>("form");
+  const [activeTab, setActiveTab] = useState<ProfileTabId>("identity");
+  const [sectionOpen, setSectionOpen] =
+    useState<Record<ProfileSectionKey, boolean>>(INITIAL_SECTION_OPEN);
+  const [salaryToggles, setSalaryToggles] = useState<
+    Record<SalaryConditionalKey, boolean>
+  >({ pj: false, usd: false, eur: false });
+
   const [profileMissing, setProfileMissing] = useState<boolean>(false);
   const [profileLoading, setProfileLoading] = useState<boolean>(true);
   const [profileSaving, setProfileSaving] = useState<boolean>(false);
   const [profileError, setProfileError] = useState<ParsedApiError | null>(null);
-  const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
-  const [showAiGenerator, setShowAiGenerator] = useState<boolean>(false);
+
+  const [showAiGeneratorModal, setShowAiGeneratorModal] =
+    useState<boolean>(false);
+  const [showReloadConfirm, setShowReloadConfirm] = useState<boolean>(false);
   const [aiDraftMeta, setAiDraftMeta] = useState<ExtractProfileResponse | null>(
     null,
   );
   const [reviewConfirmed, setReviewConfirmed] = useState<boolean>(false);
+  const [pendingFocusId, setPendingFocusId] = useState<string | null>(null);
 
-  const loadProfileData = useCallback(async (signal?: AbortSignal) => {
-    setProfileLoading(true);
-    setProfileError(null);
-    setProfileMissing(false);
-    try {
-      const data = await api.getProfile(signal);
-      if (signal?.aborted) return;
-      const normalized = normalizeProfile(data);
-      const formatted = JSON.stringify(normalized, null, 2);
-      setProfile(normalized);
-      setProfileJsonText(formatted);
-      setProfileBaselineJson(formatted);
-      setProfileJsonError(null);
-    } catch (err) {
-      if (signal?.aborted) return;
-      if (err instanceof ApiError && err.status === 404) {
-        setProfile(null);
-        setProfileJsonText("");
-        setProfileBaselineJson("");
-        setProfileMissing(true);
-        setProfileError(null);
-      } else {
-        setProfileError(parseApiError(err));
+  const errorAlertRef = useRef<HTMLDivElement | null>(null);
+
+  const loadProfileData = useCallback(
+    async (opts?: { signal?: AbortSignal; notifyOnSuccess?: boolean }) => {
+      const signal = opts?.signal;
+      setProfileLoading(true);
+      setProfileError(null);
+      setProfileMissing(false);
+      try {
+        const data = await api.getProfile(signal);
+        if (signal?.aborted) return;
+        const normalized = normalizeProfile(data);
+        const formatted = JSON.stringify(normalized, null, 2);
+        setProfile(normalized);
+        setProfileJsonText(formatted);
+        setProfileBaselineJson(formatted);
+        setProfileJsonError(null);
+        setSalaryToggles(deriveInitialSalaryToggles(normalized));
+        setAiDraftMeta(null);
+        setReviewConfirmed(false);
+        if (opts?.notifyOnSuccess) {
+          pushNotification({
+            category: "system",
+            kind: "info",
+            title: "Perfil recarregado",
+            body: "Dados atualizados a partir de data/perfil.json.",
+          });
+        }
+      } catch (err) {
+        if (signal?.aborted) return;
+        if (err instanceof ApiError && err.status === 404) {
+          setProfile(null);
+          setProfileJsonText("");
+          setProfileBaselineJson("");
+          setProfileMissing(true);
+          setProfileError(null);
+        } else {
+          setProfileError(parseProfileApiError(err));
+        }
+      } finally {
+        if (!signal?.aborted) {
+          setProfileLoading(false);
+        }
       }
-    } finally {
-      if (!signal?.aborted) {
-        setProfileLoading(false);
-      }
-    }
-  }, []);
+    },
+    [],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
-    void loadProfileData(controller.signal);
+    void loadProfileData({ signal: controller.signal });
     return () => controller.abort();
   }, [loadProfileData]);
+
+  // Close AI generator modal or reload confirmation on Esc
+  useEffect(() => {
+    if (!showAiGeneratorModal && !showReloadConfirm) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        if (showReloadConfirm) {
+          setShowReloadConfirm(false);
+        } else if (showAiGeneratorModal) {
+          setShowAiGeneratorModal(false);
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [showAiGeneratorModal, showReloadConfirm]);
+
+  // Auto-scroll validation errors into view
+  useEffect(() => {
+    if (!profileError) return;
+    const el = errorAlertRef.current;
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [profileError]);
+
+  // Execute deferred focus + scroll after tab/section state settles
+  useEffect(() => {
+    if (!pendingFocusId) return;
+    const targetId = pendingFocusId;
+    const timer = window.setTimeout(() => {
+      focusAndScrollProfileField(targetId);
+      setPendingFocusId((current) => (current === targetId ? null : current));
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [pendingFocusId, activeTab, sectionOpen, salaryToggles]);
 
   const profileIsDirty = useMemo(() => {
     if (!profile && !profileJsonText) return false;
     if (profileMissing || aiDraftMeta !== null) return true;
     return profileJsonText.trim() !== profileBaselineJson.trim();
-  }, [profile, profileJsonText, profileBaselineJson, profileMissing, aiDraftMeta]);
+  }, [
+    profile,
+    profileJsonText,
+    profileBaselineJson,
+    profileMissing,
+    aiDraftMeta,
+  ]);
+
+  // Notify parent App.tsx global navigation guard
+  useEffect(() => {
+    onDirtyChange?.(profileIsDirty);
+  }, [onDirtyChange, profileIsDirty]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   const essentialChecks = useMemo(
     () => (profile ? evaluateEssentialProfileFields(profile) : []),
@@ -500,22 +402,116 @@ export function ProfilePage() {
   const saveBlockedByReview =
     isReviewGated && (hasMissingEssentials || !reviewConfirmed);
 
+  // Per-tab pending review badges (when AI draft is active)
+  const pendingReviewByTab = useMemo(() => {
+    const counts: Record<ProfileTabId, number> = {
+      identity: 0,
+      career: 0,
+      salary: 0,
+      diversity: 0,
+      rules: 0,
+      json: 0,
+    };
+    if (!isReviewGated || !profile) return counts;
+    for (const check of essentialChecks) {
+      if (!check.ok) {
+        const target = resolveEssentialCheckTarget(check.id, profile);
+        counts[target.tab] += 1;
+      }
+    }
+    return counts;
+  }, [isReviewGated, essentialChecks, profile]);
+
+  // Per-tab Pydantic validation errors + field highlight set
+  const { errorCountByTab, errorFields } = useMemo(() => {
+    const counts: Record<ProfileTabId, number> = {
+      identity: 0,
+      career: 0,
+      salary: 0,
+      diversity: 0,
+      rules: 0,
+      json: 0,
+    };
+    const fields = new Set<string>();
+    if (profileError) {
+      for (const issue of profileError.issues) {
+        if (issue.target) {
+          counts[issue.target.tab] += 1;
+          if (issue.target.elementId) {
+            fields.add(issue.target.elementId);
+          }
+        }
+      }
+    }
+    if (profileJsonError) {
+      counts.json += 1;
+    }
+    return { errorCountByTab: counts, errorFields: fields };
+  }, [profileError, profileJsonError]);
+
+  const navigateToTarget = useCallback((target: ProfileFieldTarget) => {
+    setActiveTab(target.tab);
+    if (target.section) {
+      setSectionOpen((prev) => ({ ...prev, [target.section!]: true }));
+    }
+    if (target.salaryToggle) {
+      setSalaryToggles((prev) => ({ ...prev, [target.salaryToggle!]: true }));
+    }
+    if (target.elementId) {
+      setPendingFocusId(target.elementId);
+    }
+  }, []);
+
+  const handleSelectChecklistField = useCallback(
+    (checkId: string) => {
+      const target = resolveEssentialCheckTarget(checkId, profile);
+      navigateToTarget(target);
+    },
+    [profile, navigateToTarget],
+  );
+
+  const handleSectionOpenChange = useCallback(
+    (key: ProfileSectionKey, open: boolean) => {
+      setSectionOpen((prev) => ({ ...prev, [key]: open }));
+    },
+    [],
+  );
+
+  const handleSalaryToggleChange = useCallback(
+    (key: SalaryConditionalKey, next: boolean) => {
+      setSalaryToggles((prev) => ({ ...prev, [key]: next }));
+    },
+    [],
+  );
+
   const handleDraftGenerated = useCallback((result: ExtractProfileResponse) => {
     const normalized = normalizeProfile(result.draft_profile);
     setProfile(normalized);
     setProfileJsonText(JSON.stringify(normalized, null, 2));
     setProfileJsonError(null);
     setProfileError(null);
-    setProfileSuccess(null);
-    setProfileMode("form");
+    setActiveTab("identity");
+    setSalaryToggles(deriveInitialSalaryToggles(normalized));
     setAiDraftMeta(result);
     setReviewConfirmed(false);
-    setShowAiGenerator(false);
+    setShowAiGeneratorModal(false);
+
+    const pendingCount = evaluateEssentialProfileFields(normalized).filter(
+      (c) => !c.ok,
+    ).length;
+    pushNotification({
+      category: "system",
+      kind: "success",
+      title: "Rascunho gerado por IA aplicado",
+      body:
+        pendingCount > 0
+          ? `${pendingCount} campo(s) essencial(is) pendente(s) de revisão antes de salvar.`
+          : "Revise os dados e confirme na barra inferior para salvar.",
+    });
   }, []);
 
   const updateProfile = useCallback(
     (updater: (prev: CandidateProfile) => CandidateProfile) => {
-      setProfileSuccess(null);
       setProfile((prev) => {
         if (!prev) return prev;
         const next = updater(prev);
@@ -535,21 +531,24 @@ export function ProfilePage() {
     setProfileJsonText(JSON.stringify(cloned, null, 2));
     setProfileJsonError(null);
     setProfileError(null);
-    setProfileSuccess(null);
+    setSalaryToggles(deriveInitialSalaryToggles(cloned));
+    setActiveTab("identity");
   };
 
   const handleJsonChange = (text: string) => {
     setProfileJsonText(text);
-    setProfileSuccess(null);
     try {
       const parsed = JSON.parse(text) as unknown;
       if (!isRecord(parsed)) {
-        setProfileJsonError("O JSON raiz deve ser um objeto CandidateProfile.");
+        setProfileJsonError("O JSON raiz deve ser um objeto de perfil válido.");
         return;
       }
       setProfileJsonError(null);
       if (getMissingProfileSections(parsed).length === 0) {
-        setProfile(normalizeProfile(parsed as unknown as CandidateProfile));
+        const normalized = normalizeProfile(
+          parsed as unknown as CandidateProfile,
+        );
+        setProfile(normalized);
       }
     } catch (err) {
       setProfileJsonError(
@@ -563,6 +562,11 @@ export function ProfilePage() {
       const parsed = JSON.parse(profileJsonText) as unknown;
       setProfileJsonText(JSON.stringify(parsed, null, 2));
       setProfileJsonError(null);
+      pushNotification({
+        category: "system",
+        kind: "info",
+        title: "JSON formatado",
+      });
     } catch (err) {
       setProfileJsonError(
         err instanceof Error
@@ -572,8 +576,8 @@ export function ProfilePage() {
     }
   };
 
-  const handleSwitchProfileMode = (nextMode: ProfileEditorMode) => {
-    if (nextMode === "form") {
+  const handleSelectTab = (nextTab: ProfileTabId) => {
+    if (activeTab === "json" && nextTab !== "json") {
       if (profileJsonError) return;
       try {
         const parsed = JSON.parse(profileJsonText) as unknown;
@@ -581,31 +585,42 @@ export function ProfilePage() {
         if (missing.length > 0) {
           setProfileError({
             message:
-              "Não é possível abrir o Formulário Rápido enquanto seções obrigatórias estiverem ausentes no JSON.",
-            issues: missing.map((sec) => `Seção ausente ou inválida: ${sec}`),
+              "Não é possível alternar para as abas do formulário enquanto seções obrigatórias estiverem ausentes no JSON.",
+            issues: missing.map((sec) => ({
+              text: `Seção ausente ou inválida: ${sec}`,
+              loc: [sec],
+            })),
           });
           return;
         }
-        setProfile(normalizeProfile(parsed as CandidateProfile));
+        const normalized = normalizeProfile(parsed as CandidateProfile);
+        setProfile(normalized);
+        setSalaryToggles((prev) => {
+          const derived = deriveInitialSalaryToggles(normalized);
+          return {
+            pj: prev.pj || derived.pj,
+            usd: prev.usd || derived.usd,
+            eur: prev.eur || derived.eur,
+          };
+        });
         setProfileError(null);
       } catch {
         return;
       }
     }
-    if (nextMode === "json" && profile) {
+    if (nextTab === "json" && profile) {
       setProfileJsonText(JSON.stringify(profile, null, 2));
       setProfileJsonError(null);
     }
-    setProfileMode(nextMode);
+    setActiveTab(nextTab);
   };
 
   const handleSaveProfile = async () => {
     if (saveBlockedByReview) return;
     setProfileError(null);
-    setProfileSuccess(null);
 
     let payload: CandidateProfile;
-    if (profileMode === "json") {
+    if (activeTab === "json") {
       try {
         const parsed = JSON.parse(profileJsonText) as unknown;
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -619,7 +634,12 @@ export function ProfilePage() {
       } catch (err) {
         setProfileError({
           message: "Erro de sintaxe JSON antes de enviar.",
-          issues: [err instanceof Error ? err.message : String(err)],
+          issues: [
+            {
+              text: err instanceof Error ? err.message : String(err),
+              loc: [],
+            },
+          ],
         });
         return;
       }
@@ -641,13 +661,16 @@ export function ProfilePage() {
       setProfileJsonError(null);
       setAiDraftMeta(null);
       setReviewConfirmed(false);
-      setProfileSuccess(
-        hadExistingProfile
-          ? "Perfil validado e salvo com sucesso em data/perfil.json (backup automático preservado em data/backups/)."
-          : "Perfil validado e salvo com sucesso em data/perfil.json.",
-      );
+      pushNotification({
+        category: "system",
+        kind: "success",
+        title: "Perfil salvo com sucesso",
+        body: hadExistingProfile
+          ? "Validado e salvo em data/perfil.json (backup automático preservado em data/backups/)."
+          : "Validado e salvo em data/perfil.json.",
+      });
     } catch (err) {
-      setProfileError(parseApiError(err));
+      setProfileError(parseProfileApiError(err));
     } finally {
       setProfileSaving(false);
     }
@@ -669,161 +692,149 @@ export function ProfilePage() {
       );
       setProfile(parsed);
       setProfileJsonText(profileBaselineJson);
+      setSalaryToggles(deriveInitialSalaryToggles(parsed));
       setProfileJsonError(null);
       setProfileError(null);
-      setProfileSuccess(null);
+      pushNotification({
+        category: "system",
+        kind: "info",
+        title: "Alterações descartadas",
+        body: "O perfil voltou à última versão salva.",
+      });
     } catch {
-      void loadProfileData();
+      void loadProfileData({ notifyOnSuccess: true });
     }
   };
 
-  const nullableStr = (val: string): string | null =>
-    val.trim() === "" ? null : val;
-
-  const nullableNum = (val: string): number | null => {
-    const trimmed = val.trim();
-    if (!trimmed) return null;
-    const n = Number(trimmed);
-    return Number.isNaN(n) ? null : n;
+  const handleReloadClick = () => {
+    if (profileIsDirty) {
+      setShowReloadConfirm(true);
+      return;
+    }
+    void loadProfileData({ notifyOnSuccess: true });
   };
 
-  const toggleContractType = (ct: ContractType) => {
-    updateProfile((prev) => {
-      const current = prev.salary.contract_types ?? [];
-      const exists = current.includes(ct);
-      const next = exists
-        ? current.filter((item) => item !== ct)
-        : [...current, ct];
-      return {
-        ...prev,
-        salary: {
-          ...prev.salary,
-          contract_types: next,
-        },
-      };
-    });
+  const handleConfirmReload = () => {
+    setShowReloadConfirm(false);
+    void loadProfileData({ notifyOnSuccess: true });
   };
 
-  const toggleWorkModel = (wm: WorkModel) => {
-    updateProfile((prev) => {
-      const current = prev.location.work_models ?? [];
-      const exists = current.includes(wm);
-      const next = exists
-        ? current.filter((item) => item !== wm)
-        : [...current, wm];
-      return {
-        ...prev,
-        location: {
-          ...prev.location,
-          work_models: next,
-        },
-      };
-    });
-  };
-
-  const inputBaseClass = () =>
-    "w-full rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted transition focus:border-accent focus:outline-none";
+  const pendingTotal = useMemo(
+    () =>
+      isReviewGated ? essentialChecks.filter((item) => !item.ok).length : 0,
+    [isReviewGated, essentialChecks],
+  );
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-canvas text-ink-primary">
+      {/* Compact Page Action Bar + Sub-tabs (no redundant H1/H2 repeating TopBar) */}
+      <div className="shrink-0 border-b border-hairline bg-surface-1/70 px-5 pt-2.5">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3">
+          {profile ? (
+            <div
+              role="tablist"
+              aria-label="Seções do perfil"
+              className="-mb-px flex items-center gap-4 overflow-x-auto"
+            >
+              {PROFILE_TABS.map((tab) => {
+                const selected = activeTab === tab.id;
+                const pendingCount = pendingReviewByTab[tab.id];
+                const errCount = errorCountByTab[tab.id];
+                const disabled =
+                  activeTab === "json" &&
+                  tab.id !== "json" &&
+                  Boolean(profileJsonError);
+
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    id={`profile-tab-${tab.id}`}
+                    aria-selected={selected}
+                    aria-controls={`profile-tabpanel-${tab.id}`}
+                    disabled={disabled}
+                    title={
+                      disabled
+                        ? "Corrija o erro de sintaxe JSON antes de alternar para outra aba"
+                        : undefined
+                    }
+                    onClick={() => handleSelectTab(tab.id)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 pb-2.5 pt-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                      selected
+                        ? "border-accent text-ink-primary"
+                        : "border-transparent text-ink-secondary hover:text-ink-primary"
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    {errCount > 0 && (
+                      <span
+                        aria-label={`${errCount} erro(s) de validação`}
+                        className="rounded-full bg-status-err/15 px-1.5 py-0.5 font-mono text-[0.625rem] font-semibold leading-none text-status-err"
+                      >
+                        {errCount}
+                      </span>
+                    )}
+                    {errCount === 0 && pendingCount > 0 && (
+                      <span
+                        aria-label={`${pendingCount} pendência(s) de revisão`}
+                        className="rounded-full bg-status-warn/18 px-1.5 py-0.5 font-mono text-[0.625rem] font-semibold leading-none text-status-warn"
+                      >
+                        {pendingCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="pb-2.5 text-xs text-ink-muted">
+              <code className="font-mono text-ink-secondary">
+                data/perfil.json
+              </code>
+            </div>
+          )}
+
+          <div className="flex shrink-0 items-center gap-2 pb-2">
+            <button
+              type="button"
+              onClick={() => setShowAiGeneratorModal(true)}
+              disabled={profileLoading || profileSaving}
+              className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-accent/50 bg-surface-1 px-2.5 py-1.5 text-xs font-medium text-accent transition hover:bg-accent-subtle/60 disabled:opacity-50"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Gerar / atualizar com IA</span>
+              {isReviewGated && (
+                <span className="rounded-full bg-status-warn/20 px-1.5 py-0.5 font-mono text-[0.625rem] font-semibold leading-none text-status-warn">
+                  {pendingTotal > 0 ? `${pendingTotal} pend.` : "rascunho"}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleReloadClick}
+              disabled={profileLoading || profileSaving}
+              className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:border-hairline-strong hover:text-ink-primary disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${profileLoading ? "animate-spin" : ""}`}
+              />
+              <span>Recarregar</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Scrollable Content */}
       <div className="min-h-0 flex-1 overflow-y-auto p-5">
         <div className="mx-auto max-w-5xl space-y-5 pb-6">
-          {/* Header + Mode Switch */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-semibold text-ink-primary">
-                Perfil do Candidato (<code>data/perfil.json</code>)
-              </h2>
-              <p className="text-xs text-ink-muted">
-                Fonte de verdade para triagem, geração de CV e preenchimento de
-                formulários.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowAiGenerator((prev) => !prev)}
-                disabled={profileLoading || profileSaving}
-                className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
-                  showAiGenerator
-                    ? "border-accent bg-accent-subtle text-ink-primary"
-                    : "border-accent/50 bg-surface-1 text-accent hover:bg-accent-subtle/50"
-                }`}
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>
-                  {showAiGenerator ? "Ocultar gerador IA" : "Gerar perfil com IA"}
-                </span>
-              </button>
-
-              {profile && (
-                <div className="inline-flex rounded-[var(--radius-control)] border border-hairline bg-surface-1 p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchProfileMode("form")}
-                    disabled={Boolean(profileJsonError)}
-                    title={
-                      profileJsonError
-                        ? "Corrija o erro de sintaxe JSON antes de alternar para o formulário"
-                        : "Editar campos principais no formulário"
-                    }
-                    className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${
-                      profileMode === "form"
-                        ? "bg-surface-2 text-ink-primary"
-                        : "text-ink-secondary hover:text-ink-primary"
-                    }`}
-                  >
-                    <Sliders className="h-3.5 w-3.5" />
-                    <span>Formulário Completo</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchProfileMode("json")}
-                    className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium transition ${
-                      profileMode === "json"
-                        ? "bg-surface-2 text-ink-primary"
-                        : "text-ink-secondary hover:text-ink-primary"
-                    }`}
-                  >
-                    <Code2 className="h-3.5 w-3.5" />
-                    <span>Editor JSON Completo</span>
-                  </button>
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={() => void loadProfileData()}
-                disabled={profileLoading || profileSaving}
-                className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:border-hairline-strong hover:text-ink-primary disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${profileLoading ? "animate-spin" : ""}`}
-                />
-                <span>Recarregar</span>
-              </button>
-            </div>
-          </div>
-
           {profileError && (
-            <ErrorAlert
+            <ProfileErrorAlert
               error={profileError}
+              alertRef={errorAlertRef}
               onDismiss={() => setProfileError(null)}
-            />
-          )}
-          {profileSuccess && (
-            <SuccessAlert
-              message={profileSuccess}
-              onDismiss={() => setProfileSuccess(null)}
-            />
-          )}
-
-          {showAiGenerator && (
-            <ProfileAiGeneratorPanel
-              hasExistingProfile={!profileMissing && Boolean(profileBaselineJson)}
-              onDraftGenerated={handleDraftGenerated}
-              onClose={() => setShowAiGenerator(false)}
+              onNavigateTarget={navigateToTarget}
             />
           )}
 
@@ -846,13 +857,13 @@ export function ProfilePage() {
               </h3>
               <p className="mx-auto mt-1 max-w-md text-xs text-ink-muted">
                 {profileMissing
-                  ? "Crie um perfil inicial baseado no schema CandidateProfile v2, preencha seus dados e salve para gravar em data/perfil.json."
+                  ? "Gere um rascunho automático a partir do seu Currículo Master com IA ou crie um perfil inicial para preencher manualmente."
                   : "Corrija o arquivo existente ou inicialize um novo modelo para sobrescrever após validação."}
               </p>
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowAiGenerator(true)}
+                  onClick={() => setShowAiGeneratorModal(true)}
                   className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-accent px-3.5 py-2 text-xs font-semibold text-canvas transition hover:bg-accent/90"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
@@ -874,1367 +885,249 @@ export function ProfilePage() {
                 <ProfileReviewChecklist
                   draftMeta={aiDraftMeta}
                   checks={essentialChecks}
-                  confirmed={reviewConfirmed}
-                  onConfirmedChange={setReviewConfirmed}
-                  onRegenerateClick={() => setShowAiGenerator(true)}
+                  onRegenerateClick={() => setShowAiGeneratorModal(true)}
+                  onSelectField={handleSelectChecklistField}
                 />
               )}
 
               {profileMissing && !aiDraftMeta && (
-                <div className="rounded-[var(--radius-card)] border border-status-warn/40 bg-status-warn/10 px-3.5 py-2.5 text-xs text-status-warn">
-                  Modo rascunho: o arquivo <code>data/perfil.json</code> será
-                  criado ao clicar em <strong>Salvar perfil</strong>.
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-card)] border border-status-warn/40 bg-status-warn/10 px-3.5 py-2.5 text-xs text-status-warn">
+                  <span>
+                    Modo rascunho: o arquivo <code>data/perfil.json</code> será
+                    criado ao clicar em <strong>Salvar perfil</strong>.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAiGeneratorModal(true)}
+                    className="inline-flex items-center gap-1 font-semibold underline underline-offset-2 hover:text-ink-primary"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    <span>Preencher com IA</span>
+                  </button>
                 </div>
               )}
 
-              {/* MODE A: Formulário Completo */}
-              {profileMode === "form" && (
-                <div className="space-y-5">
-                  {/* Dados Pessoais */}
-                  <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
-                    <h3 className="mb-3.5 border-b border-hairline pb-2 text-xs font-semibold uppercase tracking-wider text-ink-primary">
-                      Dados Pessoais (personal)
-                    </h3>
-                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-                      <div className="sm:col-span-2">
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          Nome completo *
-                        </label>
-                        <input
-                          type="text"
-                          value={profile.personal.full_name}
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              personal: {
-                                ...p.personal,
-                                full_name: e.target.value,
-                              },
-                            }))
-                          }
-                          className={`mt-1 ${inputBaseClass()}`}
-                        />
-                      </div>
+              {/* Active Tab Panel */}
+              <div
+                role="tabpanel"
+                id={`profile-tabpanel-${activeTab}`}
+                aria-labelledby={`profile-tab-${activeTab}`}
+              >
+                {activeTab === "identity" && (
+                  <ProfileIdentityTab
+                    profile={profile}
+                    updateProfile={updateProfile}
+                    sectionOpen={sectionOpen}
+                    onSectionOpenChange={handleSectionOpenChange}
+                    errorFields={errorFields}
+                  />
+                )}
 
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          Nome preferido
-                        </label>
-                        <input
-                          type="text"
-                          value={profile.personal.preferred_name ?? ""}
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              personal: {
-                                ...p.personal,
-                                preferred_name: nullableStr(e.target.value),
-                              },
-                            }))
-                          }
-                          className={`mt-1 ${inputBaseClass()}`}
-                        />
-                      </div>
+                {activeTab === "career" && (
+                  <ProfileCareerTab
+                    profile={profile}
+                    updateProfile={updateProfile}
+                    sectionOpen={sectionOpen}
+                    onSectionOpenChange={handleSectionOpenChange}
+                    onFocusElement={setPendingFocusId}
+                    errorFields={errorFields}
+                  />
+                )}
 
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          E-mail *
-                        </label>
-                        <input
-                          type="email"
-                          value={profile.personal.email}
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              personal: { ...p.personal, email: e.target.value },
-                            }))
-                          }
-                          className={`mt-1 ${inputBaseClass()}`}
-                        />
-                      </div>
+                {activeTab === "salary" && (
+                  <ProfileSalaryTab
+                    profile={profile}
+                    updateProfile={updateProfile}
+                    salaryToggles={salaryToggles}
+                    onSalaryToggleChange={handleSalaryToggleChange}
+                    sectionOpen={sectionOpen}
+                    onSectionOpenChange={handleSectionOpenChange}
+                    errorFields={errorFields}
+                  />
+                )}
 
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          Telefone (E.164) *
-                        </label>
-                        <input
-                          type="text"
-                          value={profile.personal.phone}
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              personal: { ...p.personal, phone: e.target.value },
-                            }))
-                          }
-                          placeholder="+5511999999999"
-                          className={`mt-1 font-mono ${inputBaseClass()}`}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          Data de nascimento (YYYY-MM-DD)
-                        </label>
-                        <IsoDateInput
-                          ariaLabel="Data de nascimento (YYYY-MM-DD)"
-                          value={profile.personal.date_of_birth ?? ""}
-                          onChange={(val) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              personal: {
-                                ...p.personal,
-                                date_of_birth: val,
-                              },
-                            }))
-                          }
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          Cidade *
-                        </label>
-                        <input
-                          type="text"
-                          value={profile.personal.city}
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              personal: { ...p.personal, city: e.target.value },
-                            }))
-                          }
-                          className={`mt-1 ${inputBaseClass()}`}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          Estado *
-                        </label>
-                        <input
-                          type="text"
-                          value={profile.personal.state}
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              personal: { ...p.personal, state: e.target.value },
-                            }))
-                          }
-                          placeholder="SP"
-                          className={`mt-1 ${inputBaseClass()}`}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          País *
-                        </label>
-                        <input
-                          type="text"
-                          value={profile.personal.country}
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              personal: {
-                                ...p.personal,
-                                country: e.target.value,
-                              },
-                            }))
-                          }
-                          className={`mt-1 ${inputBaseClass()}`}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          CEP *
-                        </label>
-                        <input
-                          type="text"
-                          value={profile.personal.zip_code}
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              personal: {
-                                ...p.personal,
-                                zip_code: e.target.value,
-                              },
-                            }))
-                          }
-                          className={`mt-1 font-mono ${inputBaseClass()}`}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          Nacionalidade
-                        </label>
-                        <input
-                          type="text"
-                          value={profile.personal.nationality ?? ""}
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              personal: {
-                                ...p.personal,
-                                nationality: nullableStr(e.target.value),
-                              },
-                            }))
-                          }
-                          className={`mt-1 ${inputBaseClass()}`}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          Pronomes
-                        </label>
-                        <input
-                          type="text"
-                          value={profile.personal.pronouns ?? ""}
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              personal: {
-                                ...p.personal,
-                                pronouns: nullableStr(e.target.value),
-                              },
-                            }))
-                          }
-                          className={`mt-1 ${inputBaseClass()}`}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          CPF
-                        </label>
-                        <input
-                          type="text"
-                          value={profile.personal.cpf ?? ""}
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              personal: {
-                                ...p.personal,
-                                cpf: nullableStr(e.target.value),
-                              },
-                            }))
-                          }
-                          placeholder="000.000.000-00"
-                          className={`mt-1 font-mono ${inputBaseClass()}`}
-                        />
-                      </div>
-
-                      <div className="sm:col-span-2">
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          Documento de ID adicional (RG / Passaporte / National ID)
-                        </label>
-                        <input
-                          type="text"
-                          value={profile.personal.national_id ?? ""}
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              personal: {
-                                ...p.personal,
-                                national_id: nullableStr(e.target.value),
-                              },
-                            }))
-                          }
-                          placeholder="Opcional — usado se o formulário pedir outro documento além do CPF"
-                          className={`mt-1 font-mono ${inputBaseClass()}`}
-                        />
-                      </div>
-                    </div>
-                  </section>
-
-                  {/* Links Profissionais */}
-                  <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
-                    <h3 className="mb-3.5 border-b border-hairline pb-2 text-xs font-semibold uppercase tracking-wider text-ink-primary">
-                      Links Profissionais (links)
-                    </h3>
-                    <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          GitHub
-                        </label>
-                        <input
-                          type="url"
-                          value={profile.links.github ?? ""}
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              links: {
-                                ...p.links,
-                                github: nullableStr(e.target.value),
-                              },
-                            }))
-                          }
-                          placeholder="https://github.com/usuario"
-                          className={`mt-1 font-mono ${inputBaseClass()}`}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          LinkedIn
-                        </label>
-                        <input
-                          type="url"
-                          value={profile.links.linkedin ?? ""}
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              links: {
-                                ...p.links,
-                                linkedin: nullableStr(e.target.value),
-                              },
-                            }))
-                          }
-                          placeholder="https://linkedin.com/in/usuario"
-                          className={`mt-1 font-mono ${inputBaseClass()}`}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          Portfólio
-                        </label>
-                        <input
-                          type="url"
-                          value={profile.links.portfolio ?? ""}
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              links: {
-                                ...p.links,
-                                portfolio: nullableStr(e.target.value),
-                              },
-                            }))
-                          }
-                          placeholder="https://seusite.dev"
-                          className={`mt-1 font-mono ${inputBaseClass()}`}
-                        />
-                      </div>
-                    </div>
-                  </section>
-
-                  {/* Stack & Senioridade Alvo */}
-                  <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
-                    <h3 className="mb-3.5 border-b border-hairline pb-2 text-xs font-semibold uppercase tracking-wider text-ink-primary">
-                      Carreira &amp; Stack Principal (tech_stack &amp;
-                      target_seniority)
-                    </h3>
-                    <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          Cargo principal (primary_role) *
-                        </label>
-                        <input
-                          type="text"
-                          value={profile.tech_stack.primary_role}
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              tech_stack: {
-                                ...p.tech_stack,
-                                primary_role: e.target.value,
-                              },
-                            }))
-                          }
-                          placeholder="Backend Engineer"
-                          className={`mt-1 ${inputBaseClass()}`}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          Senioridade atual (seniority)
-                        </label>
-                        <Select
-                          value={profile.tech_stack.seniority}
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              tech_stack: {
-                                ...p.tech_stack,
-                                seniority: e.target.value as SeniorityLevel,
-                              },
-                            }))
-                          }
-                          className={`mt-1 ${inputBaseClass()}`}
-                        >
-                          {SENIORITY_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </Select>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          Anos totais de experiência
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          max={60}
-                          step="0.5"
-                          value={profile.tech_stack.total_years_of_experience}
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              tech_stack: {
-                                ...p.tech_stack,
-                                total_years_of_experience:
-                                  Number(e.target.value) || 0,
-                              },
-                            }))
-                          }
-                          className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
-                        />
-                      </div>
-
-                      <div className="md:col-span-3">
-                        <TagListInput
-                          label="Senioridades alvo (target_seniority)"
-                          helper="Níveis aceitos na triagem (ex.: Junior, Pleno, Mid-Level)."
-                          values={profile.target_seniority}
-                          placeholder="Digite e pressione Enter (ex.: Pleno)"
-                          onChange={(next) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              target_seniority: next,
-                            }))
-                          }
-                        />
-                      </div>
-                    </div>
-                  </section>
-
-                  {/* Pretensão Salarial & Localização */}
-                  <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-                    {/* Salary */}
-                    <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
-                      <h3 className="mb-3.5 border-b border-hairline pb-2 text-xs font-semibold uppercase tracking-wider text-ink-primary">
-                        Pretensão Salarial (salary)
-                      </h3>
-                      <div className="grid grid-cols-2 gap-3.5">
-                        <div>
-                          <label className="block text-xs font-medium text-ink-secondary">
-                            Moeda (ISO 3 letras)
-                          </label>
-                          <input
-                            type="text"
-                            maxLength={3}
-                            value={profile.salary.currency}
-                            onChange={(e) =>
-                              updateProfile((p) => ({
-                                ...p,
-                                salary: {
-                                  ...p.salary,
-                                  currency: e.target.value.toUpperCase(),
-                                },
-                              }))
-                            }
-                            className={`mt-1 font-mono ${inputBaseClass()}`}
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-medium text-ink-secondary">
-                            Período
-                          </label>
-                          <Select
-                            value={profile.salary.period}
-                            onChange={(e) =>
-                              updateProfile((p) => ({
-                                ...p,
-                                salary: {
-                                  ...p.salary,
-                                  period: e.target.value as
-                                    | "monthly"
-                                    | "yearly"
-                                    | "hourly",
-                                },
-                              }))
-                            }
-                            className={`mt-1 ${inputBaseClass()}`}
-                          >
-                            <option value="monthly">Mensal (monthly)</option>
-                            <option value="yearly">Anual (yearly)</option>
-                            <option value="hourly">Por hora (hourly)</option>
-                          </Select>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-medium text-ink-secondary">
-                            Mínimo (CLT)
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            step="100"
-                            value={profile.salary.minimum ?? ""}
-                            onChange={(e) =>
-                              updateProfile((p) => ({
-                                ...p,
-                                salary: {
-                                  ...p.salary,
-                                  minimum: nullableNum(e.target.value),
-                                },
-                              }))
-                            }
-                            placeholder="Opcional"
-                            className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-medium text-ink-secondary">
-                            Alvo (CLT)
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            step="100"
-                            value={profile.salary.target ?? ""}
-                            onChange={(e) =>
-                              updateProfile((p) => ({
-                                ...p,
-                                salary: {
-                                  ...p.salary,
-                                  target: nullableNum(e.target.value),
-                                },
-                              }))
-                            }
-                            placeholder="Opcional"
-                            className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-medium text-ink-secondary">
-                            Mínimo (PJ)
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            step="100"
-                            value={profile.salary.pj_minimum ?? ""}
-                            onChange={(e) =>
-                              updateProfile((p) => ({
-                                ...p,
-                                salary: {
-                                  ...p.salary,
-                                  pj_minimum: nullableNum(e.target.value),
-                                },
-                              }))
-                            }
-                            placeholder="3000"
-                            className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-medium text-ink-secondary">
-                            Alvo (PJ)
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            step="100"
-                            value={profile.salary.pj_target ?? ""}
-                            onChange={(e) =>
-                              updateProfile((p) => ({
-                                ...p,
-                                salary: {
-                                  ...p.salary,
-                                  pj_target: nullableNum(e.target.value),
-                                },
-                              }))
-                            }
-                            placeholder="4500"
-                            className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
-                          />
-                        </div>
-
-                        <div className="col-span-2 border-t border-hairline pt-3">
-                          <span className="block text-xs font-semibold uppercase tracking-wider text-ink-secondary">
-                            Valores em Dólar (USD) &amp; Câmbio
-                          </span>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-medium text-ink-secondary">
-                            USD Mínimo (usd_minimum)
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            step="50"
-                            value={profile.salary.usd_minimum ?? ""}
-                            onChange={(e) =>
-                              updateProfile((p) => ({
-                                ...p,
-                                salary: {
-                                  ...p.salary,
-                                  usd_minimum: nullableNum(e.target.value),
-                                },
-                              }))
-                            }
-                            placeholder="450"
-                            className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-medium text-ink-secondary">
-                            USD Alvo (usd_target)
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            step="50"
-                            value={profile.salary.usd_target ?? ""}
-                            onChange={(e) =>
-                              updateProfile((p) => ({
-                                ...p,
-                                salary: {
-                                  ...p.salary,
-                                  usd_target: nullableNum(e.target.value),
-                                },
-                              }))
-                            }
-                            placeholder="550"
-                            className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-medium text-ink-secondary">
-                            Período USD (usd_period)
-                          </label>
-                          <Select
-                            value={profile.salary.usd_period ?? "monthly"}
-                            onChange={(e) =>
-                              updateProfile((p) => ({
-                                ...p,
-                                salary: {
-                                  ...p.salary,
-                                  usd_period: e.target.value as
-                                    | "monthly"
-                                    | "yearly"
-                                    | "hourly",
-                                },
-                              }))
-                            }
-                            className={`mt-1 ${inputBaseClass()}`}
-                          >
-                            <option value="monthly">Mensal (monthly)</option>
-                            <option value="yearly">Anual (yearly)</option>
-                            <option value="hourly">Por hora (hourly)</option>
-                          </Select>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-medium text-ink-secondary">
-                            Taxa USD/BRL (fallback)
-                          </label>
-                          <input
-                            type="number"
-                            min={0.1}
-                            step="0.1"
-                            value={profile.salary.usd_brl_rate ?? ""}
-                            onChange={(e) =>
-                              updateProfile((p) => ({
-                                ...p,
-                                salary: {
-                                  ...p.salary,
-                                  usd_brl_rate: nullableNum(e.target.value),
-                                },
-                              }))
-                            }
-                            placeholder="5.5"
-                            className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
-                          />
-                        </div>
-
-                        <div className="col-span-2 border-t border-hairline pt-3">
-                          <span className="block text-xs font-semibold uppercase tracking-wider text-ink-secondary">
-                            Valores em Euro (EUR) &amp; Câmbio
-                          </span>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-medium text-ink-secondary">
-                            EUR Mínimo (eur_minimum)
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            step="50"
-                            value={profile.salary.eur_minimum ?? ""}
-                            onChange={(e) =>
-                              updateProfile((p) => ({
-                                ...p,
-                                salary: {
-                                  ...p.salary,
-                                  eur_minimum: nullableNum(e.target.value),
-                                },
-                              }))
-                            }
-                            placeholder="450"
-                            className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-medium text-ink-secondary">
-                            EUR Alvo (eur_target)
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            step="50"
-                            value={profile.salary.eur_target ?? ""}
-                            onChange={(e) =>
-                              updateProfile((p) => ({
-                                ...p,
-                                salary: {
-                                  ...p.salary,
-                                  eur_target: nullableNum(e.target.value),
-                                },
-                              }))
-                            }
-                            placeholder="550"
-                            className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-medium text-ink-secondary">
-                            Período EUR (eur_period)
-                          </label>
-                          <Select
-                            value={profile.salary.eur_period ?? "monthly"}
-                            onChange={(e) =>
-                              updateProfile((p) => ({
-                                ...p,
-                                salary: {
-                                  ...p.salary,
-                                  eur_period: e.target.value as
-                                    | "monthly"
-                                    | "yearly"
-                                    | "hourly",
-                                },
-                              }))
-                            }
-                            className={`mt-1 ${inputBaseClass()}`}
-                          >
-                            <option value="monthly">Mensal (monthly)</option>
-                            <option value="yearly">Anual (yearly)</option>
-                            <option value="hourly">Por hora (hourly)</option>
-                          </Select>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-medium text-ink-secondary">
-                            Taxa EUR/BRL (fallback)
-                          </label>
-                          <input
-                            type="number"
-                            min={0.1}
-                            step="0.1"
-                            value={profile.salary.eur_brl_rate ?? ""}
-                            onChange={(e) =>
-                              updateProfile((p) => ({
-                                ...p,
-                                salary: {
-                                  ...p.salary,
-                                  eur_brl_rate: nullableNum(e.target.value),
-                                },
-                              }))
-                            }
-                            placeholder="6.2"
-                            className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
-                          />
-                        </div>
-
-                        <div className="col-span-2">
-                          <span className="block text-xs font-medium text-ink-secondary">
-                            Tipos de contrato
-                          </span>
-                          <div className="mt-1.5 flex flex-wrap gap-1.5">
-                            {CONTRACT_TYPE_OPTIONS.map((ct) => {
-                              const selected =
-                                profile.salary.contract_types.includes(ct);
-                              return (
-                                <button
-                                  key={ct}
-                                  type="button"
-                                  onClick={() => toggleContractType(ct)}
-                                  className={`inline-flex items-center gap-1 rounded-[var(--radius-control)] border px-2.5 py-1 text-xs font-medium transition ${
-                                    selected
-                                      ? "border-accent/60 bg-accent-subtle text-accent"
-                                      : "border-hairline bg-canvas text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
-                                  }`}
-                                >
-                                  {selected && <Check className="h-3 w-3" />}
-                                  <span>{ct}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        <div className="col-span-2 flex flex-wrap gap-4">
-                          <ToggleSwitch
-                            checked={profile.salary.negotiable}
-                            onChange={(v) =>
-                              updateProfile((p) => ({
-                                ...p,
-                                salary: { ...p.salary, negotiable: v },
-                              }))
-                            }
-                            label="Negociável"
-                          />
-                          <ToggleSwitch
-                            checked={Boolean(profile.salary.has_active_cnpj)}
-                            onChange={(v) =>
-                              updateProfile((p) => ({
-                                ...p,
-                                salary: { ...p.salary, has_active_cnpj: v },
-                              }))
-                            }
-                            label="Possui CNPJ aberto"
-                          />
-                        </div>
-                      </div>
-                    </section>
-
-                    {/* Location */}
-                    <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
-                      <h3 className="mb-3.5 border-b border-hairline pb-2 text-xs font-semibold uppercase tracking-wider text-ink-primary">
-                        Localização &amp; Disponibilidade (location)
-                      </h3>
-                      <div className="space-y-3.5">
-                        <div>
-                          <label className="block text-xs font-medium text-ink-secondary">
-                            Localização atual *
-                          </label>
-                          <input
-                            type="text"
-                            value={profile.location.current_location}
-                            onChange={(e) =>
-                              updateProfile((p) => ({
-                                ...p,
-                                location: {
-                                  ...p.location,
-                                  current_location: e.target.value,
-                                },
-                              }))
-                            }
-                            placeholder="São Paulo, SP, Brasil"
-                            className={`mt-1 ${inputBaseClass()}`}
-                          />
-                        </div>
-
-                        <div>
-                          <span className="block text-xs font-medium text-ink-secondary">
-                            Modelos de trabalho
-                          </span>
-                          <div className="mt-1.5 flex flex-wrap gap-1.5">
-                            {WORK_MODEL_OPTIONS.map((wm) => {
-                              const selected =
-                                profile.location.work_models.includes(wm.value);
-                              return (
-                                <button
-                                  key={wm.value}
-                                  type="button"
-                                  onClick={() => toggleWorkModel(wm.value)}
-                                  className={`inline-flex items-center gap-1 rounded-[var(--radius-control)] border px-2.5 py-1 text-xs font-medium transition ${
-                                    selected
-                                      ? "border-status-ok/60 bg-status-ok/15 text-status-ok"
-                                      : "border-hairline bg-canvas text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
-                                  }`}
-                                >
-                                  {selected && <Check className="h-3 w-3" />}
-                                  <span>{wm.label}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-3">
-                          <div>
-                            <label className="block text-xs font-medium text-ink-secondary">
-                              Aviso prévio (dias)
-                            </label>
-                            <input
-                              type="number"
-                              min={0}
-                              max={365}
-                              value={profile.location.notice_period_days ?? ""}
-                              onChange={(e) =>
-                                updateProfile((p) => ({
-                                  ...p,
-                                  location: {
-                                    ...p.location,
-                                    notice_period_days: nullableNum(
-                                      e.target.value,
-                                    ),
-                                  },
-                                }))
-                              }
-                              className={`mt-1 tabular-nums-mono ${inputBaseClass()}`}
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-xs font-medium text-ink-secondary">
-                              Disponível a partir de (YYYY-MM-DD)
-                            </label>
-                            <IsoDateInput
-                              ariaLabel="Disponível a partir de (YYYY-MM-DD)"
-                              value={profile.location.available_from ?? ""}
-                              onChange={(val) =>
-                                updateProfile((p) => ({
-                                  ...p,
-                                  location: {
-                                    ...p.location,
-                                    available_from: val,
-                                  },
-                                }))
-                              }
-                            />
-                          </div>
-                        </div>
-
-                        <TagListInput
-                          label="Cidades aceitas — Híbrido (hybrid_cities)"
-                          helper="Apenas vagas híbridas nestas cidades passam na triagem."
-                          values={profile.location.hybrid_cities ?? []}
-                          placeholder="Ex.: Aracaju, SE"
-                          onChange={(next) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              location: { ...p.location, hybrid_cities: next },
-                            }))
-                          }
-                        />
-
-                        <TagListInput
-                          label="Cidades aceitas — Presencial (onsite_cities)"
-                          helper="Apenas vagas presenciais nestas cidades passam na triagem."
-                          values={profile.location.onsite_cities ?? []}
-                          placeholder="Ex.: Aracaju, SE"
-                          onChange={(next) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              location: { ...p.location, onsite_cities: next },
-                            }))
-                          }
-                        />
-
-                        <TagListInput
-                          label="Destinos de mudança (relocation_targets)"
-                          values={profile.location.relocation_targets ?? []}
-                          placeholder="Ex.: São Paulo, SP"
-                          onChange={(next) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              location: {
-                                ...p.location,
-                                relocation_targets: next,
-                              },
-                            }))
-                          }
-                        />
-
-                        <TagListInput
-                          label="Fusos horários aceitos (accepted_timezones)"
-                          values={profile.location.accepted_timezones ?? []}
-                          placeholder="Ex.: America/Sao_Paulo"
-                          onChange={(next) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              location: {
-                                ...p.location,
-                                accepted_timezones: next,
-                              },
-                            }))
-                          }
-                        />
-
-                        <div className="space-y-2 border-t border-hairline pt-3">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-medium text-ink-secondary">
-                              Autorização de Trabalho (work_authorization)
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateProfile((p) => ({
-                                  ...p,
-                                  location: {
-                                    ...p.location,
-                                    work_authorization: [
-                                      ...(p.location.work_authorization ?? []),
-                                      {
-                                        country: "Brasil",
-                                        authorized: true,
-                                        requires_sponsorship: false,
-                                      },
-                                    ],
-                                  },
-                                }))
-                              }
-                              className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-xs text-ink-primary hover:bg-surface-3"
-                            >
-                              <Plus className="h-3 w-3" />
-                              <span>País</span>
-                            </button>
-                          </div>
-                          {(profile.location.work_authorization ?? []).map(
-                            (wa, idx) => (
-                              <div
-                                key={idx}
-                                className="flex flex-wrap items-center gap-2 rounded-[var(--radius-control)] border border-hairline bg-canvas p-2 text-xs"
-                              >
-                                <input
-                                  type="text"
-                                  value={wa.country}
-                                  onChange={(e) =>
-                                    updateProfile((p) => ({
-                                      ...p,
-                                      location: {
-                                        ...p.location,
-                                        work_authorization:
-                                          p.location.work_authorization.map(
-                                            (item, i) =>
-                                              i === idx
-                                                ? {
-                                                    ...item,
-                                                    country: e.target.value,
-                                                  }
-                                                : item,
-                                          ),
-                                      },
-                                    }))
-                                  }
-                                  className={`w-28 ${inputBaseClass()}`}
-                                />
-                                <label className="inline-flex items-center gap-1 text-xs text-ink-secondary">
-                                  <input
-                                    type="checkbox"
-                                    checked={wa.authorized}
-                                    onChange={(e) =>
-                                      updateProfile((p) => ({
-                                        ...p,
-                                        location: {
-                                          ...p.location,
-                                          work_authorization:
-                                            p.location.work_authorization.map(
-                                              (item, i) =>
-                                                i === idx
-                                                  ? {
-                                                      ...item,
-                                                      authorized:
-                                                        e.target.checked,
-                                                    }
-                                                  : item,
-                                            ),
-                                        },
-                                      }))
-                                    }
-                                  />
-                                  <span>Autorizado</span>
-                                </label>
-                                <label className="inline-flex items-center gap-1 text-xs text-ink-secondary">
-                                  <input
-                                    type="checkbox"
-                                    checked={wa.requires_sponsorship}
-                                    onChange={(e) =>
-                                      updateProfile((p) => ({
-                                        ...p,
-                                        location: {
-                                          ...p.location,
-                                          work_authorization:
-                                            p.location.work_authorization.map(
-                                              (item, i) =>
-                                                i === idx
-                                                  ? {
-                                                      ...item,
-                                                      requires_sponsorship:
-                                                        e.target.checked,
-                                                    }
-                                                  : item,
-                                            ),
-                                        },
-                                      }))
-                                    }
-                                  />
-                                  <span>Precisa visto</span>
-                                </label>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    updateProfile((p) => ({
-                                      ...p,
-                                      location: {
-                                        ...p.location,
-                                        work_authorization:
-                                          p.location.work_authorization.filter(
-                                            (_, i) => i !== idx,
-                                          ),
-                                      },
-                                    }))
-                                  }
-                                  className="ml-auto text-status-err hover:text-ink-primary"
-                                  aria-label={`Remover autorização ${wa.country}`}
-                                >
-                                  <X className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            ),
-                          )}
-                        </div>
-
-                        <ToggleSwitch
-                          checked={profile.location.willing_to_relocate}
-                          onChange={(v) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              location: {
-                                ...p.location,
-                                willing_to_relocate: v,
-                              },
-                            }))
-                          }
-                          label="Disponível para mudança (relocate)"
-                        />
-                      </div>
-                    </section>
-                  </div>
-
-                  {/* Strict Constraints */}
-                  <section className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
-                    <div className="mb-3.5 flex items-center gap-2 border-b border-hairline pb-2">
-                      <ShieldAlert className="h-4 w-4 text-status-err" />
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-primary">
-                        Restrições Anti-Alucinação (strict_constraints)
-                      </h3>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                      <div>
-                        <label className="block text-xs font-medium text-ink-secondary">
-                          Política para perguntas desconhecidas
-                          (unknown_answer_policy)
-                        </label>
-                        <Select
-                          value={
-                            profile.strict_constraints.unknown_answer_policy
-                          }
-                          onChange={(e) =>
-                            updateProfile((p) => ({
-                              ...p,
-                              strict_constraints: {
-                                ...p.strict_constraints,
-                                unknown_answer_policy: e.target
-                                  .value as UnknownAnswerPolicy,
-                              },
-                            }))
-                          }
-                          className={`mt-1.5 ${inputBaseClass()}`}
-                        >
-                          <option value="leave_blank_and_flag_hitl">
-                            leave_blank_and_flag_hitl (deixar em branco e
-                            sinalizar HITL)
-                          </option>
-                          <option value="abort_application">
-                            abort_application (abortar candidatura)
-                          </option>
-                        </Select>
-                      </div>
-
-                      <TagListInput
-                        label="Tecnologias proibidas (never_claim_skills)"
-                        helper="Skills que o agente NUNCA deve afirmar possuir."
-                        values={profile.strict_constraints.never_claim_skills}
-                        placeholder="Ex.: Rust, Kubernetes, SAP"
-                        accent="err"
-                        onChange={(next) =>
-                          updateProfile((p) => ({
-                            ...p,
-                            strict_constraints: {
-                              ...p.strict_constraints,
-                              never_claim_skills: next,
-                            },
-                          }))
-                        }
-                      />
-                    </div>
-                  </section>
-
-                  {/* Seções completas editáveis em formulário */}
-                  <ProfileFormSections
+                {activeTab === "diversity" && (
+                  <ProfileDiversityTab
                     profile={profile}
                     updateProfile={updateProfile}
                   />
+                )}
 
-                  {/* Summary Banner linking to JSON Mode for raw editing */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border border-hairline bg-surface-1 px-4 py-3 text-xs text-ink-secondary">
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                      <span className="inline-flex items-center gap-1.5 font-medium text-ink-primary">
-                        <FileCode2 className="h-3.5 w-3.5 text-accent" />
-                        Seções completas preservadas:
-                      </span>
-                      <span className="tabular-nums-mono">
-                        skills: {profile.tech_stack.skills.length}
-                      </span>
-                      <span className="tabular-nums-mono">
-                        experience: {profile.experience.length}
-                      </span>
-                      <span className="tabular-nums-mono">
-                        education: {profile.education.length}
-                      </span>
-                      <span className="tabular-nums-mono">
-                        projects: {profile.projects.length}
-                      </span>
-                      <span className="tabular-nums-mono">
-                        fixed_answers:{" "}
-                        {
-                          Object.keys(
-                            profile.strict_constraints.fixed_answers ?? {},
-                          ).length
-                        }
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchProfileMode("json")}
-                      className="text-xs font-medium text-accent hover:underline"
-                    >
-                      Editar tudo no Editor JSON →
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* MODE B: Editor JSON Completo */}
-              {profileMode === "json" && (
-                <div className="space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs text-ink-secondary">
-                      Sincronizado com o Formulário Completo. Edite{" "}
-                      <code>experience</code>, <code>education</code>,{" "}
-                      <code>projects</code>, <code>skills</code> e{" "}
-                      <code>strict_constraints.fixed_answers</code> livremente.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={handleFormatProfileJson}
-                      className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink-primary transition hover:border-hairline-strong hover:bg-surface-3"
-                    >
-                      <Code2 className="h-3.5 w-3.5 text-accent" />
-                      <span>Formatar JSON</span>
-                    </button>
-                  </div>
-
-                  {profileJsonError && (
-                    <div className="flex items-center gap-2 rounded-[var(--radius-control)] border border-status-warn/45 bg-status-warn/12 px-3 py-2 font-mono text-xs text-status-warn">
-                      <AlertCircle className="h-4 w-4 shrink-0 text-status-warn" />
-                      <span className="break-words">
-                        Erro de sintaxe JSON: {profileJsonError}
-                      </span>
-                    </div>
-                  )}
-
-                  <textarea
-                    value={profileJsonText}
-                    onChange={(e) => handleJsonChange(e.target.value)}
-                    spellCheck={false}
-                    rows={26}
-                    className={`w-full rounded-[var(--radius-card)] border bg-canvas p-4 font-mono text-xs leading-relaxed text-ink-primary focus:outline-none ${
-                      profileJsonError
-                        ? "border-status-warn"
-                        : "border-hairline focus:border-accent"
-                    }`}
+                {activeTab === "rules" && (
+                  <ProfileRulesTab
+                    profile={profile}
+                    updateProfile={updateProfile}
+                    sectionOpen={sectionOpen}
+                    onSectionOpenChange={handleSectionOpenChange}
+                    errorFields={errorFields}
                   />
-                </div>
-              )}
+                )}
+
+                {activeTab === "json" && (
+                  <ProfileJsonTab
+                    profile={profile}
+                    jsonText={profileJsonText}
+                    jsonError={profileJsonError}
+                    onJsonChange={handleJsonChange}
+                    onFormatJson={handleFormatProfileJson}
+                  />
+                )}
+              </div>
 
               {/* Sticky Profile Save Bar */}
-              <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border border-hairline-strong bg-surface-2 px-4 py-3 shadow-lg">
-                <div className="text-xs text-ink-secondary">
-                  {profileJsonError ? (
-                    <span className="text-status-warn">
-                      Corrija a sintaxe JSON antes de salvar.
+              <div className="sticky bottom-0 z-20 space-y-2.5 rounded-[var(--radius-card)] border border-hairline-strong bg-surface-2 px-4 py-3 shadow-lg">
+                {isReviewGated && (
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-[var(--radius-control)] border border-accent/35 bg-canvas/85 px-3 py-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={reviewConfirmed}
+                      onChange={(e) => setReviewConfirmed(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent)]"
+                    />
+                    <span className="font-medium text-ink-primary">
+                      Confirmo que revisei os dados essenciais gerados pela IA e
+                      estão corretos
                     </span>
-                  ) : isReviewGated && hasMissingEssentials ? (
-                    <span className="text-status-warn">
-                      Complete os campos essenciais pendentes no checklist antes
-                      de confirmar e salvar.
-                    </span>
-                  ) : isReviewGated && !reviewConfirmed ? (
-                    <span className="text-status-warn">
-                      Marque a confirmação de revisão no checklist acima para
-                      habilitar o salvamento.
-                    </span>
-                  ) : profileIsDirty ? (
-                    <span className="text-accent">
-                      {isReviewGated
-                        ? "Rascunho revisado e pronto para confirmar e salvar em data/perfil.json."
-                        : "Alterações não salvas em data/perfil.json."}
-                    </span>
-                  ) : (
-                    <span>Perfil sincronizado com data/perfil.json.</span>
-                  )}
-                </div>
+                  </label>
+                )}
 
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleDiscardProfile}
-                    disabled={!profileIsDirty || profileSaving}
-                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-1 px-3 py-1.5 text-xs font-medium text-ink-secondary transition hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    <span>Descartar</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void handleSaveProfile()}
-                    disabled={
-                      profileSaving ||
-                      Boolean(profileJsonError) ||
-                      saveBlockedByReview ||
-                      (!profileIsDirty && !profileMissing)
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3.5 py-1.5 text-xs font-semibold text-canvas transition hover:bg-ink-primary/90 disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    {profileSaving ? (
-                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs text-ink-secondary">
+                    {profileJsonError ? (
+                      <span className="text-status-warn">
+                        Corrija a sintaxe JSON antes de salvar.
+                      </span>
+                    ) : isReviewGated && hasMissingEssentials ? (
+                      <span className="text-status-warn">
+                        Complete os {pendingTotal} campo(s) essencial(is)
+                        pendente(s) no checklist antes de salvar.
+                      </span>
+                    ) : isReviewGated && !reviewConfirmed ? (
+                      <span className="text-status-warn">
+                        Marque a confirmação de revisão acima para habilitar o
+                        salvamento.
+                      </span>
+                    ) : profileIsDirty ? (
+                      <span className="text-accent">
+                        {isReviewGated
+                          ? "Rascunho revisado e pronto para confirmar e salvar em data/perfil.json."
+                          : "Alterações não salvas em data/perfil.json."}
+                      </span>
                     ) : (
-                      <Save className="h-3.5 w-3.5" />
+                      <span>Perfil sincronizado com data/perfil.json.</span>
                     )}
-                    <span>
-                      {profileSaving
-                        ? "Validando e salvando..."
-                        : isReviewGated
-                          ? "Confirmar e Salvar Perfil"
-                          : "Salvar perfil"}
-                    </span>
-                  </button>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDiscardProfile}
+                      disabled={!profileIsDirty || profileSaving}
+                      className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-1 px-3 py-1.5 text-xs font-medium text-ink-secondary transition hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>Descartar</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveProfile()}
+                      disabled={
+                        profileSaving ||
+                        Boolean(profileJsonError) ||
+                        saveBlockedByReview ||
+                        (!profileIsDirty && !profileMissing)
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3.5 py-1.5 text-xs font-semibold text-canvas transition hover:bg-ink-primary/90 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      {profileSaving ? (
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Save className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {profileSaving
+                          ? "Validando e salvando..."
+                          : isReviewGated
+                            ? "Confirmar e Salvar Perfil"
+                            : "Salvar perfil"}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               </div>
             </>
           )}
         </div>
       </div>
+
+      {/* Dedicated Modal / Drawer for ProfileAiGeneratorPanel */}
+      {showAiGeneratorModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Gerar ou atualizar perfil com IA"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowAiGeneratorModal(false);
+            }
+          }}
+        >
+          <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-[var(--radius-card)] border border-hairline-strong bg-surface-1 shadow-2xl">
+            <ProfileAiGeneratorPanel
+              inModal
+              hasExistingProfile={!profileMissing && Boolean(profileBaselineJson)}
+              onDraftGenerated={handleDraftGenerated}
+              onClose={() => setShowAiGeneratorModal(false)}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Dialog for Recarregar when profileIsDirty */}
+      {showReloadConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar recarregamento do perfil"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowReloadConfirm(false);
+            }
+          }}
+        >
+          <div className="w-full max-w-md space-y-4 rounded-[var(--radius-card)] border border-hairline-strong bg-surface-1 p-5 shadow-2xl">
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-ink-primary">
+                Descartar alterações não salvas?
+              </h3>
+              <p className="text-xs leading-relaxed text-ink-secondary">
+                {isReviewGated
+                  ? "Você possui um rascunho gerado por IA aguardando revisão. Recarregar o arquivo data/perfil.json descartará este rascunho."
+                  : "Existem alterações não salvas no formulário. Recarregar o arquivo data/perfil.json descartará as edições atuais."}
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowReloadConfirm(false)}
+                className="rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-3 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-3"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmReload}
+                className="rounded-[var(--radius-control)] bg-status-err px-3 py-1.5 text-xs font-semibold text-canvas transition hover:opacity-90"
+              >
+                Recarregar e descartar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

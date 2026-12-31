@@ -31,6 +31,7 @@ vi.mock("../lib/api", async (importOriginal) => {
 });
 
 import { ApiError } from "../lib/api";
+import * as notifications from "../lib/notifications";
 import { ProfilePage } from "../pages/ProfilePage";
 
 const mockMasterList: MasterResumesListResponse = {
@@ -274,6 +275,8 @@ const mockExtractResponse: ExtractProfileResponse = {
 describe("FUT-3 Profile AI Onboarding (Master CV + up to 2 docs + free text + mandatory review)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
+    notifications.resetNotificationsStoreForTests();
     apiMock.getProfile.mockRejectedValue(
       new ApiError("Arquivo de perfil não encontrado.", 404, undefined),
     );
@@ -288,13 +291,17 @@ describe("FUT-3 Profile AI Onboarding (Master CV + up to 2 docs + free text + ma
   });
 
   it("enforces max 2 complementary docs, extracts from 1 Master CV + context, and blocks save until essentials + explicit review checkbox are satisfied", async () => {
+    const pushSpy = vi.spyOn(notifications, "pushNotification");
     render(<ProfilePage />);
 
-    // 1. Missing profile state shows CTA to generate with AI
+    // 1. Missing profile state shows CTA to generate with AI (opens dedicated Modal)
     const openBtn = await screen.findByRole("button", {
       name: /Gerar perfil com IA \(Master CV \+ Contexto\)/i,
     });
     fireEvent.click(openBtn);
+    expect(
+      screen.getByRole("dialog", { name: /Gerar ou atualizar perfil com IA/i }),
+    ).toBeTruthy();
 
     // 2. Generator loads Master CVs (PT-BR pre-selected) & recommended models
     await waitFor(() => {
@@ -363,24 +370,26 @@ describe("FUT-3 Profile AI Onboarding (Master CV + up to 2 docs + free text + ma
     }) as HTMLButtonElement;
     expect(saveBtn.disabled).toBe(true);
 
-    // Even checking confirmation checkbox while zip_code is missing keeps save disabled
+    // Even checking confirmation checkbox in the sticky save bar while zip_code is missing keeps save disabled
     const confirmCheckbox = screen.getByLabelText(
-      /Revisei e confirmo que as informações essenciais do meu perfil estão corretas/i,
+      /Confirmo que revisei os dados essenciais gerados pela IA e estão corretos/i,
     );
     fireEvent.click(confirmCheckbox);
     expect(saveBtn.disabled).toBe(true);
 
-    // 6. Fill missing CEP -> checklist becomes 100% green and save enables
-    const cepLabel = screen.getByText(/^CEP \*$/i);
-    const cepInput = cepLabel.parentElement?.querySelector("input");
-    expect(cepInput).toBeTruthy();
-    fireEvent.change(cepInput!, { target: { value: "13010-100" } });
+    // 6. Clicking missing CEP item in checklist focuses CEP input; filling it enables save
+    fireEvent.click(screen.getByRole("button", { name: /CEP \/ Código postal/i }));
+    const cepInput = screen.getByLabelText(/^CEP \*$/i) as HTMLInputElement;
+    await waitFor(() => {
+      expect(document.activeElement).toBe(cepInput);
+    });
+    fireEvent.change(cepInput, { target: { value: "13010-100" } });
 
     await waitFor(() => {
       expect(saveBtn.disabled).toBe(false);
     });
 
-    // 7. Confirm and save calls PUT /api/config/profile
+    // 7. Confirm and save calls PUT /api/config/profile and notifies via ToastStack
     fireEvent.click(saveBtn);
     await waitFor(() => {
       expect(apiMock.saveProfile).toHaveBeenCalledWith(
@@ -393,11 +402,18 @@ describe("FUT-3 Profile AI Onboarding (Master CV + up to 2 docs + free text + ma
       );
     });
 
-    // Checklist banner is dismissed after successful save
+    // Checklist banner is dismissed after successful save and toast is pushed
     await waitFor(() => {
       expect(
         screen.queryByText(/Revisão & Confirmação Obrigatória/i),
       ).toBeNull();
     });
+    expect(pushSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "success",
+        title: "Perfil salvo com sucesso",
+      }),
+    );
+    pushSpy.mockRestore();
   });
 });

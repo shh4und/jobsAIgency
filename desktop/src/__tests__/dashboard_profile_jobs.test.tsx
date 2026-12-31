@@ -457,7 +457,10 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
       expect(screen.getByDisplayValue("Carla Mendes")).toBeTruthy();
     });
 
-    // Skills section expands "Prof." to "Profissional"
+    // Switch to Carreira & Experiência tab, then verify Skills section expands "Prof." to "Profissional"
+    fireEvent.click(
+      screen.getByRole("tab", { name: /Carreira & Experiência/i }),
+    );
     fireEvent.click(
       screen.getByRole("button", { name: /Habilidades Técnicas & Certificações/i }),
     );
@@ -465,7 +468,8 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
     expect(screen.getByText("Profissional")).toBeTruthy();
     expect(screen.queryByText("Prof.")).toBeNull();
 
-    // Diversity section is visible with mandatory PcD indicator
+    // Switch to Diversidade tab — mandatory PcD indicator is visible
+    fireEvent.click(screen.getByRole("tab", { name: /Diversidade/i }));
     expect(
       screen.getByText(/Diversidade & Inclusão \(PcD \/ Ações Afirmativas\)/i),
     ).toBeTruthy();
@@ -504,7 +508,8 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
     fireEvent.click(screen.getByLabelText("Cor / Raça / Etnia (IBGE)"));
     fireEvent.click(screen.getByRole("option", { name: "Parda" }));
 
-    // Fill CPF and additional national ID fields
+    // Switch back to Identidade & Links tab to fill CPF and additional national ID fields
+    fireEvent.click(screen.getByRole("tab", { name: /Identidade & Links/i }));
     const cpfInput = screen.getByPlaceholderText("000.000.000-00");
     fireEvent.change(cpfInput, { target: { value: "123.456.789-00" } });
     const nationalIdInput = screen.getByPlaceholderText(
