@@ -48,12 +48,10 @@ export interface TopBarProps {
   activeView: NavView;
   pipeline: PipelineStatusResponse | null;
   wsState: WsConnectionState;
-  launchingBrowser: boolean;
   runningQuickPipeline: boolean;
   cancellingPipeline: boolean;
   onRunPipeline: () => void;
   onCancelPipeline: () => void;
-  onLaunchChromium: () => void;
   onOpenSession?: (sessionId: string) => void;
   onNavigateNotificationAction?: (action: NotificationActionTarget) => void;
   onOpenNotificationSettings?: () => void;

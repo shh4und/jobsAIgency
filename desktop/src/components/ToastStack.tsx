@@ -16,7 +16,7 @@ export function ToastStack({ toasts, onNavigateAction }: ToastStackProps) {
   return (
     <div
       aria-label="Notificações ativas"
-      className="pointer-events-none absolute bottom-4 right-4 z-30 flex w-full max-w-sm flex-col gap-2"
+      className="pointer-events-none absolute top-4 right-4 z-40 flex w-full max-w-sm flex-col gap-2"
     >
       {toasts.map((toast) => (
         <div

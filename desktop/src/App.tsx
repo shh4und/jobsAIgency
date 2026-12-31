@@ -706,10 +706,18 @@ export default function App() {
 
   const { prefs: appearance, toggleSidebar } = useAppearance();
 
-  // Global keyboard shortcuts: Ctrl+` toggles LiveLogDrawer, Ctrl+B toggles Sidebar
+  // Automatically collapse LiveLogDrawer when navigating to SessionsPage (avoids stacked log consoles)
+  useEffect(() => {
+    if (activeView === "sessions") {
+      setLogDrawerOpen(false);
+    }
+  }, [activeView]);
+
+  // Global keyboard shortcuts: Ctrl+` toggles LiveLogDrawer (outside SessionsPage), Ctrl+B toggles Sidebar
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === "`" || e.code === "Backquote")) {
+        if (activeView === "sessions") return;
         e.preventDefault();
         setLogDrawerOpen((open) => !open);
         return;
@@ -721,7 +729,7 @@ export default function App() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [toggleSidebar]);
+  }, [activeView, toggleSidebar]);
 
   const hitlCount = summary?.counts.HITL_PENDING ?? 0;
   const pendingQuestionsCount = summary?.pending_questions ?? 0;
@@ -754,12 +762,10 @@ export default function App() {
           activeView={activeView}
           pipeline={pipeline}
           wsState={wsState}
-          launchingBrowser={launchingBrowser}
           runningQuickPipeline={runningQuickPipeline}
           cancellingPipeline={cancellingPipeline}
           onRunPipeline={() => void handleQuickRunPipeline()}
           onCancelPipeline={() => void handleCancelPipeline()}
-          onLaunchChromium={() => void handleLaunchBrowser().catch(() => {})}
           onOpenSession={handleNavigateToSession}
           onNavigateNotificationAction={handleNavigateNotificationAction}
           onOpenNotificationSettings={() =>
@@ -842,13 +848,14 @@ export default function App() {
           />
         </main>
 
-        <LiveLogDrawer
-          logs={logs}
-          isOpen={logDrawerOpen}
-          onToggle={() => setLogDrawerOpen((open) => !open)}
-          onClear={() => setLogs([])}
-          wsState={wsState}
-        />
+        {activeView !== "sessions" && (
+          <LiveLogDrawer
+            logs={logs}
+            isOpen={logDrawerOpen}
+            onToggle={() => setLogDrawerOpen((open) => !open)}
+            onClear={() => setLogs([])}
+          />
+        )}
       </div>
     </div>
   );

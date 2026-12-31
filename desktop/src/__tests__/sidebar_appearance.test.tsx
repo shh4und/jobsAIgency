@@ -94,13 +94,19 @@ describe("Wave 8: BrandMark, Collapsible Sidebar Rail, and Appearance Tab", () =
       expect.stringContaining("Dashboard"),
       expect.stringContaining("Vagas"),
       expect.stringContaining("Revisão HITL"),
+      expect.stringContaining("Perguntas"),
       expect.stringContaining("Currículos Master"),
       expect.stringContaining("Perfil"),
-      expect.stringContaining("Perguntas"),
       expect.stringContaining("Custos"),
       expect.stringContaining("Sessões"),
       expect.stringContaining("Configurações"),
     ]);
+
+    // 3 semantic navigation groups without numeric 01-09 folios
+    expect(screen.getByRole("group", { name: "Operação" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Candidato" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Sistema" })).toBeTruthy();
+    expect(screen.queryByText("01")).toBeNull();
   });
 
   it("collapses and expands between 228px and 56px, persists state, renders portal tooltips and rail popover", () => {

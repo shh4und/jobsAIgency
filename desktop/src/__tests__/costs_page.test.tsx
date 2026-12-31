@@ -184,8 +184,8 @@ describe("CostsPage, Sidebar, LiveLogDrawer & SessionsPage costs UI", () => {
     expect(screen.getAllByText("$0.0425").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText("$15.50 restantes")).toBeTruthy();
 
-    // Stage, model, series (including average legend & $/call efficiency), and event row
-    expect(screen.getByText("2026-12-19")).toBeTruthy();
+    // Stage, model, series (BR short date DD/MM, average legend & $/call efficiency), and event row
+    expect(screen.getByText("19/12")).toBeTruthy();
     expect(screen.getByText("Média: $0.0213/período")).toBeTruthy();
     expect(screen.getByText("$/call")).toBeTruthy();
     expect(screen.getAllByText("google/gemma-4-31b-it").length).toBeGreaterThanOrEqual(1);
@@ -283,7 +283,6 @@ describe("CostsPage, Sidebar, LiveLogDrawer & SessionsPage costs UI", () => {
         isOpen={true}
         onToggle={vi.fn()}
         onClear={vi.fn()}
-        wsState="connected"
       />,
     );
 
