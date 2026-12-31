@@ -20,6 +20,11 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from src.config import Settings, get_settings
 from src.db import JobRepository
+from src.llm.transports import (
+    LLMProviderNotConfiguredError,
+    LLMQuotaExhaustedError,
+    LLMSubprocessTimeoutError,
+)
 from src.onboarding.profile_extractor import MAX_CONTEXT_DOCUMENTS
 from src.resume.engine.ingestion import MAX_RESUME_UPLOAD_BYTES, ResumeIngestionError
 from src.resume.matcher_bridge import ResumeMatcherError
@@ -440,8 +445,12 @@ def create_app(
             return JSONResponse(payload)
         except FileNotFoundError as exc:
             return _json_error(str(exc), status_code=404)
-        except CareerKitConflictError as exc:
+        except (CareerKitConflictError, LLMProviderNotConfiguredError) as exc:
             return _json_error(str(exc), status_code=409)
+        except LLMQuotaExhaustedError as exc:
+            return _json_error(str(exc), status_code=429)
+        except LLMSubprocessTimeoutError as exc:
+            return _json_error(str(exc), status_code=504)
         except (ValueError, json.JSONDecodeError) as exc:
             return _json_error(str(exc), status_code=400)
         except Exception as exc:
@@ -546,8 +555,12 @@ def create_app(
             return JSONResponse(payload)
         except FileNotFoundError as exc:
             return _json_error(str(exc), status_code=404)
-        except CareerKitConflictError as exc:
+        except (CareerKitConflictError, LLMProviderNotConfiguredError) as exc:
             return _json_error(str(exc), status_code=409)
+        except LLMQuotaExhaustedError as exc:
+            return _json_error(str(exc), status_code=429)
+        except LLMSubprocessTimeoutError as exc:
+            return _json_error(str(exc), status_code=504)
         except (ValueError, json.JSONDecodeError) as exc:
             return _json_error(str(exc), status_code=400)
         except Exception as exc:
@@ -1138,8 +1151,12 @@ def create_app(
         except ResumeIngestionError as exc:
             status = 413 if exc.code == "file_too_large" else 400
             return _json_error(str(exc), status_code=status, details={"code": exc.code})
-        except OnboardingConflictError as exc:
+        except (OnboardingConflictError, LLMProviderNotConfiguredError) as exc:
             return _json_error(str(exc), status_code=409)
+        except LLMQuotaExhaustedError as exc:
+            return _json_error(str(exc), status_code=429)
+        except LLMSubprocessTimeoutError as exc:
+            return _json_error(str(exc), status_code=504)
         except (ValueError, json.JSONDecodeError) as exc:
             return _json_error(str(exc), status_code=400)
         except Exception as exc:
@@ -1185,8 +1202,12 @@ def create_app(
                     llm_transport=injected_transport,
                 )
             return JSONResponse(result, status_code=200)
-        except MasterResumeConflictError as exc:
+        except (MasterResumeConflictError, LLMProviderNotConfiguredError) as exc:
             return _json_error(str(exc), status_code=409)
+        except LLMQuotaExhaustedError as exc:
+            return _json_error(str(exc), status_code=429)
+        except LLMSubprocessTimeoutError as exc:
+            return _json_error(str(exc), status_code=504)
         except (ValueError, json.JSONDecodeError) as exc:
             return _json_error(str(exc), status_code=400)
         except Exception as exc:
@@ -1229,8 +1250,12 @@ def create_app(
                     llm_transport=injected_transport,
                 )
             return JSONResponse(result, status_code=200)
-        except MasterResumeConflictError as exc:
+        except (MasterResumeConflictError, LLMProviderNotConfiguredError) as exc:
             return _json_error(str(exc), status_code=409)
+        except LLMQuotaExhaustedError as exc:
+            return _json_error(str(exc), status_code=429)
+        except LLMSubprocessTimeoutError as exc:
+            return _json_error(str(exc), status_code=504)
         except (ValueError, json.JSONDecodeError) as exc:
             return _json_error(str(exc), status_code=400)
         except Exception as exc:

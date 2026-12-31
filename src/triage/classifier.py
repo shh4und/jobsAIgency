@@ -2037,7 +2037,7 @@ class JobTriageClassifier:
                 self._transport = create_llm_transport(
                     settings,
                     stage="triage",
-                    timeout_seconds=60.0,
+                    timeout_seconds=None,
                     retry_transient=True,
                 )
                 self._client = None

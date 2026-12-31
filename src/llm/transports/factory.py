@@ -232,7 +232,17 @@ def resolve_stage_provider_and_model(
         ):
             model_had_explicit_prefix = True
         if explicit_provider is None or not str(explicit_provider).strip():
-            resolved_provider = parsed_prov
+            # Se o usuário escolheu explicitamente um slug OpenRouter ("vendor/model")
+            # sem prefixo CLI (ex.: dropdown de Career Kit / Master CV / Onboarding),
+            # respeita a escolha roteando para OpenRouter em vez de descartar o modelo.
+            if (
+                not model_had_explicit_prefix
+                and is_cli_provider(parsed_prov)
+                and _looks_like_openrouter_slug(parsed_model)
+            ):
+                resolved_provider = "openrouter"
+            else:
+                resolved_provider = parsed_prov
         resolved_model = parsed_model
 
     cli_mode = is_cli_provider(resolved_provider)
@@ -369,7 +379,7 @@ def create_llm_transport(
     cfg = resolve_stage_provider_and_model(
         settings,
         stage,
-        explicit_provider=provider,
+        explicit_provider=(provider or "openrouter") if openai_client is not None else provider,
         explicit_model=model,
         reasoning_mode=reasoning_mode,
     )

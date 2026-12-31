@@ -1,13 +1,15 @@
 """Adaptador ``AgyCliTransport`` para execuções headless via ``agy`` CLI (FUT-5A).
 
-Flags verificadas no ``agy 1.6.1``:
-- ``--print`` / ``-p`` (execução não-interativa)
-- ``--output-format json`` (envelope JSON estruturado)
+Flags verificadas no ``agy 1.6.6``:
+- ``--input-format stream-json --output-format stream-json`` (NDJSON via stdin/stdout,
+  sem limite de ``ARG_MAX`` e sem risco de colisão de parsing com ``--print``)
 - ``--disable-slash-commands`` (impede expansão acidental de skills/slash commands)
-- ``--sandbox`` e ``--mode plan`` (restrição de execução em diretório isolado)
-- ``--json-schema <path>`` (validação estruturada quando aplicável)
+- ``--sandbox`` (restrição de execução em diretório temporário isolado)
+- ``--json-schema <path>`` (validação estruturada em ``structured_output``)
 - ``--model <model>`` (modelo opcional)
 - ``--print-timeout <Ns>`` (timeout nativo alinhado ao subprocesso)
+- Fallback mínimo para versões sem ``stream-json``:
+  ``--output-format json --print=<prompt>`` (prompt anexado diretamente à flag).
 """
 
 from __future__ import annotations
@@ -22,8 +24,10 @@ from src.llm.transports.base import (
     BaseCliTransport,
     LLMCompletionResult,
     LLMProvider,
+    LLMProviderNotConfiguredError,
     LLMQuotaExhaustedError,
     LLMTransportError,
+    _AUTH_ERROR_RE,
     _QUOTA_ERROR_RE,
     _safe_int,
 )
@@ -35,26 +39,41 @@ _UNKNOWN_FLAG_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Limite seguro para fallback em argv (--print=<prompt>) abaixo do MAX_ARG_STRLEN do Linux (128 KiB)
+_MAX_PRINT_FLAG_CHARS = 110_000
 
-def _extract_agy_usage(envelope: dict[str, Any]) -> tuple[int | None, int | None, int | None, str | None]:
+
+def _first_int(mapping: dict[str, Any], *keys: str) -> int | None:
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            parsed = _safe_int(mapping[key])
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _extract_agy_usage(
+    envelope: dict[str, Any],
+) -> tuple[int | None, int | None, int | None, int | None, str | None]:
     usage = envelope.get("usage")
     if not isinstance(usage, dict):
         stats = envelope.get("stats")
         usage = stats.get("usage") if isinstance(stats, dict) and isinstance(stats.get("usage"), dict) else {}
-    in_tok = _safe_int(
-        usage.get("input_tokens")
-        or usage.get("prompt_tokens")
-        or usage.get("inputTokens")
+    in_tok = _first_int(usage, "input_tokens", "prompt_tokens", "inputTokens")
+    out_tok = _first_int(usage, "output_tokens", "completion_tokens", "outputTokens")
+    cached_tok = _first_int(
+        usage,
+        "cached_tokens",
+        "cache_read_tokens",
+        "cache_read_input_tokens",
+        "cachedInputTokens",
     )
-    out_tok = _safe_int(
-        usage.get("output_tokens")
-        or usage.get("completion_tokens")
-        or usage.get("outputTokens")
-    )
-    cached_tok = _safe_int(
-        usage.get("cached_tokens")
-        or usage.get("cache_read_input_tokens")
-        or usage.get("cachedInputTokens")
+    reasoning_tok = _first_int(
+        usage,
+        "reasoning_tokens",
+        "thinking_tokens",
+        "reasoningTokens",
+        "thinkingTokens",
     )
     model_used = None
     for key in ("model", "model_name", "modelName"):
@@ -62,7 +81,61 @@ def _extract_agy_usage(envelope: dict[str, Any]) -> tuple[int | None, int | None
         if isinstance(raw_m, str) and raw_m.strip():
             model_used = raw_m.strip()
             break
-    return in_tok, out_tok, cached_tok, model_used
+    return in_tok, out_tok, cached_tok, reasoning_tok, model_used
+
+
+def _unwrap_agy_envelope(raw: str) -> tuple[dict[str, Any] | None, str]:
+    """Extrai o payload final do envelope JSON único ou do stream NDJSON do ``agy``.
+
+    Retorna ``(payload_dict, fallback_stream_text)``.
+    """
+    try:
+        parsed_root = json.loads(raw)
+        if isinstance(parsed_root, dict):
+            if parsed_root.get("event") == "result" and isinstance(parsed_root.get("result"), dict):
+                merged = dict(parsed_root["result"])
+                if "conversation_id" not in merged and parsed_root.get("conversation_id"):
+                    merged["conversation_id"] = parsed_root["conversation_id"]
+                return merged, ""
+            return parsed_root, ""
+    except json.JSONDecodeError:
+        pass
+
+    result_payload: dict[str, Any] | None = None
+    last_dict: dict[str, Any] | None = None
+    text_deltas: list[str] = []
+    conv_id: str | None = None
+
+    for line in raw.splitlines():
+        cleaned = line.strip()
+        if not cleaned.startswith("{"):
+            continue
+        try:
+            evt = json.loads(cleaned)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(evt, dict):
+            continue
+        last_dict = evt
+        if isinstance(evt.get("conversation_id"), str) and evt["conversation_id"].strip():
+            conv_id = evt["conversation_id"].strip()
+
+        evt_name = str(evt.get("event") or "").strip().lower()
+        if evt_name == "result" and isinstance(evt.get("result"), dict):
+            merged = dict(evt["result"])
+            if conv_id and not merged.get("conversation_id"):
+                merged["conversation_id"] = conv_id
+            result_payload = merged
+        elif evt_name == "step_update" and isinstance(evt.get("step_update"), dict):
+            step = evt["step_update"]
+            if str(step.get("step_type") or "").strip().lower() == "agent_response":
+                delta = step.get("text_delta")
+                if isinstance(delta, str) and delta:
+                    text_deltas.append(delta)
+
+    if result_payload is not None:
+        return result_payload, "".join(text_deltas).strip()
+    return last_dict, "".join(text_deltas).strip()
 
 
 def _parse_agy_output(
@@ -82,28 +155,11 @@ def _parse_agy_output(
             latency_ms=latency_ms,
         )
 
-    envelope: dict[str, Any] | None = None
-    try:
-        parsed_root = json.loads(raw)
-        if isinstance(parsed_root, dict):
-            envelope = parsed_root
-    except json.JSONDecodeError:
-        # Tenta recuperar última linha JSON válida (ex.: NDJSON / logs antes do envelope)
-        for line in reversed(raw.splitlines()):
-            line = line.strip()
-            if not line.startswith("{"):
-                continue
-            try:
-                candidate = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(candidate, dict):
-                envelope = candidate
-                break
+    envelope, stream_text = _unwrap_agy_envelope(raw)
 
     if envelope is None:
         return LLMCompletionResult(
-            text=raw,
+            text=stream_text or raw,
             model=fallback_model,
             provider="agy_cli",
             cost_usd=0.0,
@@ -111,17 +167,29 @@ def _parse_agy_output(
         )
 
     # Verifica se o envelope representa erro explícito do CLI
-    if envelope.get("is_error") is True or (
-        isinstance(envelope.get("error"), str) and envelope["error"].strip()
+    status_str = str(envelope.get("status") or "").strip().upper()
+    has_error_field = isinstance(envelope.get("error"), str) and bool(envelope["error"].strip())
+    if (
+        envelope.get("is_error") is True
+        or has_error_field
+        or status_str in ("ERROR", "FAILED", "CANCELLED", "TIMEOUT")
     ):
         err_msg = str(
-            envelope.get("error") or envelope.get("result") or envelope.get("message") or raw
+            envelope.get("error")
+            or envelope.get("result")
+            or envelope.get("message")
+            or envelope.get("response")
+            or raw
         ).strip()
         if _QUOTA_ERROR_RE.search(err_msg):
             raise LLMQuotaExhaustedError(f"Quota excedida no CLI agy: {err_msg[:400]}")
+        if _AUTH_ERROR_RE.search(err_msg):
+            raise LLMProviderNotConfiguredError(
+                f"CLI agy não autenticado. Execute `agy login` no terminal. Detalhe: {err_msg[:400]}"
+            )
         raise LLMTransportError(f"CLI agy retornou erro: {err_msg[:400]}")
 
-    in_tok, out_tok, cached_tok, model_used = _extract_agy_usage(envelope)
+    in_tok, out_tok, cached_tok, reasoning_tok, model_used = _extract_agy_usage(envelope)
     gen_id = None
     for id_key in ("conversation_id", "conversationId", "session_id", "sessionId", "id"):
         val = envelope.get(id_key)
@@ -140,13 +208,14 @@ def _parse_agy_output(
             input_tokens=in_tok,
             output_tokens=out_tok,
             cached_tokens=cached_tok,
+            reasoning_tokens=reasoning_tok,
             cost_usd=0.0,
             latency_ms=latency_ms,
             generation_id=gen_id,
         )
 
     # Campos usuais de texto/payload em envelopes JSON de CLIs
-    for field in ("result", "response", "text", "output", "content", "message"):
+    for field in ("response", "result", "text", "output", "content", "message"):
         val = envelope.get(field)
         if isinstance(val, str) and val.strip():
             return LLMCompletionResult(
@@ -156,12 +225,13 @@ def _parse_agy_output(
                 input_tokens=in_tok,
                 output_tokens=out_tok,
                 cached_tokens=cached_tok,
+                reasoning_tokens=reasoning_tok,
                 cost_usd=0.0,
                 latency_ms=latency_ms,
                 generation_id=gen_id,
             )
         if isinstance(val, dict):
-            nested_text = val.get("content") or val.get("text")
+            nested_text = val.get("response") or val.get("content") or val.get("text")
             if isinstance(nested_text, str) and nested_text.strip():
                 return LLMCompletionResult(
                     text=nested_text.strip(),
@@ -170,6 +240,7 @@ def _parse_agy_output(
                     input_tokens=in_tok,
                     output_tokens=out_tok,
                     cached_tokens=cached_tok,
+                    reasoning_tokens=reasoning_tok,
                     cost_usd=0.0,
                     latency_ms=latency_ms,
                     generation_id=gen_id,
@@ -183,13 +254,31 @@ def _parse_agy_output(
                     input_tokens=in_tok,
                     output_tokens=out_tok,
                     cached_tokens=cached_tok,
+                    reasoning_tokens=reasoning_tok,
                     cost_usd=0.0,
                     latency_ms=latency_ms,
                     generation_id=gen_id,
                 )
 
+    if stream_text:
+        return LLMCompletionResult(
+            text=stream_text,
+            model=model_used or fallback_model,
+            provider="agy_cli",
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            cached_tokens=cached_tok,
+            reasoning_tokens=reasoning_tok,
+            cost_usd=0.0,
+            latency_ms=latency_ms,
+            generation_id=gen_id,
+        )
+
     # Se o próprio JSON retornado já é o objeto de domínio esperado (sem wrapper)
-    if expect_json and not ({"type", "subtype", "session_id"} & set(envelope.keys())):
+    if expect_json and not (
+        {"type", "subtype", "session_id", "conversation_id", "event", "status"}
+        & set(envelope.keys())
+    ):
         return LLMCompletionResult(
             text=raw,
             parsed_json=envelope,
@@ -198,6 +287,7 @@ def _parse_agy_output(
             input_tokens=in_tok,
             output_tokens=out_tok,
             cached_tokens=cached_tok,
+            reasoning_tokens=reasoning_tok,
             cost_usd=0.0,
             latency_ms=latency_ms,
             generation_id=gen_id,
@@ -210,6 +300,7 @@ def _parse_agy_output(
         input_tokens=in_tok,
         output_tokens=out_tok,
         cached_tokens=cached_tok,
+        reasoning_tokens=reasoning_tok,
         cost_usd=0.0,
         latency_ms=latency_ms,
         generation_id=gen_id,
@@ -217,40 +308,62 @@ def _parse_agy_output(
 
 
 class AgyCliTransport(BaseCliTransport):
-    """Transporte LLM via ``agy --print --output-format json`` (assinatura/plano)."""
+    """Transporte LLM via ``agy --input-format stream-json --output-format stream-json``."""
 
     cli_name = "agy"
     provider_id: LLMProvider = "agy_cli"
 
-    def _build_args(
+    def _build_stream_args(
         self,
         *,
         binary: str,
         schema_path: Path | None,
-        include_optional_flags: bool,
     ) -> list[str]:
         args: list[str] = [
             binary,
-            "--print",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--disable-slash-commands",
+            "--sandbox",
+            "--print-timeout",
+            f"{int(self._timeout_seconds)}s",
+        ]
+        if self._model:
+            args.extend(["--model", self._model])
+        if schema_path is not None:
+            args.extend(["--json-schema", str(schema_path)])
+        return args
+
+    def _build_print_fallback_args(
+        self,
+        *,
+        binary: str,
+        prompt_text: str,
+    ) -> list[str]:
+        safe_prompt = (
+            prompt_text
+            if len(prompt_text) <= _MAX_PRINT_FLAG_CHARS
+            else prompt_text[:_MAX_PRINT_FLAG_CHARS]
+        )
+        args: list[str] = [
+            binary,
             "--output-format",
             "json",
         ]
-        if include_optional_flags:
-            args.extend(
-                [
-                    "--disable-slash-commands",
-                    "--sandbox",
-                    "--mode",
-                    "plan",
-                    "--print-timeout",
-                    f"{int(self._timeout_seconds)}s",
-                ]
-            )
         if self._model:
             args.extend(["--model", self._model])
-        if schema_path is not None and include_optional_flags:
-            args.extend(["--json-schema", str(schema_path)])
+        # Anexa o prompt com '=' para evitar que --print consuma outra flag como valor.
+        args.append(f"--print={safe_prompt}")
         return args
+
+    @staticmethod
+    def _encode_stream_user_message(prompt_text: str) -> str:
+        return json.dumps(
+            {"event": "user", "message": {"content": prompt_text}},
+            ensure_ascii=False,
+        ) + "\n"
 
     async def _invoke_once(
         self,
@@ -278,16 +391,16 @@ class AgyCliTransport(BaseCliTransport):
             json_schema=json_schema if schema_path is None else None,
         )
 
-        args = self._build_args(
+        args = self._build_stream_args(
             binary=binary,
             schema_path=schema_path,
-            include_optional_flags=True,
         )
-        res = await self._runner(args, combined_prompt, workdir, self._timeout_seconds)
+        stdin_payload = self._encode_stream_user_message(combined_prompt)
+        res = await self._runner(args, stdin_payload, workdir, self._timeout_seconds)
 
         if res.returncode != 0 and _UNKNOWN_FLAG_RE.search(res.stderr or ""):
             logger.debug(
-                "agy rejeitou flags opcionais em %s; repetindo com conjunto mínimo de flags",
+                "agy rejeitou flags de stream-json/opcionais em %s; repetindo com --output-format json --print=...",
                 operation,
             )
             fallback_prompt = self._compose_combined_prompt(
@@ -296,12 +409,11 @@ class AgyCliTransport(BaseCliTransport):
                 expect_json=expect_json,
                 json_schema=json_schema,
             )
-            minimal_args = self._build_args(
+            minimal_args = self._build_print_fallback_args(
                 binary=binary,
-                schema_path=None,
-                include_optional_flags=False,
+                prompt_text=fallback_prompt,
             )
-            res = await self._runner(minimal_args, fallback_prompt, workdir, self._timeout_seconds)
+            res = await self._runner(minimal_args, "", workdir, self._timeout_seconds)
 
         if res.returncode != 0:
             self._raise_for_nonzero_exit(res, operation)

@@ -292,6 +292,7 @@ async def generate_interview_prep(
             "interview preparation as JSON only."
         ),
         operation="interview_prep",
+        json_schema=InterviewPrepData.model_json_schema(),
         max_tokens=8192,
         temperature=0.2,
         response_validator=_validate_interview_prep_payload,

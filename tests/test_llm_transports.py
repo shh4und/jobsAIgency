@@ -149,37 +149,65 @@ class TestCliTransportsUnit(unittest.TestCase):
             ("openrouter", "google/gemini-2.5-flash"),
         )
 
-    def test_agy_cli_transport_flags_parsing_and_fallback(self) -> None:
-        seen_calls: list[tuple[list[str], str]] = []
+    def test_agy_cli_transport_stream_json_parsing_and_fallback(self) -> None:
+        # 1) Modo primário: --input-format stream-json --output-format stream-json (NDJSON via stdin)
+        stream_calls: list[tuple[list[str], str]] = []
 
-        async def fake_runner(
+        async def stream_runner(
             args: list[str], stdin_text: str, cwd: Path, timeout: float
         ) -> SubprocessExecutionResult:
-            seen_calls.append((list(args), stdin_text))
-            if len(seen_calls) == 1:
-                # Simula flag opcional desconhecida na primeira tentativa
-                return SubprocessExecutionResult(
-                    returncode=2,
-                    stdout="",
-                    stderr="flag provided but not defined: -disable-slash-commands",
-                    latency_ms=12.0,
-                )
-            payload = {
-                "conversation_id": "agy-conv-123",
-                "model": "gemini-2.5-pro",
-                "structured_output": {"ok": True, "score": 88},
-                "usage": {"input_tokens": 210, "output_tokens": 45, "cached_tokens": 30},
-            }
+            stream_calls.append((list(args), stdin_text))
+            ndjson_out = "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "event": "init",
+                            "conversation_id": "agy-stream-001",
+                            "init": {"cwd": str(cwd)},
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "event": "step_update",
+                            "step_update": {
+                                "conversation_id": "agy-stream-001",
+                                "step_index": 1,
+                                "state": "DONE",
+                                "step_type": "agent_response",
+                                "text_delta": '{"ok": true, "score": 91}\n',
+                            },
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "event": "result",
+                            "result": {
+                                "conversation_id": "agy-stream-001",
+                                "status": "SUCCESS",
+                                "response": '{"ok": true, "score": 91}\n',
+                                "structured_output": {"ok": True, "score": 91},
+                                "usage": {
+                                    "input_tokens": 210,
+                                    "output_tokens": 45,
+                                    "thinking_tokens": 18,
+                                    "cache_read_tokens": 30,
+                                    "total_tokens": 255,
+                                },
+                            },
+                        }
+                    ),
+                ]
+            )
             return SubprocessExecutionResult(
                 returncode=0,
-                stdout=json.dumps(payload),
+                stdout=ndjson_out,
                 stderr="",
                 latency_ms=140.5,
             )
 
         transport = AgyCliTransport(
-            model="gemini-2.5-pro",
-            subprocess_runner=fake_runner,
+            model="gemini-4-neon-medium",
+            subprocess_runner=stream_runner,
         )
         res = asyncio.run(
             transport.complete_json(
@@ -189,18 +217,114 @@ class TestCliTransportsUnit(unittest.TestCase):
                 json_schema={"type": "object"},
             )
         )
-        self.assertEqual(len(seen_calls), 2)
-        self.assertIn("--disable-slash-commands", seen_calls[0][0])
-        self.assertIn("--json-schema", seen_calls[0][0])
-        self.assertIn("--model", seen_calls[1][0])
-        self.assertNotIn("--disable-slash-commands", seen_calls[1][0])
+        self.assertEqual(len(stream_calls), 1)
+        args0, stdin0 = stream_calls[0]
+        self.assertIn("--input-format", args0)
+        self.assertIn("stream-json", args0)
+        self.assertIn("--output-format", args0)
+        self.assertIn("--disable-slash-commands", args0)
+        self.assertIn("--json-schema", args0)
+        self.assertNotIn("--print", args0)
+        self.assertNotIn("--mode", args0)
+        # stdin deve ser uma linha NDJSON válida com event="user"
+        stdin_obj = json.loads(stdin0.strip())
+        self.assertEqual(stdin_obj["event"], "user")
+        self.assertIn("Avalie a vaga", stdin_obj["message"]["content"])
         self.assertEqual(res.provider, "agy_cli")
         self.assertEqual(res.cost_usd, 0.0)
-        self.assertEqual(res.parsed_json, {"ok": True, "score": 88})
+        self.assertEqual(res.parsed_json, {"ok": True, "score": 91})
         self.assertEqual(res.input_tokens, 210)
         self.assertEqual(res.output_tokens, 45)
         self.assertEqual(res.cached_tokens, 30)
-        self.assertEqual(res.generation_id, "agy-conv-123")
+        self.assertEqual(res.reasoning_tokens, 18)
+        self.assertEqual(res.generation_id, "agy-stream-001")
+
+        # 2) Fallback quando versão antiga do agy rejeita --input-format / flags opcionais:
+        #    usa --output-format json --print=<prompt> (sem nunca passar --print antes de --output-format)
+        fallback_calls: list[tuple[list[str], str]] = []
+
+        async def fallback_runner(
+            args: list[str], stdin_text: str, cwd: Path, timeout: float
+        ) -> SubprocessExecutionResult:
+            fallback_calls.append((list(args), stdin_text))
+            if len(fallback_calls) == 1:
+                return SubprocessExecutionResult(
+                    returncode=2,
+                    stdout="",
+                    stderr="flag provided but not defined: -input-format",
+                    latency_ms=12.0,
+                )
+            payload = {
+                "conversation_id": "agy-conv-123",
+                "status": "SUCCESS",
+                "model": "gemini-4-neon-medium",
+                "response": '{"ok": true, "score": 88}',
+                "usage": {"input_tokens": 110, "output_tokens": 25, "cache_read_tokens": 0},
+            }
+            return SubprocessExecutionResult(
+                returncode=0,
+                stdout=json.dumps(payload),
+                stderr="",
+                latency_ms=95.0,
+            )
+
+        transport_fb = AgyCliTransport(
+            model="gemini-4-neon-medium",
+            subprocess_runner=fallback_runner,
+        )
+        res_fb = asyncio.run(
+            transport_fb.complete_json(
+                prompt="Avalie a vaga",
+                system_prompt="Responda em JSON",
+                operation="interview_prep",
+                json_schema={"type": "object"},
+            )
+        )
+        self.assertEqual(len(fallback_calls), 2)
+        fb_args, fb_stdin = fallback_calls[1]
+        self.assertEqual(fb_stdin, "")
+        self.assertIn("--output-format", fb_args)
+        self.assertIn("json", fb_args)
+        self.assertIn("--model", fb_args)
+        self.assertNotIn("--print", fb_args)  # nunca bare --print sem '='
+        print_flag = [a for a in fb_args if a.startswith("--print=")]
+        self.assertEqual(len(print_flag), 1)
+        self.assertIn("Avalie a vaga", print_flag[0])
+        # --output-format vem antes de --print=...
+        self.assertLess(fb_args.index("--output-format"), fb_args.index(print_flag[0]))
+        self.assertEqual(res_fb.parsed_json, {"ok": True, "score": 88})
+        self.assertEqual(res_fb.cached_tokens, 0)
+
+        # 3) Erro explícito no envelope stream-json (status=ERROR)
+        async def err_runner(
+            args: list[str], stdin_text: str, cwd: Path, timeout: float
+        ) -> SubprocessExecutionResult:
+            return SubprocessExecutionResult(
+                returncode=0,
+                stdout=json.dumps(
+                    {
+                        "event": "result",
+                        "result": {
+                            "conversation_id": "agy-err-1",
+                            "status": "ERROR",
+                            "response": "",
+                            "error": "daily limit reached on plan",
+                        },
+                    }
+                ),
+                stderr="",
+                latency_ms=20.0,
+            )
+
+        transport_err = AgyCliTransport(subprocess_runner=err_runner)
+        with self.assertRaises(LLMQuotaExhaustedError):
+            asyncio.run(
+                transport_err.complete_text(
+                    prompt="Escreva carta",
+                    system_prompt="Sistema",
+                    operation="cover_letter",
+                )
+            )
 
     def test_claude_cli_transport_flags_and_structured_output(self) -> None:
         captured: list[tuple[list[str], str]] = []

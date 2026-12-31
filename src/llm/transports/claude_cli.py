@@ -246,13 +246,20 @@ class ClaudeCliTransport(BaseCliTransport):
                 "claude rejeitou flags modernas em %s; repetindo com conjunto mínimo de flags",
                 operation,
             )
+            fallback_prompt = prompt
+            if expect_json and json_schema:
+                compact_schema = json.dumps(json_schema, ensure_ascii=False)
+                if len(compact_schema) <= 12_000:
+                    fallback_prompt = (
+                        f"{prompt}\n\n### REQUIRED JSON SCHEMA\n{compact_schema}"
+                    )
             fallback_args = self._build_args(
                 binary=binary,
                 system_prompt=effective_system,
                 json_schema=None,
                 include_modern_flags=False,
             )
-            res = await self._runner(fallback_args, prompt, workdir, self._timeout_seconds)
+            res = await self._runner(fallback_args, fallback_prompt, workdir, self._timeout_seconds)
 
         if res.returncode != 0:
             self._raise_for_nonzero_exit(res, operation)
