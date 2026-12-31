@@ -64,6 +64,9 @@ describe("F3 — Advanced sorting and HITL filters", () => {
     // Toggle sort direction to asc
     fireEvent.click(screen.getByLabelText("Alternar direção da ordenação"));
 
+    // Open compact Filters popover (Platform, PDF, Duplicates)
+    fireEvent.click(screen.getByRole("button", { name: /^Filtros/i }));
+
     // Filter by Com PDF
     fireEvent.click(screen.getByLabelText("Filtrar por PDF"));
     fireEvent.click(screen.getByRole("option", { name: "Com PDF" }));

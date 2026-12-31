@@ -594,15 +594,16 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
       expect(screen.getByText("Ótimo alinhamento com Python.")).toBeTruthy();
     });
 
-    // Both list row and detail header/metadata strip display posted_at (~ due to dom_relative), expires_at, and duplicate badge
+    // Non-urgent dates live in the detail inspector (keeping master list cards compact);
+    // duplicate alert remains highlighted on both list card and detail header.
     const postedBadges = screen.getAllByText("Publicada ~12/12/2026");
-    expect(postedBadges.length).toBeGreaterThanOrEqual(2);
+    expect(postedBadges.length).toBeGreaterThanOrEqual(1);
     expect(postedBadges[0].closest("[title]")?.getAttribute("title")).toMatch(
       /relativo|aproximada/i,
     );
 
     const expiresBadges = screen.getAllByText("Encerra em 30/04/2027");
-    expect(expiresBadges.length).toBeGreaterThanOrEqual(2);
+    expect(expiresBadges.length).toBeGreaterThanOrEqual(1);
 
     const dupBadges = screen.getAllByText("Possível duplicata (APPLIED)");
     expect(dupBadges.length).toBeGreaterThanOrEqual(2);
@@ -665,11 +666,12 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
     });
 
     const exactPosted = screen.getAllByText("Publicada em 10/05/2025");
-    expect(exactPosted.length).toBeGreaterThanOrEqual(2);
+    expect(exactPosted.length).toBeGreaterThanOrEqual(1);
     expect(exactPosted[0].closest("[title]")?.getAttribute("title")).toContain(
       "JSON-LD",
     );
 
+    // Expired deadline is urgent and highlighted on both list card and detail
     const expiredBadges = screen.getAllByText("Encerra em 20/05/2025");
     expect(expiredBadges.length).toBeGreaterThanOrEqual(2);
     expect(

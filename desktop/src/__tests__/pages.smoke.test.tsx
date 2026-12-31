@@ -724,7 +724,7 @@ describe("Desktop UI rendering smoke tests", () => {
       expect(screen.getByText("Copiado")).toBeTruthy();
     });
 
-    // Preview PDF toggles PdfViewer
+    // Preview PDF switches to Currículo PDF sub-tab with full-height PdfViewer
     fireEvent.click(screen.getByText("Preview PDF"));
     const viewer = screen.getByTestId("pdf-viewer");
     expect(viewer.getAttribute("data-pdf-url")).toBe(
@@ -734,12 +734,14 @@ describe("Desktop UI rendering smoke tests", () => {
       expect(screen.getByText("1 página")).toBeTruthy();
     });
 
-    // Visual ATS Details + JSON toggle
+    // Switch back to Visão Geral & JD sub-tab to inspect Visual ATS Details + JSON toggle
+    fireEvent.click(screen.getByRole("tab", { name: /Visão Geral & JD/i }));
     expect(screen.getByText("Correspondência de Keywords")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /JSON/i }));
     expect(screen.getByText('"keyword_match"')).toBeTruthy();
 
-    // Custom dark Select opens listbox and selects new status
+    // Status Popover opens custom dark Select listbox and saves new status
+    fireEvent.click(screen.getByRole("button", { name: "Alterar status" }));
     fireEvent.click(screen.getByLabelText("Selecionar novo status"));
     expect(screen.getByRole("listbox")).toBeTruthy();
     fireEvent.click(screen.getByRole("option", { name: /Aplicada \(APPLIED\)/ }));

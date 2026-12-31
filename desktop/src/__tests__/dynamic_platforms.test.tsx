@@ -103,6 +103,9 @@ describe("F5 — Dynamic platforms in UI", () => {
       />,
     );
 
+    // Open compact Filters popover first
+    fireEvent.click(screen.getByRole("button", { name: /^Filtros/i }));
+
     const platformTrigger = screen.getByRole("button", {
       name: "Filtrar por plataforma",
     });
