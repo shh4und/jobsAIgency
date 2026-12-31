@@ -217,8 +217,9 @@ describe("Wave 4: SessionsPage UTC -> Local conversion & signal-focused log filt
     fireEvent.click(screen.getByLabelText(/Ocultar WebSocket\/CDP/i));
     expect(screen.getByText("CDP ping frame")).toBeTruthy();
 
-    // Switching level filter to ALL reveals DEBUG line
-    fireEvent.click(screen.getByRole("button", { name: /^ALL\b/i }));
+    // Switching level filter to ALL via compact Select reveals DEBUG line
+    fireEvent.click(screen.getByLabelText("Filtrar por nível de log"));
+    fireEvent.click(screen.getByRole("option", { name: /^ALL\b/i }));
     expect(screen.getByText("Detalhe debug interno")).toBeTruthy();
 
     // Log timestamp & level pills use scale-safe ch/rem widths (never fixed px widths that overlap on larger font scale)
