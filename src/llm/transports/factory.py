@@ -34,6 +34,7 @@ from src.llm.transports.base import (
     resolve_cli_binary,
 )
 from src.llm.transports.claude_cli import ClaudeCliTransport
+from src.llm.transports.cli_pydantic_model import CliPydanticAIModel, StreamTurnSender
 from src.llm.transports.codex_cli import CodexCliTransport
 from src.llm.transports.opencode_cli import OpenCodeCliTransport
 from src.llm.transports.openrouter import OpenRouterTransport
@@ -47,6 +48,8 @@ TEXT_LLM_STAGES: tuple[str, ...] = (
     "cover-letter",
     "interview-prep",
 )
+
+ALL_LLM_STAGES: tuple[str, ...] = (*TEXT_LLM_STAGES, "apply")
 
 _STAGE_ALIASES: dict[str, str] = {
     "triage": "triage",
@@ -68,6 +71,9 @@ _STAGE_ALIASES: dict[str, str] = {
     "cover_letter": "cover-letter",
     "interview-prep": "interview-prep",
     "interview_prep": "interview-prep",
+    "apply": "apply",
+    "browser-apply": "apply",
+    "browser_apply": "apply",
 }
 
 _STAGE_PROVIDER_ATTR: dict[str, str] = {
@@ -78,6 +84,7 @@ _STAGE_PROVIDER_ATTR: dict[str, str] = {
     "onboarding-questions": "ONBOARDING_PROVIDER",
     "cover-letter": "CAREER_KIT_PROVIDER",
     "interview-prep": "CAREER_KIT_PROVIDER",
+    "apply": "APPLY_PROVIDER",
 }
 
 _CLI_BIN_ATTR: dict[str, str] = {
@@ -158,6 +165,8 @@ def _configured_cli_bin(settings: Settings, provider: LLMProvider) -> str | Path
 def _default_openrouter_model_for_stage(settings: Settings, stage: str) -> str:
     if stage == "triage":
         return settings.TRIAGE_MODEL
+    if stage == "apply":
+        return settings.BROWSER_AGENT_MODEL
     if stage == "build-cv":
         return (
             (getattr(settings, "TAILORING_MODEL", None) or "").strip()
@@ -254,6 +263,8 @@ def resolve_stage_provider_and_model(
                 stage_raw_model = getattr(settings, "TRIAGE_MODEL", None)
             elif norm_stage == "build-cv":
                 stage_raw_model = getattr(settings, "TAILORING_MODEL", None)
+            elif norm_stage == "apply":
+                stage_raw_model = getattr(settings, "BROWSER_AGENT_MODEL", None)
             if stage_raw_model and str(stage_raw_model).strip():
                 p_from_stage, m_from_stage = parse_provider_model_spec(
                     stage_raw_model, default_provider=resolved_provider
@@ -431,11 +442,70 @@ def create_llm_transport(
     )
 
 
+def create_apply_cli_model(
+    settings: Settings,
+    *,
+    provider: str | None = None,
+    model: str | None = None,
+    use_vision: bool | None = None,
+    persistent_session: bool = True,
+    timeout_seconds: float | None = None,
+    subprocess_runner: SubprocessRunner | None = None,
+    stateless_transport: LLMTransport | None = None,
+    persistent_turn_sender: StreamTurnSender | None = None,
+) -> CliPydanticAIModel:
+    """Constrói o ``CliPydanticAIModel`` para a etapa ``apply`` (Sub-fase 5B)."""
+    cfg = resolve_stage_provider_and_model(
+        settings,
+        "apply",
+        explicit_provider=provider,
+        explicit_model=model,
+    )
+    if not cfg.is_cli:
+        raise ValueError(
+            f"create_apply_cli_model requer provedor CLI na etapa apply (resolvido: {cfg.provider!r})."
+        )
+    if (
+        subprocess_runner is None
+        and stateless_transport is None
+        and persistent_turn_sender is None
+    ):
+        validate_stage_provider_ready(
+            settings,
+            "apply",
+            explicit_provider=cfg.provider,
+            explicit_model=cfg.model,
+        )
+    cli_timeout = float(
+        timeout_seconds
+        if timeout_seconds is not None
+        else getattr(settings, "CLI_LLM_TIMEOUT_SECONDS", 180.0)
+    )
+    cli_concurrency = int(getattr(settings, "CLI_LLM_CONCURRENCY", 2))
+    effective_vision = (
+        bool(use_vision)
+        if use_vision is not None
+        else bool(getattr(settings, "BROWSER_AGENT_USE_VISION", True))
+    )
+    return CliPydanticAIModel(
+        provider=cfg.provider,
+        model=cfg.model,
+        binary_path=_configured_cli_bin(settings, cfg.provider),
+        timeout_seconds=cli_timeout,
+        max_concurrency=cli_concurrency,
+        use_vision=effective_vision,
+        persistent_session=persistent_session,
+        subprocess_runner=subprocess_runner,
+        stateless_transport=stateless_transport,
+        persistent_turn_sender=persistent_turn_sender,
+    )
+
+
 def is_cli_only_mode(settings: Settings) -> bool:
-    """Retorna ``True`` quando todas as etapas de texto (5A) estão configuradas para provedor CLI."""
+    """Retorna ``True`` quando todas as etapas LLM (5A + 5B apply) estão configuradas para provedor CLI."""
     return all(
         resolve_stage_provider_and_model(settings, stage).is_cli
-        for stage in TEXT_LLM_STAGES
+        for stage in ALL_LLM_STAGES
     )
 
 
@@ -461,7 +531,7 @@ def probe_cli_providers(settings: Settings) -> dict[str, Any]:
         }
 
     stages: dict[str, dict[str, Any]] = {}
-    for stage in TEXT_LLM_STAGES:
+    for stage in ALL_LLM_STAGES:
         cfg = resolve_stage_provider_and_model(settings, stage)
         stages[stage] = {
             "provider": cfg.provider,
@@ -497,8 +567,10 @@ def probe_cli_providers(settings: Settings) -> dict[str, Any]:
 
 
 __all__ = [
+    "ALL_LLM_STAGES",
     "StageLLMConfig",
     "TEXT_LLM_STAGES",
+    "create_apply_cli_model",
     "create_llm_transport",
     "effective_triage_concurrency",
     "is_cli_only_mode",

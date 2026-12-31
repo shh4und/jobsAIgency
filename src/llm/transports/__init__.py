@@ -25,10 +25,18 @@ from src.llm.transports.base import (
     resolve_cli_binary,
 )
 from src.llm.transports.claude_cli import ClaudeCliTransport
+from src.llm.transports.cli_pydantic_model import (
+    CLI_AGENT_TURN_JSON_SCHEMA,
+    PERSISTENT_STREAM_CLI_PROVIDERS,
+    CliPydanticAIModel,
+    PersistentCliStreamSession,
+)
 from src.llm.transports.codex_cli import CodexCliTransport
 from src.llm.transports.factory import (
+    ALL_LLM_STAGES,
     TEXT_LLM_STAGES,
     StageLLMConfig,
+    create_apply_cli_model,
     create_llm_transport,
     effective_triage_concurrency,
     is_cli_only_mode,
@@ -41,12 +49,15 @@ from src.llm.transports.opencode_cli import OpenCodeCliTransport
 from src.llm.transports.openrouter import OpenRouterTransport
 
 __all__ = [
+    "ALL_LLM_STAGES",
     "AgyCliTransport",
     "BaseCliTransport",
+    "CLI_AGENT_TURN_JSON_SCHEMA",
     "CLI_BINARY_NAMES",
     "CLI_DISPLAY_LABELS",
     "CLI_LLM_PROVIDERS",
     "ClaudeCliTransport",
+    "CliPydanticAIModel",
     "CodexCliTransport",
     "LLMCompletionResult",
     "LLMProvider",
@@ -57,11 +68,14 @@ __all__ = [
     "LLMTransportError",
     "OpenCodeCliTransport",
     "OpenRouterTransport",
+    "PERSISTENT_STREAM_CLI_PROVIDERS",
+    "PersistentCliStreamSession",
     "StageLLMConfig",
     "SubprocessExecutionResult",
     "SubprocessRunner",
     "TEXT_LLM_STAGES",
     "VALID_LLM_PROVIDERS",
+    "create_apply_cli_model",
     "create_llm_transport",
     "effective_triage_concurrency",
     "is_cli_only_mode",

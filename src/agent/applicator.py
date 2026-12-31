@@ -38,6 +38,11 @@ from src.agent.ats_playbooks import (
 )
 from src.config import CandidateProfile, JobPosting, JobStatus, Settings, load_candidate_profile
 from src.db import JobRepository
+from src.llm.transports import (
+    LLMQuotaExhaustedError,
+    create_apply_cli_model,
+    resolve_stage_provider_and_model,
+)
 from src.logging_utils import (
     attach_session_file_handler,
     get_active_session,
@@ -2232,6 +2237,9 @@ class ApplicationReport:
     dry_run_count: int = 0
     skipped_daily_limit: int = 0
     daily_limit_reached: bool = False
+    quota_exhausted: bool = False
+    quota_error: str | None = None
+    skipped_quota_limit: int = 0
     applied_today_start: int = 0
     dry_run_plans: list[dict[str, Any]] = field(default_factory=list)
     session_health_warnings: list[str] = field(default_factory=list)
@@ -2844,6 +2852,20 @@ def _create_openrouter_llm(settings: Settings) -> Any:
     )
 
 
+def _create_apply_llm(settings: Settings) -> Any:
+    """Fábrica padrão de LLM para a etapa ``apply`` (OpenRouter ou CLI local via Sub-fase 5B).
+
+    Quando ``APPLY_PROVIDER`` (ou ``LLM_PROVIDER``) resolve para um provedor CLI
+    (``agy_cli``, ``claude_cli``, ``codex_cli``, ``opencode_cli``), retorna
+    :class:`CliPydanticAIModel` compatível com ``browser-use 1.x`` preservando
+    100% dos guardrails. Caso contrário delega para :func:`_create_openrouter_llm`.
+    """
+    stage_cfg = resolve_stage_provider_and_model(settings, "apply")
+    if stage_cfg.is_cli:
+        return create_apply_cli_model(settings)
+    return _create_openrouter_llm(settings)
+
+
 class JobApplicator:
     """Orquestra candidaturas para vagas ``CV_READY`` com limite diário e HITL."""
 
@@ -2879,7 +2901,7 @@ class JobApplicator:
         )
         self._max_steps = max(1, resolved_max_steps)
         self._browser_factory = browser_factory or _create_chromium_browser
-        self._llm_factory = llm_factory or _create_openrouter_llm
+        self._llm_factory = llm_factory or _create_apply_llm
         self._agent_factory = agent_factory
         self._human_pause_handler = human_pause_handler
         self._jev_client = jev_client
@@ -2976,6 +2998,9 @@ class JobApplicator:
         }
         preserve_hitl_tabs = False
         captured_post_catalog: dict[str, Any] | None = None
+        llm: Any = None
+        effective_model_name: str | None = getattr(self._settings, "BROWSER_AGENT_MODEL", None)
+        effective_provider: str | None = None
         agent: Any = None
         agent_task: asyncio.Task[Any] | None = None
         result: Any = None
@@ -3056,6 +3081,20 @@ class JobApplicator:
                 return guard_status
 
             llm = self._llm_factory(self._settings)
+            effective_model_name = (
+                getattr(llm, "model_name", None)
+                or getattr(llm, "model", None)
+                or getattr(self._settings, "BROWSER_AGENT_MODEL", None)
+            )
+            effective_provider = (
+                getattr(llm, "cli_provider", None)
+                or (
+                    llm.provider
+                    if isinstance(getattr(llm, "provider", None), str)
+                    else None
+                )
+                or getattr(llm, "system", None)
+            )
             tools = Tools()
 
             @tools.action(
@@ -3327,7 +3366,7 @@ class JobApplicator:
             _install_live_history_tracker(
                 agent,
                 job_id=job.id,
-                model_name=getattr(self._settings, "BROWSER_AGENT_MODEL", None),
+                model_name=effective_model_name,
                 repository=repository,
                 run_db_sync=_run_db_sync,
                 form_state=form_state,
@@ -3356,7 +3395,8 @@ class JobApplicator:
                     "job_id": job.id,
                     "title": job.title,
                     "company": job.company,
-                    "model": getattr(self._settings, "BROWSER_AGENT_MODEL", None),
+                    "model": effective_model_name,
+                    "provider": effective_provider,
                     "mode": getattr(self._settings, "BROWSER_AGENT_MODE", "ultrafast"),
                     "auto_submit": self._auto_submit,
                     "max_steps": self._max_steps,
@@ -3367,6 +3407,27 @@ class JobApplicator:
             agent_task = asyncio.create_task(agent.run(max_steps=self._max_steps))
             try:
                 result = await agent_task
+            except LLMQuotaExhaustedError as exc:
+                quota_url = (
+                    str(form_state.get("current_url") or "").strip() or job.canonical_url
+                )
+                quota_reason = (
+                    "Limite de quota/assinatura do CLI atingido na etapa apply; "
+                    f"execução pausada com segurança: {exc}"
+                )[:500]
+                repository.mark_hitl_pending(job.id, quota_reason, quota_url)
+                preserve_hitl_tabs = True
+                logger.warning(
+                    "apply pausado: limite de quota/assinatura CLI atingido",
+                    extra={
+                        "job_id": job.id,
+                        "title": job.title,
+                        "provider": effective_provider,
+                        "model": effective_model_name,
+                        "error": str(exc)[:300],
+                    },
+                )
+                raise
             except asyncio.CancelledError:
                 if agent_task is not None and not agent_task.done():
                     agent_task.cancel()
@@ -3543,7 +3604,8 @@ class JobApplicator:
                             "title": job.title,
                             "company": job.company,
                             "canonical_url": job.canonical_url,
-                            "model": getattr(self._settings, "BROWSER_AGENT_MODEL", None),
+                            "model": effective_model_name,
+                            "provider": effective_provider,
                             "mode": getattr(self._settings, "BROWSER_AGENT_MODE", "ultrafast"),
                             "hitl_state": hitl_state,
                             "expired_state": expired_state,
@@ -3569,7 +3631,8 @@ class JobApplicator:
                         "apply: resumo da execução do agente",
                         extra={
                             "job_id": job.id,
-                            "model": getattr(self._settings, "BROWSER_AGENT_MODEL", None),
+                            "model": effective_model_name,
+                            "provider": effective_provider,
                             "agent_status": history_payload.get("status"),
                             "steps": history_payload.get("steps"),
                             "duration_s": history_payload.get("duration_s"),
@@ -3606,6 +3669,9 @@ class JobApplicator:
                             settings=self._settings,
                         )
                     summary_cost = _parse_float_cost(history_payload.get("cost_usd"))
+                    is_cli_llm = bool(getattr(llm, "is_cli", False))
+                    if summary_cost is None and is_cli_llm:
+                        summary_cost = 0.0
                     if summary_cost is not None:
                         usage_dict = history_payload.get("usage") or {}
                         session_id = (
@@ -3617,12 +3683,12 @@ class JobApplicator:
                                 stage="apply",
                                 event_name="apply: resumo da execução do agente",
                                 job_id=job.id,
-                                model=getattr(self._settings, "BROWSER_AGENT_MODEL", None),
-                                provider=None,
+                                model=effective_model_name,
+                                provider=effective_provider,
                                 input_tokens=usage_dict.get("input") or usage_dict.get("input_tokens"),
                                 output_tokens=usage_dict.get("output") or usage_dict.get("output_tokens"),
                                 cached_tokens=usage_dict.get("cache_read") or usage_dict.get("cached_tokens"),
-                                cost_usd=summary_cost,
+                                cost_usd=0.0 if is_cli_llm else summary_cost,
                                 source_key=f"apply:{session_id or 'nosession'}:{job.id}:summary",
                             )
                         except Exception:
@@ -3630,6 +3696,13 @@ class JobApplicator:
                                 "falha não-crítica ao registrar custo resumo no repositório",
                                 exc_info=True,
                             )
+            if llm is not None:
+                aclose_llm = getattr(llm, "aclose", None)
+                if callable(aclose_llm):
+                    with contextlib.suppress(Exception):
+                        close_res = aclose_llm()
+                        if inspect.isawaitable(close_res):
+                            await close_res
             if not owns_browser:
                 await self._reset_shared_browser_between_jobs(
                     browser,
@@ -3887,6 +3960,18 @@ class JobApplicator:
         if not getattr(self._settings, "JEV_ENABLED", False) or not getattr(
             self._settings, "JEV_BROWSER_GUARD_ENABLED", False
         ):
+            return None, False
+
+        if (
+            jev_client_provider is None
+            and self._jev_client is None
+            and self._jev_client_factory is None
+            and not (self._settings.OPENROUTER_API_KEY.get_secret_value() or "").strip()
+        ):
+            logger.debug(
+                "guardrail Jev desativado automaticamente: OPENROUTER_API_KEY ausente (modo CLI)",
+                extra={"job_id": job.id},
+            )
             return None, False
 
         snapshot = await self._capture_guard_snapshot(browser, job, navigate=True)
@@ -4459,13 +4544,35 @@ class JobApplicator:
                     )
                     break
 
+                has_jev_backend = (
+                    self._jev_client is not None
+                    or self._jev_client_factory is not None
+                    or bool((self._settings.OPENROUTER_API_KEY.get_secret_value() or "").strip())
+                )
                 try:
                     outcome = await self.apply_job(
                         job,
                         repository,
                         browser_provider=None if self._dry_run else _get_shared_browser,
-                        jev_client_provider=None if self._dry_run else _get_shared_jev_client,
+                        jev_client_provider=(
+                            None if (self._dry_run or not has_jev_backend) else _get_shared_jev_client
+                        ),
                     )
+                except LLMQuotaExhaustedError as exc:
+                    report.quota_exhausted = True
+                    report.quota_error = str(exc)[:400]
+                    report.hitl_pending += 1
+                    report.skipped_quota_limit = max(0, len(jobs) - idx - 1)
+                    logger.warning(
+                        "limite de quota/assinatura CLI atingido; interrompendo fila apply com segurança",
+                        extra={
+                            "job_id": job.id,
+                            "title": job.title,
+                            "remaining_jobs": report.skipped_quota_limit,
+                            "error": str(exc)[:300],
+                        },
+                    )
+                    break
                 except Exception as exc:
                     report.jobs_failed += 1
                     repository.update_status(

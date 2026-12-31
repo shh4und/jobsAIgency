@@ -126,6 +126,9 @@ class Settings(BaseSettings):
     CAREER_KIT_PROVIDER: Literal[
         "openrouter", "agy_cli", "claude_cli", "codex_cli", "opencode_cli"
     ] | None = None
+    APPLY_PROVIDER: Literal[
+        "openrouter", "agy_cli", "claude_cli", "codex_cli", "opencode_cli"
+    ] | None = None
     CLI_LLM_CONCURRENCY: int = Field(default=2, ge=1, le=8)
     CLI_TRIAGE_CONCURRENCY: int = Field(default=2, ge=1, le=4)
     CLI_LLM_TIMEOUT_SECONDS: float = Field(default=180.0, gt=0.0, le=900.0)
@@ -273,6 +276,7 @@ class Settings(BaseSettings):
         "MASTER_CV_PROVIDER",
         "ONBOARDING_PROVIDER",
         "CAREER_KIT_PROVIDER",
+        "APPLY_PROVIDER",
         mode="before",
     )
     @classmethod
