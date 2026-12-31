@@ -12,8 +12,40 @@ import { Select } from "./Select";
 export function NotificationsSettingsTab() {
   const { prefs } = useNotifications();
 
+  const renderSwitch = (
+    checked: boolean,
+    onChange: (next: boolean) => void,
+    ariaLabel: string,
+  ) => (
+    <span className="relative inline-flex shrink-0 items-center">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        aria-label={ariaLabel}
+        className="peer sr-only"
+      />
+      <span
+        aria-hidden="true"
+        className={`relative inline-flex h-5 w-9 items-center rounded-full border transition peer-focus-visible:ring-2 peer-focus-visible:ring-accent/60 ${
+          checked
+            ? "border-accent bg-accent"
+            : "border-hairline-strong bg-surface-2"
+        }`}
+      >
+        <span
+          className={`inline-block h-3.5 w-3.5 transform rounded-full shadow-xs transition ${
+            checked
+              ? "translate-x-4 bg-canvas"
+              : "translate-x-0.5 bg-ink-primary"
+          }`}
+        />
+      </span>
+    </span>
+  );
+
   return (
-    <div className="mx-auto max-w-4xl space-y-5">
+    <div className="mx-auto max-w-6xl space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-sans text-xl font-semibold tracking-tight text-ink-primary">
@@ -61,18 +93,14 @@ export function NotificationsSettingsTab() {
               Toasts empilháveis na interface (In-App)
             </p>
             <p className="text-[0.6875rem] text-ink-secondary">
-              Exibe até 3 avisos simultâneos no canto inferior direito enquanto o app está aberto.
+              Exibe até 3 avisos simultâneos no canto superior direito enquanto o app está aberto.
             </p>
           </div>
-          <input
-            type="checkbox"
-            checked={prefs.inAppEnabled}
-            onChange={(e) =>
-              updateNotificationPrefs({ inAppEnabled: e.target.checked })
-            }
-            aria-label="Ativar notificações in-app"
-            className="h-4 w-4 accent-accent"
-          />
+          {renderSwitch(
+            prefs.inAppEnabled,
+            (next) => updateNotificationPrefs({ inAppEnabled: next }),
+            "Ativar notificações in-app",
+          )}
         </label>
 
         <div className="flex flex-wrap items-center justify-between gap-4 border-t border-hairline pt-3">
@@ -121,15 +149,11 @@ export function NotificationsSettingsTab() {
               </p>
             </div>
           </div>
-          <input
-            type="checkbox"
-            checked={prefs.soundEnabled}
-            onChange={(e) =>
-              updateNotificationPrefs({ soundEnabled: e.target.checked })
-            }
-            aria-label="Ativar som sutil de notificações"
-            className="h-4 w-4 accent-accent"
-          />
+          {renderSwitch(
+            prefs.soundEnabled,
+            (next) => updateNotificationPrefs({ soundEnabled: next }),
+            "Ativar som sutil de notificações",
+          )}
         </label>
       </section>
 
@@ -158,17 +182,14 @@ export function NotificationsSettingsTab() {
                   {cat.description}
                 </p>
               </div>
-              <input
-                type="checkbox"
-                checked={prefs.events[cat.id]}
-                onChange={(e) =>
+              {renderSwitch(
+                prefs.events[cat.id],
+                (next) =>
                   updateNotificationPrefs({
-                    events: { [cat.id]: e.target.checked },
-                  })
-                }
-                aria-label={`Notificar: ${cat.label}`}
-                className="h-4 w-4 accent-accent"
-              />
+                    events: { [cat.id]: next },
+                  }),
+                `Notificar: ${cat.label}`,
+              )}
             </label>
           ))}
         </div>

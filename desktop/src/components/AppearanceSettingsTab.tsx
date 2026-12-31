@@ -425,12 +425,31 @@ export function AppearanceSettingsTab() {
             </p>
           </div>
 
-          <input
-            type="checkbox"
-            checked={prefs.sidebarCollapsed}
-            onChange={(e) => setSidebarCollapsed(e.target.checked)}
-            aria-label="Sidebar recolhida (modo rail 56px)"
-          />
+          <span className="relative inline-flex shrink-0 items-center">
+            <input
+              type="checkbox"
+              checked={prefs.sidebarCollapsed}
+              onChange={(e) => setSidebarCollapsed(e.target.checked)}
+              aria-label="Sidebar recolhida (modo rail 56px)"
+              className="peer sr-only"
+            />
+            <span
+              aria-hidden="true"
+              className={`relative inline-flex h-5 w-9 items-center rounded-full border transition peer-focus-visible:ring-2 peer-focus-visible:ring-accent/60 ${
+                prefs.sidebarCollapsed
+                  ? "border-accent bg-accent"
+                  : "border-hairline-strong bg-surface-2"
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full shadow-xs transition ${
+                  prefs.sidebarCollapsed
+                    ? "translate-x-4 bg-canvas"
+                    : "translate-x-0.5 bg-ink-primary"
+                }`}
+              />
+            </span>
+          </span>
         </label>
       </section>
 

@@ -177,6 +177,12 @@ export default function App() {
   const [cancellingPipeline, setCancellingPipeline] = useState(false);
 
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const [profileDirty, setProfileDirty] = useState(false);
+  const [pendingNav, setPendingNav] = useState<{
+    sourceLabel: string;
+    onConfirm: () => void;
+  } | null>(null);
   const { toasts } = useNotifications();
 
   const logIdRef = useRef(1);
@@ -673,36 +679,110 @@ export default function App() {
     [handleRunStep],
   );
 
-  const handleNavigateToJobs = useCallback((status: JobStatus | "ALL" = "ALL") => {
-    setJobsInitialStatus(status);
-    setActiveView("jobs");
-  }, []);
+  const runWithUnsavedGuard = useCallback(
+    (targetView: NavView, action: () => void) => {
+      if (activeView === "settings" && settingsDirty && targetView !== "settings") {
+        setPendingNav({
+          sourceLabel: "Configurações (.env)",
+          onConfirm: () => {
+            setSettingsDirty(false);
+            setPendingNav(null);
+            action();
+          },
+        });
+        return;
+      }
+      if (activeView === "profile" && profileDirty && targetView !== "profile") {
+        setPendingNav({
+          sourceLabel: "Perfil do Candidato",
+          onConfirm: () => {
+            setProfileDirty(false);
+            setPendingNav(null);
+            action();
+          },
+        });
+        return;
+      }
+      action();
+    },
+    [activeView, profileDirty, settingsDirty],
+  );
 
-  const handleNavigateToSession = useCallback((sessionId: string) => {
-    setSelectedSessionId(sessionId);
-    setActiveView("sessions");
-  }, []);
+  const handleSelectView = useCallback(
+    (nextView: NavView) => {
+      runWithUnsavedGuard(nextView, () => setActiveView(nextView));
+    },
+    [runWithUnsavedGuard],
+  );
+
+  const handleNavigateToJobs = useCallback(
+    (status: JobStatus | "ALL" = "ALL") => {
+      runWithUnsavedGuard("jobs", () => {
+        setJobsInitialStatus(status);
+        setActiveView("jobs");
+      });
+    },
+    [runWithUnsavedGuard],
+  );
+
+  const handleNavigateToSession = useCallback(
+    (sessionId: string) => {
+      runWithUnsavedGuard("sessions", () => {
+        setSelectedSessionId(sessionId);
+        setActiveView("sessions");
+      });
+    },
+    [runWithUnsavedGuard],
+  );
 
   const handleNavigateToSettings = useCallback(
     (tab: SettingsTab = "accounts") => {
-      setSettingsInitialTab(tab);
-      setActiveView("settings");
+      runWithUnsavedGuard("settings", () => {
+        setSettingsInitialTab(tab);
+        setActiveView("settings");
+      });
     },
-    [],
+    [runWithUnsavedGuard],
   );
 
   const handleNavigateNotificationAction = useCallback(
     (action: NotificationActionTarget) => {
-      if (action.view === "jobs" && action.jobStatus) {
-        setJobsInitialStatus(action.jobStatus);
-      }
-      if (action.view === "sessions" && action.sessionId) {
-        setSelectedSessionId(action.sessionId);
-      }
-      setActiveView(action.view);
+      runWithUnsavedGuard(action.view, () => {
+        if (action.view === "jobs" && action.jobStatus) {
+          setJobsInitialStatus(action.jobStatus);
+        }
+        if (action.view === "sessions" && action.sessionId) {
+          setSelectedSessionId(action.sessionId);
+        }
+        setActiveView(action.view);
+      });
     },
-    [],
+    [runWithUnsavedGuard],
   );
+
+  useEffect(() => {
+    if (!pendingNav) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setPendingNav(null);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pendingNav]);
+
+  useEffect(() => {
+    const hasUnsaved =
+      (activeView === "settings" && settingsDirty) ||
+      (activeView === "profile" && profileDirty);
+    if (!hasUnsaved) return;
+    function onBeforeUnload(e: BeforeUnloadEvent) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [activeView, profileDirty, settingsDirty]);
 
   const { prefs: appearance, toggleSidebar } = useAppearance();
 
@@ -741,7 +821,7 @@ export default function App() {
     <div className="surface-grain flex h-full w-full overflow-hidden bg-canvas text-ink-primary">
       <Sidebar
         activeView={activeView}
-        onSelectView={setActiveView}
+        onSelectView={handleSelectView}
         hitlCount={hitlCount}
         pendingQuestionsCount={pendingQuestionsCount}
         totalJobs={totalJobs}
@@ -831,14 +911,62 @@ export default function App() {
 
           {activeView === "master-resumes" && <MasterResumesPage />}
 
-          {activeView === "profile" && <ProfilePage />}
+          {activeView === "profile" && (
+            <ProfilePage onDirtyChange={setProfileDirty} />
+          )}
 
           {activeView === "settings" && (
             <SettingsPage
               initialTab={settingsInitialTab}
               onLaunchBrowser={(url: string) => handleLaunchBrowser(url)}
-              onNavigateToProfile={() => setActiveView("profile")}
+              onNavigateToProfile={() => handleSelectView("profile")}
+              onDirtyChange={setSettingsDirty}
             />
+          )}
+
+          {pendingNav && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="unsaved-nav-guard-title"
+              className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/75 p-4 backdrop-blur-[2px]"
+              onClick={() => setPendingNav(null)}
+            >
+              <div
+                className="w-full max-w-md rounded-[var(--radius-card)] border border-hairline-strong bg-surface-1 p-5 shadow-xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <h2
+                  id="unsaved-nav-guard-title"
+                  className="text-sm font-semibold text-ink-primary"
+                >
+                  Descartar alterações não salvas?
+                </h2>
+                <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
+                  Você possui edições pendentes em{" "}
+                  <span className="font-medium text-ink-primary">
+                    {pendingNav.sourceLabel}
+                  </span>
+                  . Se sair agora, as alterações não salvas serão perdidas.
+                </p>
+                <div className="mt-4 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPendingNav(null)}
+                    className="rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-3 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-hairline-strong hover:bg-surface-3"
+                  >
+                    Continuar editando
+                  </button>
+                  <button
+                    type="button"
+                    onClick={pendingNav.onConfirm}
+                    className="rounded-[var(--radius-control)] bg-status-err px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
+                  >
+                    Descartar e sair
+                  </button>
+                </div>
+              </div>
+            </div>
           )}
 
           {/* Stackable Toasts (up to 3) */}
