@@ -23,6 +23,7 @@ from src.db import JobRepository
 from src.llm.transports import (
     LLMProviderNotConfiguredError,
     LLMQuotaExhaustedError,
+    is_agent_mode,
 )
 from src.onboarding.profile_extractor import MAX_CONTEXT_DOCUMENTS
 from src.resume.engine.ingestion import MAX_RESUME_UPLOAD_BYTES, ResumeIngestionError
@@ -704,6 +705,13 @@ def create_app(
             body = await _read_json_body(request)
             env_path = getattr(request.app.state, "env_path", None)
             updated = patch_env_settings(body, env_path=env_path)
+            event_hub.publish(
+                "settings_updated",
+                {
+                    "LLM_PROVIDER": updated.get("LLM_PROVIDER"),
+                    "agent_mode": bool(updated.get("agent_mode")),
+                },
+            )
             return JSONResponse(updated)
         except ValidationError as exc:
             return _json_error(
@@ -1372,6 +1380,7 @@ def create_app(
                         "pipeline": task_runner.get_status(),
                         "recent_events": event_hub.recent_events(history_limit),
                         "expiring_jobs": expiring_jobs[:10],
+                        "agent_mode": is_agent_mode(settings),
                     },
                 }
             )

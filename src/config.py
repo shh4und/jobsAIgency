@@ -108,7 +108,7 @@ class Settings(BaseSettings):
     # LLM / OpenRouter
     OPENROUTER_API_KEY: SecretStr = Field(default_factory=lambda: SecretStr(""))
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
-    LLM_PROVIDER: Literal["openrouter"] = "openrouter"
+    LLM_PROVIDER: Literal["openrouter", "agent"] = "openrouter"
     TRIAGE_MODEL: str = "deepseek/deepseek-v4.1-flash-1214"
     BROWSER_AGENT_MODEL: str = "mistralai/mistral-5-flash"
     BROWSER_AGENT_MODE: str = "ultrafast"
@@ -224,6 +224,8 @@ class Settings(BaseSettings):
             cleaned = value.strip().lower()
             if not cleaned or cleaned == "api":
                 return "openrouter"
+            if cleaned in {"agent", "coding_agent", "coding-agent", "mcp"}:
+                return "agent"
             if cleaned in {
                 "agy",
                 "agy_cli",

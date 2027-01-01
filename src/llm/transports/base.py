@@ -9,13 +9,17 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
-LLMProvider = Literal["openrouter"]
+LLMProvider = Literal["openrouter", "agent"]
 
-VALID_LLM_PROVIDERS: frozenset[str] = frozenset({"openrouter"})
+VALID_LLM_PROVIDERS: frozenset[str] = frozenset({"openrouter", "agent"})
 
 _PROVIDER_ALIASES: dict[str, LLMProvider] = {
     "openrouter": "openrouter",
     "api": "openrouter",
+    "agent": "agent",
+    "coding_agent": "agent",
+    "coding-agent": "agent",
+    "mcp": "agent",
 }
 
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
@@ -27,6 +31,10 @@ class LLMTransportError(RuntimeError):
 
 class LLMProviderNotConfiguredError(LLMTransportError):
     """Indica ausência de chave de API ou configuração necessária para o provedor."""
+
+
+class LLMAgentModeError(LLMProviderNotConfiguredError):
+    """Indica tentativa de chamada LLM direta com o Modo Coding Agent (``LLM_PROVIDER=agent``) ativo."""
 
 
 class LLMQuotaExhaustedError(LLMTransportError):
@@ -139,6 +147,7 @@ class LLMTransport(ABC):
 
 
 __all__ = [
+    "LLMAgentModeError",
     "LLMCompletionResult",
     "LLMProvider",
     "LLMProviderNotConfiguredError",

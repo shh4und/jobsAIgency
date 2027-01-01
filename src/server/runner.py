@@ -17,6 +17,7 @@ from src.agent.applicator import apply_for_ready_jobs
 from src.config import JobStatus, Settings, get_settings
 from src.db import JobRepository
 from src.ingestion.gmail_client import ingest_job_alerts
+from src.llm.transports import is_agent_mode
 from src.logging_utils import close_session_logging, start_session_logging
 from src.resume.matcher_bridge import build_resumes_for_triaged_jobs
 from src.scraper.jd_extractor import fetch_pending_jds
@@ -28,6 +29,7 @@ logger = logging.getLogger("job_agent.server.runner")
 
 ATOMIC_STEPS: tuple[str, ...] = ("ingest", "fetch-jd", "triage", "build-cv", "apply")
 PIPELINE_STEPS: tuple[str, ...] = ("ingest", "fetch-jd", "triage", "build-cv")
+AI_PIPELINE_STEPS: frozenset[str] = frozenset({"triage", "build-cv", "apply"})
 JOB_ID_SUPPORTED_STEPS = frozenset({"fetch-jd", "triage", "build-cv", "apply"})
 VALID_STEPS = frozenset((*ATOMIC_STEPS, "pipeline"))
 _REPORT_KEY_MAP: dict[str, str] = {
@@ -140,6 +142,18 @@ class PipelineRunner:
         display_step, atomic_steps = _resolve_steps_sequence(steps)
         clean_params = _normalize_step_params(params or {})
 
+        settings = self._settings_provider()
+        if is_agent_mode(settings):
+            ai_steps = [s for s in atomic_steps if s in AI_PIPELINE_STEPS]
+            if ai_steps:
+                joined = ", ".join(ai_steps)
+                raise PipelineConflictError(
+                    f"Modo Coding Agent ativo (LLM_PROVIDER=agent): a(s) etapa(s) de IA "
+                    f"({joined}) devem ser executadas pelo seu agente de código "
+                    "(Claude Code, Codex, Antigravity, Cursor) via job-agent-tool ou MCP. "
+                    "As etapas determinísticas 'ingest' e 'fetch-jd' podem rodar normalmente."
+                )
+
         job_id = clean_params.get("job_id")
         if job_id is not None:
             unsupported = [s for s in atomic_steps if s not in JOB_ID_SUPPORTED_STEPS]
@@ -147,7 +161,6 @@ class PipelineRunner:
                 raise ValueError(
                     f"O parâmetro job_id não é suportado na(s) etapa(s): {', '.join(unsupported)}."
                 )
-            settings = self._settings_provider()
             with JobRepository(settings.DB_PATH) as repo:
                 existing = repo.get_job(job_id)
             if existing is None:

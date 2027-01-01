@@ -35,6 +35,7 @@ from src.config import (
 )
 from src.db import _COLUMNS, JobRepository, _extract_tokens_and_cost, _row_to_job
 from src.ingestion.link_resolver import LinkResolver, canonicalize_url, detect_platform
+from src.llm.transports import is_agent_mode
 
 _SAFE_SESSION_ID_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 _ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
@@ -1067,11 +1068,13 @@ def _mask_secret(secret: str) -> str:
 def read_public_settings(settings: Settings) -> dict[str, Any]:
     """Retorna configurações atuais mascarando segredos."""
     raw_key = settings.OPENROUTER_API_KEY.get_secret_value()
+    llm_provider = getattr(settings, "LLM_PROVIDER", "openrouter")
     return {
         "has_openrouter_key": bool(raw_key.strip()),
         "openrouter_api_key_masked": _mask_secret(raw_key),
+        "agent_mode": is_agent_mode(settings),
         "OPENROUTER_BASE_URL": settings.OPENROUTER_BASE_URL,
-        "LLM_PROVIDER": getattr(settings, "LLM_PROVIDER", "openrouter"),
+        "LLM_PROVIDER": llm_provider,
         "TRIAGE_MODEL": settings.TRIAGE_MODEL,
         "BROWSER_AGENT_MODEL": settings.BROWSER_AGENT_MODEL,
         "BROWSER_AGENT_MODE": settings.BROWSER_AGENT_MODE,
@@ -1252,6 +1255,8 @@ def get_accounts_status(settings: Settings) -> dict[str, Any]:
             profile_error = str(exc)
 
     return {
+        "llm_provider": getattr(settings, "LLM_PROVIDER", "openrouter"),
+        "agent_mode": is_agent_mode(settings),
         "openrouter": {
             "configured": bool(settings.OPENROUTER_API_KEY.get_secret_value().strip()),
             "base_url": settings.OPENROUTER_BASE_URL,

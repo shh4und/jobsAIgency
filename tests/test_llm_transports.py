@@ -79,11 +79,13 @@ class _FakeAsyncOpenAI:
 
 class TestLLMTransports(unittest.TestCase):
     def test_normalize_provider_and_valid_providers(self) -> None:
-        self.assertEqual(VALID_LLM_PROVIDERS, frozenset({"openrouter"}))
+        self.assertEqual(VALID_LLM_PROVIDERS, frozenset({"openrouter", "agent"}))
         self.assertEqual(normalize_provider(None), "openrouter")
         self.assertEqual(normalize_provider(""), "openrouter")
         self.assertEqual(normalize_provider("api"), "openrouter")
         self.assertEqual(normalize_provider("OpenRouter"), "openrouter")
+        self.assertEqual(normalize_provider("agent"), "agent")
+        self.assertEqual(normalize_provider("coding-agent"), "agent")
         with self.assertRaises(ValueError):
             normalize_provider("agy_cli")
 

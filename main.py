@@ -216,8 +216,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser(
         "mcp",
-        help="Fase 3: Inicia o servidor MCP em transporte stdio",
+        help="Inicia o servidor MCP determinístico em transporte stdio (job-agent-mcp)",
     )
+
+    tool_cmd = sub.add_parser(
+        "tool",
+        add_help=False,
+        help="Executa uma ferramenta determinística do Modo Coding Agent (job-agent-tool)",
+    )
+    tool_cmd.add_argument("tool_args", nargs=argparse.REMAINDER)
 
     serve_cmd = sub.add_parser(
         "serve",
@@ -589,7 +596,13 @@ async def _cmd_pipeline(settings: Settings, args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     import time as _time
 
-    args = build_parser().parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "tool":
+        from src.tool_cli import main as run_tool_cli
+
+        return run_tool_cli(raw_argv[1:])
+
+    args = build_parser().parse_args(raw_argv)
     configure_logging(args.log_level, args.log_format)
     session_ctx: SessionRunContext | None = None
     started = _time.perf_counter()

@@ -19,6 +19,7 @@ from openai import AsyncOpenAI
 
 from src.config import Settings
 from src.llm.transports.base import (
+    LLMAgentModeError,
     LLMProvider,
     LLMProviderNotConfiguredError,
     LLMTransport,
@@ -144,6 +145,23 @@ def resolve_stage_provider_and_model(
     )
 
 
+def is_agent_mode(settings: Settings) -> bool:
+    """Retorna ``True`` quando ``LLM_PROVIDER`` está configurado como ``'agent'`` (Modo Coding Agent)."""
+    raw = getattr(settings, "LLM_PROVIDER", "openrouter")
+    try:
+        return normalize_provider(str(raw), default="openrouter") == "agent"
+    except ValueError:
+        return False
+
+
+def _agent_mode_message(stage: str) -> str:
+    return (
+        f"Modo Coding Agent ativo (LLM_PROVIDER=agent): a etapa '{stage}' não faz "
+        "chamadas diretas à OpenRouter. Copie o prompt pronto na interface e cole no seu "
+        "agente de código (Claude Code, Codex, Antigravity, Cursor) usando job-agent-tool ou MCP."
+    )
+
+
 def validate_stage_provider_ready(
     settings: Settings,
     stage: str,
@@ -162,10 +180,13 @@ def validate_stage_provider_ready(
     if openai_client is not None:
         return cfg
 
+    if cfg.provider == "agent":
+        raise LLMAgentModeError(_agent_mode_message(cfg.stage))
+
     api_key = (settings.OPENROUTER_API_KEY.get_secret_value() or "").strip()
     if not api_key:
         raise LLMProviderNotConfiguredError(
-            "OPENROUTER_API_KEY não configurada. Informe sua chave em Configurações."
+            "OPENROUTER_API_KEY não configurada. Informe sua chave em Configurações ou ative o Modo Coding Agent (LLM_PROVIDER=agent)."
         )
     return cfg
 
@@ -204,6 +225,8 @@ def create_llm_transport(
         explicit_model=model,
         reasoning_mode=reasoning_mode,
     )
+    if openai_client is None and cfg.provider == "agent":
+        raise LLMAgentModeError(_agent_mode_message(cfg.stage))
 
     effective_timeout = float(
         timeout_seconds
@@ -236,6 +259,7 @@ __all__ = [
     "TEXT_LLM_STAGES",
     "create_llm_transport",
     "effective_triage_concurrency",
+    "is_agent_mode",
     "normalize_llm_stage",
     "resolve_stage_provider_and_model",
     "validate_stage_provider_ready",
