@@ -125,7 +125,7 @@ async def extract_onboarding_profile(
 
     if llm_transport is None:
         try:
-            stage_cfg = validate_stage_provider_ready(
+            validate_stage_provider_ready(
                 settings,
                 "onboarding-profile",
                 explicit_provider=provider,
@@ -134,14 +134,10 @@ async def extract_onboarding_profile(
             )
         except LLMProviderNotConfiguredError as exc:
             raise ValueError(str(exc)) from exc
-    else:
-        stage_cfg = None
 
-    effective_model = (model or "").strip() or (
-        None
-        if (stage_cfg is not None and stage_cfg.is_cli)
-        else get_recommended_models(settings, task="profile_extraction")["default_model"]
-    )
+    effective_model = (model or "").strip() or get_recommended_models(
+        settings, task="profile_extraction"
+    )["default_model"]
 
     llm_client = NativeResumeLLMClient(
         settings,

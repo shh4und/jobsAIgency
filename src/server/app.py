@@ -23,7 +23,6 @@ from src.db import JobRepository
 from src.llm.transports import (
     LLMProviderNotConfiguredError,
     LLMQuotaExhaustedError,
-    LLMSubprocessTimeoutError,
 )
 from src.onboarding.profile_extractor import MAX_CONTEXT_DOCUMENTS
 from src.resume.engine.ingestion import MAX_RESUME_UPLOAD_BYTES, ResumeIngestionError
@@ -449,8 +448,6 @@ def create_app(
             return _json_error(str(exc), status_code=409)
         except LLMQuotaExhaustedError as exc:
             return _json_error(str(exc), status_code=429)
-        except LLMSubprocessTimeoutError as exc:
-            return _json_error(str(exc), status_code=504)
         except (ValueError, json.JSONDecodeError) as exc:
             return _json_error(str(exc), status_code=400)
         except Exception as exc:
@@ -559,8 +556,6 @@ def create_app(
             return _json_error(str(exc), status_code=409)
         except LLMQuotaExhaustedError as exc:
             return _json_error(str(exc), status_code=429)
-        except LLMSubprocessTimeoutError as exc:
-            return _json_error(str(exc), status_code=504)
         except (ValueError, json.JSONDecodeError) as exc:
             return _json_error(str(exc), status_code=400)
         except Exception as exc:
@@ -1155,8 +1150,6 @@ def create_app(
             return _json_error(str(exc), status_code=409)
         except LLMQuotaExhaustedError as exc:
             return _json_error(str(exc), status_code=429)
-        except LLMSubprocessTimeoutError as exc:
-            return _json_error(str(exc), status_code=504)
         except (ValueError, json.JSONDecodeError) as exc:
             return _json_error(str(exc), status_code=400)
         except Exception as exc:
@@ -1206,8 +1199,6 @@ def create_app(
             return _json_error(str(exc), status_code=409)
         except LLMQuotaExhaustedError as exc:
             return _json_error(str(exc), status_code=429)
-        except LLMSubprocessTimeoutError as exc:
-            return _json_error(str(exc), status_code=504)
         except (ValueError, json.JSONDecodeError) as exc:
             return _json_error(str(exc), status_code=400)
         except Exception as exc:
@@ -1254,8 +1245,6 @@ def create_app(
             return _json_error(str(exc), status_code=409)
         except LLMQuotaExhaustedError as exc:
             return _json_error(str(exc), status_code=429)
-        except LLMSubprocessTimeoutError as exc:
-            return _json_error(str(exc), status_code=504)
         except (ValueError, json.JSONDecodeError) as exc:
             return _json_error(str(exc), status_code=400)
         except Exception as exc:
@@ -1264,12 +1253,6 @@ def create_app(
                 f"Falha ao traduzir Master CV: {exc}",
                 status_code=502,
             )
-
-    async def llm_providers_status(_request: Request) -> JSONResponse:
-        from src.llm.transports import probe_cli_providers
-
-        settings = settings_provider()
-        return JSONResponse(probe_cli_providers(settings), status_code=200)
 
     async def master_resume_update(request: Request) -> JSONResponse:
         settings = settings_provider()
@@ -1509,7 +1492,6 @@ def create_app(
         ),
         Route("/api/config/settings", get_settings_endpoint, methods=["GET"]),
         Route("/api/config/settings", patch_settings_endpoint, methods=["PATCH"]),
-        Route("/api/llm/providers", llm_providers_status, methods=["GET"]),
         Route("/api/accounts/status", accounts_status, methods=["GET"]),
         Route("/api/services/status", services_status, methods=["GET"]),
         Route("/api/services/start", services_start, methods=["POST"]),

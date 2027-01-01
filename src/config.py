@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
@@ -104,42 +105,10 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # LLM / OpenRouter & Provedores CLI (FUT-5A)
-    # Em modo 100% CLI (LLM_PROVIDER != "openrouter"), OPENROUTER_API_KEY pode ficar vazia.
+    # LLM / OpenRouter
     OPENROUTER_API_KEY: SecretStr = Field(default_factory=lambda: SecretStr(""))
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
-    LLM_PROVIDER: Literal[
-        "openrouter", "agy_cli", "claude_cli", "codex_cli", "opencode_cli"
-    ] = "openrouter"
-    TRIAGE_PROVIDER: Literal[
-        "openrouter", "agy_cli", "claude_cli", "codex_cli", "opencode_cli"
-    ] | None = None
-    TAILORING_PROVIDER: Literal[
-        "openrouter", "agy_cli", "claude_cli", "codex_cli", "opencode_cli"
-    ] | None = None
-    MASTER_CV_PROVIDER: Literal[
-        "openrouter", "agy_cli", "claude_cli", "codex_cli", "opencode_cli"
-    ] | None = None
-    ONBOARDING_PROVIDER: Literal[
-        "openrouter", "agy_cli", "claude_cli", "codex_cli", "opencode_cli"
-    ] | None = None
-    CAREER_KIT_PROVIDER: Literal[
-        "openrouter", "agy_cli", "claude_cli", "codex_cli", "opencode_cli"
-    ] | None = None
-    APPLY_PROVIDER: Literal[
-        "openrouter", "agy_cli", "claude_cli", "codex_cli", "opencode_cli"
-    ] | None = None
-    CLI_LLM_CONCURRENCY: int = Field(default=2, ge=1, le=8)
-    CLI_TRIAGE_CONCURRENCY: int = Field(default=2, ge=1, le=4)
-    CLI_LLM_TIMEOUT_SECONDS: float = Field(default=180.0, gt=0.0, le=900.0)
-    AGY_CLI_BIN: Path | None = None
-    CLAUDE_CLI_BIN: Path | None = None
-    CODEX_CLI_BIN: Path | None = None
-    OPENCODE_CLI_BIN: Path | None = None
-    AGY_CLI_MODEL: str | None = None
-    CLAUDE_CLI_MODEL: str | None = None
-    CODEX_CLI_MODEL: str | None = None
-    OPENCODE_CLI_MODEL: str | None = None
+    LLM_PROVIDER: Literal["openrouter"] = "openrouter"
     TRIAGE_MODEL: str = "deepseek/deepseek-v4.1-flash-1214"
     BROWSER_AGENT_MODEL: str = "mistralai/mistral-5-flash"
     BROWSER_AGENT_MODE: str = "ultrafast"
@@ -253,71 +222,29 @@ class Settings(BaseSettings):
             return "openrouter"
         if isinstance(value, str):
             cleaned = value.strip().lower()
-            if not cleaned:
+            if not cleaned or cleaned == "api":
                 return "openrouter"
-            aliases = {
-                "agy": "agy_cli",
-                "agy-cli": "agy_cli",
-                "claude": "claude_cli",
-                "claude-cli": "claude_cli",
-                "claude_code": "claude_cli",
-                "codex": "codex_cli",
-                "codex-cli": "codex_cli",
-                "opencode": "opencode_cli",
-                "opencode-cli": "opencode_cli",
-                "api": "openrouter",
-            }
-            return aliases.get(cleaned, cleaned)
-        return value
-
-    @field_validator(
-        "TRIAGE_PROVIDER",
-        "TAILORING_PROVIDER",
-        "MASTER_CV_PROVIDER",
-        "ONBOARDING_PROVIDER",
-        "CAREER_KIT_PROVIDER",
-        "APPLY_PROVIDER",
-        mode="before",
-    )
-    @classmethod
-    def _normalize_optional_llm_provider(cls, value: Any) -> Any:
-        if value is None:
-            return None
-        if isinstance(value, str):
-            cleaned = value.strip().lower()
-            if not cleaned or cleaned in ("inherit", "default", "global"):
-                return None
-            aliases = {
-                "agy": "agy_cli",
-                "agy-cli": "agy_cli",
-                "claude": "claude_cli",
-                "claude-cli": "claude_cli",
-                "claude_code": "claude_cli",
-                "codex": "codex_cli",
-                "codex-cli": "codex_cli",
-                "opencode": "opencode_cli",
-                "opencode-cli": "opencode_cli",
-                "api": "openrouter",
-            }
-            return aliases.get(cleaned, cleaned)
-        return value
-
-    @field_validator(
-        "AGY_CLI_BIN",
-        "CLAUDE_CLI_BIN",
-        "CODEX_CLI_BIN",
-        "OPENCODE_CLI_BIN",
-        "AGY_CLI_MODEL",
-        "CLAUDE_CLI_MODEL",
-        "CODEX_CLI_MODEL",
-        "OPENCODE_CLI_MODEL",
-        mode="before",
-    )
-    @classmethod
-    def _empty_cli_opt_to_none(cls, value: Any) -> Any:
-        if isinstance(value, str):
-            cleaned = value.strip()
-            return cleaned or None
+            if cleaned in {
+                "agy",
+                "agy_cli",
+                "agy-cli",
+                "claude",
+                "claude_cli",
+                "claude-cli",
+                "claude_code",
+                "codex",
+                "codex_cli",
+                "codex-cli",
+                "opencode",
+                "opencode_cli",
+                "opencode-cli",
+            }:
+                logging.getLogger(__name__).warning(
+                    "Provedor CLI legado %r em LLM_PROVIDER foi descontinuado; usando 'openrouter'.",
+                    value,
+                )
+                return "openrouter"
+            return cleaned
         return value
 
     @field_validator("BROWSER_AGENT_TEMPERATURE", "BROWSER_AGENT_REASONING", mode="before")
@@ -356,10 +283,6 @@ class Settings(BaseSettings):
     @field_validator(
         "CHROMIUM_USER_DATA_DIR",
         "CHROMIUM_EXECUTABLE_PATH",
-        "AGY_CLI_BIN",
-        "CLAUDE_CLI_BIN",
-        "CODEX_CLI_BIN",
-        "OPENCODE_CLI_BIN",
         "DATA_DIR",
         "DB_PATH",
         "PROFILE_PATH",

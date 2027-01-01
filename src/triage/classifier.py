@@ -2016,31 +2016,22 @@ class JobTriageClassifier:
             )
         else:
             stage_cfg = resolve_stage_provider_and_model(settings, "triage")
-            if not stage_cfg.is_cli:
-                self._client = AsyncOpenAI(
-                    api_key=settings.OPENROUTER_API_KEY.get_secret_value(),
-                    base_url=settings.OPENROUTER_BASE_URL,
-                    timeout=60.0,
-                    max_retries=0,
-                )
-                self._transport = OpenRouterTransport(
-                    api_key=settings.OPENROUTER_API_KEY.get_secret_value(),
-                    base_url=settings.OPENROUTER_BASE_URL,
-                    model=stage_cfg.model or settings.TRIAGE_MODEL,
-                    reasoning_mode=stage_cfg.reasoning_mode,
-                    timeout_seconds=60.0,
-                    max_retries=0,
-                    retry_transient=True,
-                    openai_client=self._client,
-                )
-            else:
-                self._transport = create_llm_transport(
-                    settings,
-                    stage="triage",
-                    timeout_seconds=None,
-                    retry_transient=True,
-                )
-                self._client = None
+            self._client = AsyncOpenAI(
+                api_key=settings.OPENROUTER_API_KEY.get_secret_value(),
+                base_url=settings.OPENROUTER_BASE_URL,
+                timeout=60.0,
+                max_retries=0,
+            )
+            self._transport = OpenRouterTransport(
+                api_key=settings.OPENROUTER_API_KEY.get_secret_value(),
+                base_url=settings.OPENROUTER_BASE_URL,
+                model=stage_cfg.model or settings.TRIAGE_MODEL,
+                reasoning_mode=stage_cfg.reasoning_mode,
+                timeout_seconds=60.0,
+                max_retries=0,
+                retry_transient=True,
+                openai_client=self._client,
+            )
         self._external_jev_client = jev_client is not None
         self._jev_client = self._resolve_jev_client(jev_client)
 
@@ -2340,17 +2331,12 @@ class JobTriageClassifier:
         else:
             source_key = f"triage:{session_id or 'nosession'}:{job.id}:attempt:1"
 
-        is_cli = self._transport.is_cli
         effective_provider = res.provider or self._transport.provider or "openrouter"
         effective_model = res.model or self._transport.model
         effective_cost = (
-            0.0
-            if is_cli
-            else (
-                res.cost_usd
-                if res.cost_usd is not None and math.isfinite(res.cost_usd) and res.cost_usd > 0.0
-                else None
-            )
+            res.cost_usd
+            if res.cost_usd is not None and math.isfinite(res.cost_usd) and res.cost_usd > 0.0
+            else None
         )
         usage_dump = (
             res.raw_metadata.get("usage")
@@ -2377,7 +2363,7 @@ class JobTriageClassifier:
             "triagem Stage 2 LLM resposta",
             extra=log_extra,
         )
-        should_persist_usage = is_cli or (effective_cost is not None and effective_cost > 0.0)
+        should_persist_usage = effective_cost is not None and effective_cost > 0.0
         if (
             should_persist_usage
             and repository is not None
@@ -2394,7 +2380,7 @@ class JobTriageClassifier:
                     input_tokens=res.input_tokens,
                     output_tokens=res.output_tokens,
                     cached_tokens=res.cached_tokens,
-                    cost_usd=0.0 if is_cli else float(effective_cost or 0.0),
+                    cost_usd=float(effective_cost or 0.0),
                     latency_ms=res.latency_ms,
                     source_key=source_key,
                 )

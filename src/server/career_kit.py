@@ -55,18 +55,17 @@ def _require_stage_provider_ready(
     model: str | None,
     openai_client: AsyncOpenAI | None,
     llm_transport: LLMTransport | None,
-) -> bool:
+) -> None:
     if llm_transport is not None:
-        return llm_transport.is_cli
+        return
     try:
-        cfg = validate_stage_provider_ready(
+        validate_stage_provider_ready(
             settings,
             stage,
             explicit_provider=provider,
             explicit_model=model,
             openai_client=openai_client,
         )
-        return cfg.is_cli
     except LLMProviderNotConfiguredError as exc:
         raise CareerKitConflictError(str(exc)) from exc
 
@@ -176,7 +175,7 @@ async def generate_job_cover_letter(
     llm_transport: LLMTransport | None = None,
 ) -> dict[str, Any]:
     """Gera e persiste Cover Letter para ``job_id`` sobre ``(tailored_resume, raw_jd)``."""
-    is_cli = _require_stage_provider_ready(
+    _require_stage_provider_ready(
         settings,
         stage="cover-letter",
         provider=provider,
@@ -206,7 +205,7 @@ async def generate_job_cover_letter(
             raw_jd=job.raw_jd,
         )
         recommended = get_recommended_models(settings, task="cover_letter")
-        effective_model = (model or "").strip() or (None if is_cli else recommended["default_model"])
+        effective_model = (model or "").strip() or recommended["default_model"]
         forbidden_skills = _load_forbidden_skills(settings)
 
         llm_client = NativeResumeLLMClient(
@@ -353,7 +352,7 @@ async def generate_job_interview_prep(
     llm_transport: LLMTransport | None = None,
 ) -> dict[str, Any]:
     """Gera e persiste Interview Prep estruturado para ``job_id`` sobre ``(tailored_resume, raw_jd)``."""
-    is_cli = _require_stage_provider_ready(
+    _require_stage_provider_ready(
         settings,
         stage="interview-prep",
         provider=provider,
@@ -383,7 +382,7 @@ async def generate_job_interview_prep(
             raw_jd=job.raw_jd,
         )
         recommended = get_recommended_models(settings, task="interview_prep")
-        effective_model = (model or "").strip() or (None if is_cli else recommended["default_model"])
+        effective_model = (model or "").strip() or recommended["default_model"]
         forbidden_skills = _load_forbidden_skills(settings)
         missing_keywords = _extract_missing_keywords(
             tailored.get("ats_details") or job.ats_details

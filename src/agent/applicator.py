@@ -38,11 +38,7 @@ from src.agent.ats_playbooks import (
 )
 from src.config import CandidateProfile, JobPosting, JobStatus, Settings, load_candidate_profile
 from src.db import JobRepository
-from src.llm.transports import (
-    LLMQuotaExhaustedError,
-    create_apply_cli_model,
-    resolve_stage_provider_and_model,
-)
+from src.llm.transports import LLMQuotaExhaustedError
 from src.logging_utils import (
     attach_session_file_handler,
     get_active_session,
@@ -2852,20 +2848,6 @@ def _create_openrouter_llm(settings: Settings) -> Any:
     )
 
 
-def _create_apply_llm(settings: Settings) -> Any:
-    """Fábrica padrão de LLM para a etapa ``apply`` (OpenRouter ou CLI local via Sub-fase 5B).
-
-    Quando ``APPLY_PROVIDER`` (ou ``LLM_PROVIDER``) resolve para um provedor CLI
-    (``agy_cli``, ``claude_cli``, ``codex_cli``, ``opencode_cli``), retorna
-    :class:`CliPydanticAIModel` compatível com ``browser-use 1.x`` preservando
-    100% dos guardrails. Caso contrário delega para :func:`_create_openrouter_llm`.
-    """
-    stage_cfg = resolve_stage_provider_and_model(settings, "apply")
-    if stage_cfg.is_cli:
-        return create_apply_cli_model(settings)
-    return _create_openrouter_llm(settings)
-
-
 class JobApplicator:
     """Orquestra candidaturas para vagas ``CV_READY`` com limite diário e HITL."""
 
@@ -2901,7 +2883,7 @@ class JobApplicator:
         )
         self._max_steps = max(1, resolved_max_steps)
         self._browser_factory = browser_factory or _create_chromium_browser
-        self._llm_factory = llm_factory or _create_apply_llm
+        self._llm_factory = llm_factory or _create_openrouter_llm
         self._agent_factory = agent_factory
         self._human_pause_handler = human_pause_handler
         self._jev_client = jev_client
@@ -3087,8 +3069,7 @@ class JobApplicator:
                 or getattr(self._settings, "BROWSER_AGENT_MODEL", None)
             )
             effective_provider = (
-                getattr(llm, "cli_provider", None)
-                or (
+                (
                     llm.provider
                     if isinstance(getattr(llm, "provider", None), str)
                     else None
@@ -3412,13 +3393,13 @@ class JobApplicator:
                     str(form_state.get("current_url") or "").strip() or job.canonical_url
                 )
                 quota_reason = (
-                    "Limite de quota/assinatura do CLI atingido na etapa apply; "
+                    "Limite de quota do provedor LLM atingido na etapa apply; "
                     f"execução pausada com segurança: {exc}"
                 )[:500]
                 repository.mark_hitl_pending(job.id, quota_reason, quota_url)
                 preserve_hitl_tabs = True
                 logger.warning(
-                    "apply pausado: limite de quota/assinatura CLI atingido",
+                    "apply pausado: limite de quota do provedor LLM atingido",
                     extra={
                         "job_id": job.id,
                         "title": job.title,
@@ -3669,9 +3650,6 @@ class JobApplicator:
                             settings=self._settings,
                         )
                     summary_cost = _parse_float_cost(history_payload.get("cost_usd"))
-                    is_cli_llm = bool(getattr(llm, "is_cli", False))
-                    if summary_cost is None and is_cli_llm:
-                        summary_cost = 0.0
                     if summary_cost is not None:
                         usage_dict = history_payload.get("usage") or {}
                         session_id = (
@@ -3688,7 +3666,7 @@ class JobApplicator:
                                 input_tokens=usage_dict.get("input") or usage_dict.get("input_tokens"),
                                 output_tokens=usage_dict.get("output") or usage_dict.get("output_tokens"),
                                 cached_tokens=usage_dict.get("cache_read") or usage_dict.get("cached_tokens"),
-                                cost_usd=0.0 if is_cli_llm else summary_cost,
+                                cost_usd=summary_cost,
                                 source_key=f"apply:{session_id or 'nosession'}:{job.id}:summary",
                             )
                         except Exception:
@@ -3969,7 +3947,7 @@ class JobApplicator:
             and not (self._settings.OPENROUTER_API_KEY.get_secret_value() or "").strip()
         ):
             logger.debug(
-                "guardrail Jev desativado automaticamente: OPENROUTER_API_KEY ausente (modo CLI)",
+                "guardrail Jev desativado automaticamente: OPENROUTER_API_KEY ausente",
                 extra={"job_id": job.id},
             )
             return None, False
@@ -4564,7 +4542,7 @@ class JobApplicator:
                     report.hitl_pending += 1
                     report.skipped_quota_limit = max(0, len(jobs) - idx - 1)
                     logger.warning(
-                        "limite de quota/assinatura CLI atingido; interrompendo fila apply com segurança",
+                        "limite de quota do provedor LLM atingido; interrompendo fila apply com segurança",
                         extra={
                             "job_id": job.id,
                             "title": job.title,

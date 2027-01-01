@@ -160,9 +160,6 @@ class NativeResumeEngine:
         )
 
     def _effective_model(self) -> str:
-        cfg = resolve_stage_provider_and_model(self._settings, "build-cv")
-        if cfg.is_cli:
-            return cfg.model or cfg.display_model
         return (
             (getattr(self._settings, "TAILORING_MODEL", None) or "").strip()
             or (getattr(self._settings, "RESUMEMATCHER_MODEL", None) or "").strip()
@@ -222,10 +219,9 @@ class NativeResumeEngine:
         )
 
         prompt_id = self._effective_prompt_id()
-        stage_cfg = resolve_stage_provider_and_model(self._settings, "build-cv")
         llm_client = NativeResumeLLMClient(
             self._settings,
-            model=None if stage_cfg.is_cli else self._effective_model(),
+            model=self._effective_model(),
             openai_client=self._openai_client,
             transport=self._llm_transport,
             repository=repository,

@@ -12,11 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Cliente LLM unificado para o motor nativo de currículos, onboarding e Career Kit (FUT-5A).
+"""Cliente LLM unificado para o motor nativo de currículos, onboarding e Career Kit.
 
-Suporta OpenRouter direto (``OpenRouterTransport``) e provedores CLI locais
-(``agy_cli``, ``claude_cli``, ``codex_cli``, ``opencode_cli``) gravando telemetria
-e custos em ``llm_usage_events`` (``cost_usd=0.0`` para CLIs por assinatura).
+Executa chamadas via ``OpenRouterTransport`` gravando telemetria e custos em
+``llm_usage_events``.
 """
 
 from __future__ import annotations
@@ -109,10 +108,6 @@ class NativeResumeLLMClient:
     def provider(self) -> str:
         return self._transport.provider
 
-    @property
-    def is_cli(self) -> bool:
-        return self._transport.is_cli
-
     async def aclose(self) -> None:
         if not self._external_transport:
             await self._transport.aclose()
@@ -144,17 +139,12 @@ class NativeResumeLLMClient:
         )
 
         if (
-            not self._transport.is_cli
-            and rec.cost_usd is None
+            rec.cost_usd is None
             and rec.input_tokens is None
             and rec.output_tokens is None
         ):
             return
-        persisted_cost = (
-            0.0
-            if self._transport.is_cli
-            else (max(0.0, rec.cost_usd) if rec.cost_usd is not None else 0.0)
-        )
+        persisted_cost = max(0.0, rec.cost_usd) if rec.cost_usd is not None else 0.0
         try:
             if self._repository is not None:
                 self._repository.record_llm_usage(

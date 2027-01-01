@@ -358,7 +358,7 @@ async def extract_master_resume_slot(
 
     if llm_transport is None:
         try:
-            stage_cfg = validate_stage_provider_ready(
+            validate_stage_provider_ready(
                 settings,
                 "master-cv",
                 explicit_provider=provider,
@@ -367,14 +367,10 @@ async def extract_master_resume_slot(
             )
         except LLMProviderNotConfiguredError as exc:
             raise ValueError(str(exc)) from exc
-    else:
-        stage_cfg = None
 
-    effective_model = (model or "").strip() or (
-        None
-        if (stage_cfg is not None and stage_cfg.is_cli)
-        else get_recommended_models(settings, task="resume_extraction")["default_model"]
-    )
+    effective_model = (model or "").strip() or get_recommended_models(
+        settings, task="resume_extraction"
+    )["default_model"]
 
     llm_client = NativeResumeLLMClient(
         settings,

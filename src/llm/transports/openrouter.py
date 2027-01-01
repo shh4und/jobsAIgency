@@ -72,10 +72,6 @@ class OpenRouterTransport(LLMTransport):
     def model(self) -> str:
         return self._model
 
-    @property
-    def is_cli(self) -> bool:
-        return False
-
     async def aclose(self) -> None:
         if not self._external_client:
             await self._client.close()
