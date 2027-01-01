@@ -2,6 +2,7 @@ import {
   Briefcase,
   ChevronUp,
   Coins,
+  FileText,
   Globe,
   LayoutDashboard,
   Loader2,
@@ -33,25 +34,50 @@ export type NavView =
   | "questions"
   | "sessions"
   | "costs"
+  | "master-resumes"
   | "profile"
   | "settings";
 
 interface NavItem {
   id: NavView;
-  folio: string;
   label: string;
   icon: ComponentType<{ className?: string }>;
 }
 
-const NAV_ITEMS: NavItem[] = [
-  { id: "dashboard", folio: "01", label: "Dashboard", icon: LayoutDashboard },
-  { id: "jobs", folio: "02", label: "Vagas", icon: Briefcase },
-  { id: "hitl", folio: "03", label: "Revisão HITL", icon: ShieldAlert },
-  { id: "questions", folio: "04", label: "Perguntas / Q&A", icon: MessageSquareText },
-  { id: "sessions", folio: "05", label: "Sessões & Logs", icon: ScrollText },
-  { id: "costs", folio: "06", label: "Custos & Créditos", icon: Coins },
-  { id: "profile", folio: "07", label: "Perfil", icon: UserCheck },
-  { id: "settings", folio: "08", label: "Configurações", icon: Settings },
+interface NavGroup {
+  id: string;
+  label: string;
+  items: NavItem[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    id: "operation",
+    label: "Operação",
+    items: [
+      { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+      { id: "jobs", label: "Vagas", icon: Briefcase },
+      { id: "hitl", label: "Revisão HITL", icon: ShieldAlert },
+      { id: "questions", label: "Perguntas / Q&A", icon: MessageSquareText },
+    ],
+  },
+  {
+    id: "candidate",
+    label: "Candidato",
+    items: [
+      { id: "master-resumes", label: "Currículos Master", icon: FileText },
+      { id: "profile", label: "Perfil", icon: UserCheck },
+    ],
+  },
+  {
+    id: "system",
+    label: "Sistema",
+    items: [
+      { id: "costs", label: "Custos & Créditos", icon: Coins },
+      { id: "sessions", label: "Sessões & Logs", icon: ScrollText },
+      { id: "settings", label: "Configurações", icon: Settings },
+    ],
+  },
 ];
 
 export interface SidebarProps {
@@ -261,121 +287,132 @@ export function Sidebar({
 
       {/* Navigation */}
       <nav
-        className={`flex-1 space-y-0.5 overflow-y-auto py-3.5 ${
-          collapsed ? "px-1.5" : "px-2.5"
+        className={`flex-1 overflow-y-auto py-3 ${
+          collapsed ? "space-y-1 px-1.5" : "space-y-3.5 px-2.5"
         }`}
         aria-label="Principal"
       >
-        {!collapsed && (
-          <div className="px-2 pb-1.5 text-[0.6875rem] font-medium uppercase tracking-[0.12em] text-ink-muted">
-            Índice
-          </div>
-        )}
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeView === item.id;
-          const railTooltip = getNavTooltip(item);
+        {NAV_GROUPS.map((group, groupIdx) => (
+          <div
+            key={group.id}
+            role="group"
+            aria-label={group.label}
+            className={
+              collapsed && groupIdx > 0
+                ? "border-t border-hairline pt-1.5"
+                : undefined
+            }
+          >
+            {!collapsed && (
+              <div className="px-2.5 pb-1 text-[0.6875rem] font-medium uppercase tracking-[0.12em] text-ink-muted">
+                {group.label}
+              </div>
+            )}
+            <div className="space-y-0.5">
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeView === item.id;
+                const railTooltip = getNavTooltip(item);
 
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                hideRailTooltip();
-                onSelectView(item.id);
-              }}
-              onMouseEnter={(e) => showRailTooltip(railTooltip, e.currentTarget)}
-              onMouseLeave={hideRailTooltip}
-              onFocus={(e) => showRailTooltip(railTooltip, e.currentTarget)}
-              onBlur={hideRailTooltip}
-              aria-label={item.label}
-              title={collapsed ? railTooltip : undefined}
-              className={`group relative flex w-full items-center rounded-[var(--radius-control)] font-medium transition-colors ${
-                collapsed
-                  ? "justify-center px-0 py-2.5"
-                  : "gap-2 px-2.5 py-2 text-left text-[0.8125rem]"
-              } ${
-                isActive
-                  ? "bg-surface-2 text-ink-primary"
-                  : "text-ink-secondary hover:bg-surface-2/60 hover:text-ink-primary"
-              }`}
-            >
-              {isActive && (
-                <span
-                  className="absolute bottom-1.5 left-0 top-1.5 w-[2px] bg-accent"
-                  aria-hidden="true"
-                />
-              )}
-
-              {!collapsed && (
-                <span
-                  aria-hidden="true"
-                  className={`tabular-nums-mono w-4 shrink-0 text-[0.6875rem] ${
-                    isActive ? "text-accent" : "text-ink-muted/80"
-                  }`}
-                >
-                  {item.folio}
-                </span>
-              )}
-
-              <Icon
-                className={`h-4 w-4 shrink-0 transition-colors ${
-                  collapsed ? "" : "h-3.5 w-3.5"
-                } ${
-                  isActive
-                    ? "text-accent"
-                    : "text-ink-muted group-hover:text-ink-secondary"
-                }`}
-              />
-
-              <span className={collapsed ? "sr-only" : "flex-1 truncate"}>
-                {item.label}
-              </span>
-
-              {/* Badges in expanded mode */}
-              {!collapsed && item.id === "hitl" && hitlCount > 0 && (
-                <span className="tabular-nums-mono inline-flex min-w-5 items-center justify-center rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/15 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-status-warn-fg">
-                  {hitlCount}
-                </span>
-              )}
-
-              {!collapsed &&
-                item.id === "questions" &&
-                pendingQuestionsCount > 0 && (
-                  <span className="tabular-nums-mono inline-flex min-w-5 items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-ink-secondary">
-                    {pendingQuestionsCount}
-                  </span>
-                )}
-
-              {!collapsed && item.id === "jobs" && totalJobs > 0 && (
-                <span className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
-                  {totalJobs}
-                </span>
-              )}
-
-              {/* Compact micro-badges in rail mode */}
-              {collapsed && item.id === "hitl" && hitlCount > 0 && (
-                <span
-                  aria-hidden="true"
-                  className="tabular-nums-mono absolute right-1 top-1 inline-flex min-w-3.5 items-center justify-center rounded-[var(--radius-control)] border border-status-warn/50 bg-surface-1 px-0.5 text-[0.625rem] font-semibold leading-tight text-status-warn-fg"
-                >
-                  {hitlCount > 99 ? "99" : hitlCount}
-                </span>
-              )}
-
-              {collapsed &&
-                item.id === "questions" &&
-                pendingQuestionsCount > 0 && (
-                  <span
-                    aria-hidden="true"
-                    className="tabular-nums-mono absolute right-1 top-1 inline-flex min-w-3.5 items-center justify-center rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-0.5 text-[0.625rem] font-semibold leading-tight text-ink-secondary"
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      hideRailTooltip();
+                      onSelectView(item.id);
+                    }}
+                    onMouseEnter={(e) =>
+                      showRailTooltip(railTooltip, e.currentTarget)
+                    }
+                    onMouseLeave={hideRailTooltip}
+                    onFocus={(e) =>
+                      showRailTooltip(railTooltip, e.currentTarget)
+                    }
+                    onBlur={hideRailTooltip}
+                    aria-label={item.label}
+                    aria-current={isActive ? "page" : undefined}
+                    title={collapsed ? railTooltip : undefined}
+                    className={`group relative flex w-full items-center rounded-[var(--radius-control)] font-medium transition-colors ${
+                      collapsed
+                        ? "justify-center px-0 py-2.5"
+                        : "gap-2.5 px-2.5 py-2 text-left text-[0.8125rem]"
+                    } ${
+                      isActive
+                        ? "bg-surface-2 text-ink-primary"
+                        : "text-ink-secondary hover:bg-surface-2/60 hover:text-ink-primary"
+                    }`}
                   >
-                    {pendingQuestionsCount > 99 ? "99" : pendingQuestionsCount}
-                  </span>
-                )}
-            </button>
-          );
-        })}
+                    {isActive && (
+                      <span
+                        className="absolute bottom-1.5 left-0 top-1.5 w-[2px] bg-accent"
+                        aria-hidden="true"
+                      />
+                    )}
+
+                    <Icon
+                      className={`h-4 w-4 shrink-0 transition-colors ${
+                        collapsed ? "" : "h-3.5 w-3.5"
+                      } ${
+                        isActive
+                          ? "text-accent"
+                          : "text-ink-muted group-hover:text-ink-secondary"
+                      }`}
+                    />
+
+                    <span className={collapsed ? "sr-only" : "flex-1 truncate"}>
+                      {item.label}
+                    </span>
+
+                    {/* Badges in expanded mode */}
+                    {!collapsed && item.id === "hitl" && hitlCount > 0 && (
+                      <span className="tabular-nums-mono inline-flex min-w-5 items-center justify-center rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/15 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-status-warn-fg">
+                        {hitlCount}
+                      </span>
+                    )}
+
+                    {!collapsed &&
+                      item.id === "questions" &&
+                      pendingQuestionsCount > 0 && (
+                        <span className="tabular-nums-mono inline-flex min-w-5 items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-ink-secondary">
+                          {pendingQuestionsCount}
+                        </span>
+                      )}
+
+                    {!collapsed && item.id === "jobs" && totalJobs > 0 && (
+                      <span className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
+                        {totalJobs}
+                      </span>
+                    )}
+
+                    {/* Compact micro-badges in rail mode */}
+                    {collapsed && item.id === "hitl" && hitlCount > 0 && (
+                      <span
+                        aria-hidden="true"
+                        className="tabular-nums-mono absolute right-1 top-1 inline-flex min-w-3.5 items-center justify-center rounded-[var(--radius-control)] border border-status-warn/50 bg-surface-1 px-0.5 text-[0.625rem] font-semibold leading-tight text-status-warn-fg"
+                      >
+                        {hitlCount > 99 ? "99" : hitlCount}
+                      </span>
+                    )}
+
+                    {collapsed &&
+                      item.id === "questions" &&
+                      pendingQuestionsCount > 0 && (
+                        <span
+                          aria-hidden="true"
+                          className="tabular-nums-mono absolute right-1 top-1 inline-flex min-w-3.5 items-center justify-center rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-0.5 text-[0.625rem] font-semibold leading-tight text-ink-secondary"
+                        >
+                          {pendingQuestionsCount > 99
+                            ? "99"
+                            : pendingQuestionsCount}
+                        </span>
+                      )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
       </nav>
 
       {/* Footer: discrete Chromium shortcut + consolidated Sidecar/WS status popover */}

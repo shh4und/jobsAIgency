@@ -1,4 +1,5 @@
 pub mod sidecar;
+pub mod typst_pdf;
 
 use tauri::{Manager, RunEvent};
 
@@ -16,6 +17,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             sidecar::backend_status,
             sidecar::restart_backend,
+            typst_pdf::typst_pdf_status,
+            typst_pdf::render_resume_pdf_typst,
+            typst_pdf::render_cover_letter_pdf_typst,
+            typst_pdf::save_pdf_to_downloads,
         ])
         .build(tauri::generate_context!())
         .expect("error while building job-agent Tauri application");

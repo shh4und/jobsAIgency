@@ -143,20 +143,13 @@ const mockAccountsStatus: AccountsStatus = {
 };
 
 const mockServicesHealth: ServicesHealth = {
-  openrouter_proxy: {
-    url: "http://127.0.0.1:8787/health",
+  native_resume_engine: {
+    url: "in-process://src.resume.engine",
     healthy: true,
-    status_code: 200,
-  },
-  resumematcher_backend: {
-    url: "http://127.0.0.1:8000/api/v1/health",
-    healthy: false,
-    error: "Connection refused",
-  },
-  resumematcher_frontend: {
-    url: "http://127.0.0.1:3000",
-    healthy: false,
-    error: "Connection refused",
+    mode: "native",
+    renderer: "playwright_swiss_single",
+    master_slots: ["pt", "en"],
+    tailored_count: 12,
   },
 };
 
@@ -184,13 +177,10 @@ const mockPublicSettings: PublicSettings = {
   SCRAPER_MIN_DELAY_SECONDS: 2,
   SCRAPER_MAX_DELAY_SECONDS: 5,
   SCRAPER_NAV_TIMEOUT_MS: 30000,
-  RESUMEMATCHER_URL: "http://127.0.0.1:8000",
-  RESUMEMATCHER_FRONTEND_URL: "http://127.0.0.1:3000",
-  RESUMEMATCHER_PROMPT_ID: "full",
-  RESUMEMATCHER_AUTOSTART_FRONTEND: false,
-  OPENROUTER_PROXY_AUTOSTART: true,
-  OPENROUTER_PROXY_URL: "http://127.0.0.1:8787",
-  OPENROUTER_PROXY_REASONING_MODE: "enabled_false",
+  TAILORING_MODEL: "anthropic/claude-haiku-5.5",
+  TAILORING_PROMPT_ID: "full",
+  TAILORING_REASONING_MODE: "effort_none",
+  PDF_ENGINE: "auto",
   GMAIL_QUERY: "is:unread job",
   SESSION_LOGS_ENABLED: true,
 };
@@ -453,11 +443,11 @@ describe("Desktop UI rendering smoke tests", () => {
     apiMock.getServicesStatus.mockResolvedValue(mockServicesHealth);
     apiMock.startService.mockResolvedValue({
       ok: true,
-      service: "resumematcher_backend",
+      service: "ollama",
       started: true,
       pid: 9999,
       message: "Serviço iniciado.",
-      command: "uv run app",
+      command: "ollama serve",
     });
     apiMock.getSettings.mockResolvedValue(mockPublicSettings);
     apiMock.patchSettings.mockResolvedValue({
@@ -539,12 +529,18 @@ describe("Desktop UI rendering smoke tests", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("Strong Python & FastAPI match.")).toBeTruthy();
+      expect(
+        screen.getByText(/We are looking for a Senior Python Engineer/i),
+      ).toBeTruthy();
     });
 
     expect(
       screen.getAllByText(/Pergunta aberta sobre pretensão salarial/i).length,
     ).toBeGreaterThan(0);
+
+    // Switch to Triagem & Gaps sub-tab to inspect reasoning and missing requirements
+    fireEvent.click(screen.getByRole("tab", { name: /Triagem & Gaps/i }));
+    expect(screen.getByText("Strong Python & FastAPI match.")).toBeTruthy();
     expect(screen.getByText("Kubernetes")).toBeTruthy();
 
     const viewer = screen.getByTestId("pdf-viewer");
@@ -564,7 +560,9 @@ describe("Desktop UI rendering smoke tests", () => {
       }),
     );
 
+    // Open mini-popover and confirm submission without notes
     fireEvent.click(screen.getByText("Confirmar envio"));
+    fireEvent.click(screen.getByRole("button", { name: /^Confirmar$/ }));
     await waitFor(() => {
       expect(apiMock.updateJobStatus).toHaveBeenCalledWith("job-hitl-1", {
         status: "APPLIED",
@@ -612,7 +610,8 @@ describe("Desktop UI rendering smoke tests", () => {
 
     await waitFor(() => {
       expect(screen.getByText("OpenRouter & Modelos")).toBeTruthy();
-      expect(screen.getByText("http://127.0.0.1:8787/health")).toBeTruthy();
+      expect(screen.getByText("Motor Nativo de Currículos")).toBeTruthy();
+      expect(screen.getByText("PT, EN")).toBeTruthy();
     });
 
     // Profile is no longer a tab inside SettingsPage (moved to Sidebar)
@@ -725,7 +724,7 @@ describe("Desktop UI rendering smoke tests", () => {
       expect(screen.getByText("Copiado")).toBeTruthy();
     });
 
-    // Preview PDF toggles PdfViewer
+    // Preview PDF switches to Currículo PDF sub-tab with full-height PdfViewer
     fireEvent.click(screen.getByText("Preview PDF"));
     const viewer = screen.getByTestId("pdf-viewer");
     expect(viewer.getAttribute("data-pdf-url")).toBe(
@@ -735,12 +734,14 @@ describe("Desktop UI rendering smoke tests", () => {
       expect(screen.getByText("1 página")).toBeTruthy();
     });
 
-    // Visual ATS Details + JSON toggle
+    // Switch back to Visão Geral & JD sub-tab to inspect Visual ATS Details + JSON toggle
+    fireEvent.click(screen.getByRole("tab", { name: /Visão Geral & JD/i }));
     expect(screen.getByText("Correspondência de Keywords")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /JSON/i }));
     expect(screen.getByText('"keyword_match"')).toBeTruthy();
 
-    // Custom dark Select opens listbox and selects new status
+    // Status Popover opens custom dark Select listbox and saves new status
+    fireEvent.click(screen.getByRole("button", { name: "Alterar status" }));
     fireEvent.click(screen.getByLabelText("Selecionar novo status"));
     expect(screen.getByRole("listbox")).toBeTruthy();
     fireEvent.click(screen.getByRole("option", { name: /Aplicada \(APPLIED\)/ }));

@@ -381,6 +381,8 @@ class TestLocalServerAPI(unittest.TestCase):
                     title="Dev Full Stack",
                     company="Jobbol",
                     status=JobStatus.HITL_PENDING,
+                    hitl_reason="Possível clone cross-city",
+                    hitl_url="https://www.glassdoor.com.br/job-listing/no-pdf",
                 )
                 with_pdf_job = JobPosting(
                     canonical_url="https://www.linkedin.com/jobs/view/999000",
@@ -403,13 +405,15 @@ class TestLocalServerAPI(unittest.TestCase):
                 self.assertIn("TRIAGED_IN", blocked.json()["error"])
                 self.assertIn("build-cv", blocked.json()["error"])
 
-                # Mover para TRIAGED_IN (para gerar PDF via build-cv) continua permitido
+                # Mover para TRIAGED_IN (para gerar PDF via build-cv) continua permitido e limpa HITL
                 triaged = client.post(
                     f"/api/jobs/{no_pdf_job.id}/status",
                     json={"status": "TRIAGED_IN"},
                 )
                 self.assertEqual(triaged.status_code, 200)
                 self.assertEqual(triaged.json()["job"]["status"], "TRIAGED_IN")
+                self.assertIsNone(triaged.json()["job"]["hitl_reason"])
+                self.assertIsNone(triaged.json()["job"]["hitl_url"])
 
                 # Com PDF existente no disco, mover para CV_READY funciona normalmente
                 allowed = client.post(

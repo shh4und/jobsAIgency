@@ -20,10 +20,15 @@ vi.mock("@/lib/api", () => ({
       chromium_profile_exists: true,
       profile_exists: true,
     }),
-    getServicesHealth: vi.fn().mockResolvedValue({
-      openrouter_proxy: { ok: false, url: "http://127.0.0.1:8787" },
-      resume_matcher_backend: { ok: false, url: "http://127.0.0.1:8000" },
-      resume_matcher_frontend: { ok: false, url: "http://127.0.0.1:3000" },
+    getServicesStatus: vi.fn().mockResolvedValue({
+      native_resume_engine: {
+        url: "in-process://src.resume.engine",
+        healthy: true,
+        mode: "native",
+        renderer: "playwright_swiss_single",
+        master_slots: ["pt"],
+        tailored_count: 0,
+      },
     }),
     getSettings: vi.fn().mockResolvedValue({}),
     getProfile: vi.fn().mockResolvedValue({
@@ -72,7 +77,7 @@ describe("Wave 8: BrandMark, Collapsible Sidebar Rail, and Appearance Tab", () =
     resetAppearance();
   });
 
-  it("renders clean 18x18 BrandMark + Jobs AI-gency without JA. box or subtitle", () => {
+  it("renders clean 18x18 BrandMark + Jobs AI-gency without JA. box or subtitle and ordered nav items", () => {
     const { container } = render(<SidebarHarness />);
     expect(screen.getByText("Jobs AI-gency")).toBeTruthy();
     expect(screen.queryByText("Mesa de Operações")).toBeNull();
@@ -81,6 +86,27 @@ describe("Wave 8: BrandMark, Collapsible Sidebar Rail, and Appearance Tab", () =
     const brandSvg = container.querySelector('svg[width="18"][height="18"]');
     expect(brandSvg).not.toBeNull();
     expect(brandSvg?.querySelector('path[stroke-width="1.5"]')).not.toBeNull();
+
+    const navLabels = Array.from(container.querySelectorAll("nav button")).map(
+      (btn) => btn.getAttribute("aria-label") ?? btn.textContent ?? "",
+    );
+    expect(navLabels.map((l) => l.trim())).toEqual([
+      expect.stringContaining("Dashboard"),
+      expect.stringContaining("Vagas"),
+      expect.stringContaining("Revisão HITL"),
+      expect.stringContaining("Perguntas"),
+      expect.stringContaining("Currículos Master"),
+      expect.stringContaining("Perfil"),
+      expect.stringContaining("Custos"),
+      expect.stringContaining("Sessões"),
+      expect.stringContaining("Configurações"),
+    ]);
+
+    // 3 semantic navigation groups without numeric 01-09 folios
+    expect(screen.getByRole("group", { name: "Operação" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Candidato" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Sistema" })).toBeTruthy();
+    expect(screen.queryByText("01")).toBeNull();
   });
 
   it("collapses and expands between 228px and 56px, persists state, renders portal tooltips and rail popover", () => {

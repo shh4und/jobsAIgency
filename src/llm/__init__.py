@@ -1,4 +1,4 @@
-"""Clientes e utilitários para modelos auxiliares de decisão (TypeSafe Jev)."""
+"""Clientes e transportes LLM (TypeSafe Jev + LLMTransport OpenRouter)."""
 
 from __future__ import annotations
 
@@ -18,8 +18,30 @@ from src.llm.jev_client import (
     JevTimeoutError,
     JevTransportError,
 )
+from src.llm.transports import (
+    ALL_LLM_STAGES,
+    TEXT_LLM_STAGES,
+    VALID_LLM_PROVIDERS,
+    LLMAgentModeError,
+    LLMCompletionResult,
+    LLMProvider,
+    LLMProviderNotConfiguredError,
+    LLMQuotaExhaustedError,
+    LLMTransport,
+    LLMTransportError,
+    OpenRouterTransport,
+    StageLLMConfig,
+    create_llm_transport,
+    effective_triage_concurrency,
+    is_agent_mode,
+    normalize_provider,
+    parse_llm_json,
+    resolve_stage_provider_and_model,
+    validate_stage_provider_ready,
+)
 
 __all__ = [
+    "ALL_LLM_STAGES",
     "DEFAULT_SCORE_CRITERIA",
     "JevAnswerResult",
     "JevBinaryResult",
@@ -34,4 +56,22 @@ __all__ = [
     "JevStateInput",
     "JevTimeoutError",
     "JevTransportError",
+    "LLMAgentModeError",
+    "LLMCompletionResult",
+    "LLMProvider",
+    "LLMProviderNotConfiguredError",
+    "LLMQuotaExhaustedError",
+    "LLMTransport",
+    "LLMTransportError",
+    "OpenRouterTransport",
+    "StageLLMConfig",
+    "TEXT_LLM_STAGES",
+    "VALID_LLM_PROVIDERS",
+    "create_llm_transport",
+    "effective_triage_concurrency",
+    "is_agent_mode",
+    "normalize_provider",
+    "parse_llm_json",
+    "resolve_stage_provider_and_model",
+    "validate_stage_provider_ready",
 ]

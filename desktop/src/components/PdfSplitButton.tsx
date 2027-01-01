@@ -121,7 +121,7 @@ export function PdfSplitButton({
           type="button"
           disabled={reexporting}
           onClick={onReexportPdf}
-          title="Baixa novamente o PDF oficial do Resume-Matcher sem re-executar o LLM"
+          title="Re-renderiza o PDF a partir do currículo adaptado salvo, sem re-executar o LLM"
           className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-3 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-accent/50 hover:bg-surface-3 disabled:opacity-50"
         >
           {reexporting ? (

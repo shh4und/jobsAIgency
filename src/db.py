@@ -151,6 +151,101 @@ _LLM_USAGE_COLUMNS = (
     "input_tokens, output_tokens, cached_tokens, cost_usd, latency_ms, source_key"
 )
 
+MASTER_RESUME_SLOTS: tuple[str, ...] = ("pt", "en")
+
+_RESUME_ENGINE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS master_resumes (
+    slot              TEXT PRIMARY KEY CHECK (slot IN ('pt', 'en')),
+    language          TEXT NOT NULL,
+    title             TEXT,
+    source_filename   TEXT,
+    raw_text          TEXT NOT NULL DEFAULT '',
+    structured_json   TEXT NOT NULL,
+    template_settings TEXT,
+    content_hash      TEXT,
+    legacy_resume_id  TEXT,
+    is_reviewed       INTEGER NOT NULL DEFAULT 1,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tailored_resumes (
+    id                        TEXT PRIMARY KEY,
+    job_id                    TEXT NOT NULL UNIQUE,
+    master_slot               TEXT NOT NULL CHECK (master_slot IN ('pt', 'en')),
+    language                  TEXT NOT NULL,
+    prompt_id                 TEXT,
+    model                     TEXT,
+    headline_applied          TEXT,
+    structured_json           TEXT NOT NULL,
+    template_settings         TEXT,
+    job_keywords_json         TEXT,
+    ats_score                 REAL,
+    ats_details_json          TEXT,
+    warnings_json             TEXT,
+    cover_letter              TEXT,
+    cover_letter_model        TEXT,
+    cover_letter_updated_at   TEXT,
+    interview_prep_json       TEXT,
+    interview_prep_model      TEXT,
+    interview_prep_updated_at TEXT,
+    created_at                TEXT NOT NULL,
+    updated_at                TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tailored_resumes_job_id ON tailored_resumes (job_id);
+"""
+
+
+def _ensure_resume_engine_schema(conn: sqlite3.Connection) -> None:
+    conn.executescript(_RESUME_ENGINE_SCHEMA)
+    existing_master_cols = {
+        info["name"] for info in conn.execute("PRAGMA table_info(master_resumes)").fetchall()
+    }
+    if "is_reviewed" not in existing_master_cols:
+        conn.execute(
+            "ALTER TABLE master_resumes ADD COLUMN is_reviewed INTEGER NOT NULL DEFAULT 1"
+        )
+    existing_tailored_cols = {
+        info["name"] for info in conn.execute("PRAGMA table_info(tailored_resumes)").fetchall()
+    }
+    for col_name, col_ddl in (
+        ("cover_letter", "TEXT"),
+        ("cover_letter_model", "TEXT"),
+        ("cover_letter_updated_at", "TEXT"),
+        ("interview_prep_json", "TEXT"),
+        ("interview_prep_model", "TEXT"),
+        ("interview_prep_updated_at", "TEXT"),
+    ):
+        if col_name not in existing_tailored_cols:
+            conn.execute(f"ALTER TABLE tailored_resumes ADD COLUMN {col_name} {col_ddl}")
+
+
+# Cache de câmbio (UX-5A): cotações cacheadas por dia civil local + controle de
+# tentativas externas (no máximo 1 requisição HTTP por par e por dia civil).
+_FX_RATES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS fx_rates (
+    pair        TEXT NOT NULL,
+    rate_date   TEXT NOT NULL,
+    rate        REAL NOT NULL,
+    source      TEXT NOT NULL,
+    fetched_at  TEXT NOT NULL,
+    PRIMARY KEY (pair, rate_date)
+);
+
+CREATE TABLE IF NOT EXISTS fx_fetch_attempts (
+    pair          TEXT NOT NULL,
+    attempt_date  TEXT NOT NULL,
+    attempted_at  TEXT NOT NULL,
+    success       INTEGER NOT NULL DEFAULT 0,
+    error         TEXT,
+    PRIMARY KEY (pair, attempt_date)
+);
+"""
+
+
+def _ensure_fx_rates_schema(conn: sqlite3.Connection) -> None:
+    conn.executescript(_FX_RATES_SCHEMA)
+
 POSTED_AT_SOURCE_PRIORITY: dict[str, int] = {
     "json_ld": 100,
     "dom_exact": 90,
@@ -503,6 +598,8 @@ class JobRepository:
         _backfill_other_platforms(conn)
         self._fts5_enabled = _ensure_form_questions_schema(conn)
         _ensure_llm_usage_schema(conn)
+        _ensure_resume_engine_schema(conn)
+        _ensure_fx_rates_schema(conn)
         self._conn = conn
         logger.debug("sqlite aberto", extra={"db_path": str(self._db_path)})
         return self
@@ -724,7 +821,12 @@ class JobRepository:
             if ats_details is not None
             else None
         )
-        clear_hitl = status in (JobStatus.CV_READY, JobStatus.EXPIRED, JobStatus.APPLIED)
+        clear_hitl = status in (
+            JobStatus.TRIAGED_IN,
+            JobStatus.CV_READY,
+            JobStatus.EXPIRED,
+            JobStatus.APPLIED,
+        )
         hitl_sql = ", hitl_reason = NULL, hitl_url = NULL" if clear_hitl else ""
         with self._transaction() as conn:
             cur = conn.execute(
@@ -1723,6 +1825,84 @@ class JobRepository:
             )
             return cur.rowcount == 1
 
+    # ------------------------------------------------------------------ #
+    # Câmbio (fx_rates / fx_fetch_attempts) — UX-5A
+    # ------------------------------------------------------------------ #
+    def get_fx_rate(self, pair: str, rate_date: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT pair, rate_date, rate, source, fetched_at FROM fx_rates "
+            "WHERE pair = ? AND rate_date = ?",
+            (pair, rate_date),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def get_latest_fx_rate(self, pair: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT pair, rate_date, rate, source, fetched_at FROM fx_rates "
+            "WHERE pair = ? ORDER BY rate_date DESC, fetched_at DESC LIMIT 1",
+            (pair,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def upsert_fx_rate(
+        self,
+        *,
+        pair: str,
+        rate_date: str,
+        rate: float,
+        source: str,
+        fetched_at: str,
+    ) -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT INTO fx_rates (pair, rate_date, rate, source, fetched_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(pair, rate_date) DO UPDATE SET
+                    rate = excluded.rate,
+                    source = excluded.source,
+                    fetched_at = excluded.fetched_at
+                """,
+                (pair, rate_date, float(rate), source, fetched_at),
+            )
+
+    def get_fx_attempt(self, pair: str, attempt_date: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT pair, attempt_date, attempted_at, success, error "
+            "FROM fx_fetch_attempts WHERE pair = ? AND attempt_date = ?",
+            (pair, attempt_date),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def claim_fx_attempt(self, pair: str, attempt_date: str, attempted_at: str) -> bool:
+        """Reserva atomicamente a única tentativa externa do dia.
+
+        Retorna ``True`` somente para o primeiro chamador do dia civil; os demais
+        (mesmo em outros processos) recebem ``False`` e NÃO devem fazer HTTP.
+        """
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT OR IGNORE INTO fx_fetch_attempts "
+                "(pair, attempt_date, attempted_at, success, error) VALUES (?, ?, ?, 0, NULL)",
+                (pair, attempt_date, attempted_at),
+            )
+            return cur.rowcount == 1
+
+    def finish_fx_attempt(
+        self,
+        pair: str,
+        attempt_date: str,
+        *,
+        success: bool,
+        error: str | None = None,
+    ) -> None:
+        with self.conn:
+            self.conn.execute(
+                "UPDATE fx_fetch_attempts SET success = ?, error = ? "
+                "WHERE pair = ? AND attempt_date = ?",
+                (1 if success else 0, error, pair, attempt_date),
+            )
+
     def get_costs_summary(
         self,
         *,
@@ -2082,6 +2262,295 @@ class JobRepository:
 
         return stats
 
+    # ------------------------------------------------------------------ #
+    # Motor Nativo de Currículos (master_resumes & tailored_resumes)
+    # ------------------------------------------------------------------ #
+    def upsert_master_resume(
+        self,
+        slot: str,
+        *,
+        language: str,
+        structured_data: dict[str, Any],
+        title: str | None = None,
+        source_filename: str | None = None,
+        raw_text: str = "",
+        template_settings: dict[str, Any] | None = None,
+        content_hash: str | None = None,
+        legacy_resume_id: str | None = None,
+        is_reviewed: bool | None = None,
+    ) -> dict[str, Any]:
+        normalized_slot = slot.strip().lower()
+        if normalized_slot not in MASTER_RESUME_SLOTS:
+            raise ValueError(f"slot inválido para master_resumes: {slot!r} (use 'pt' ou 'en')")
+        now = utcnow().isoformat()
+        structured_json = json.dumps(structured_data, ensure_ascii=False)
+        template_json = (
+            json.dumps(template_settings, ensure_ascii=False)
+            if template_settings is not None
+            else None
+        )
+        effective_hash = content_hash or hashlib.sha256(
+            structured_json.encode("utf-8")
+        ).hexdigest()
+        insert_reviewed = 1 if is_reviewed is None else (1 if is_reviewed else 0)
+        update_reviewed = None if is_reviewed is None else (1 if is_reviewed else 0)
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO master_resumes (
+                    slot, language, title, source_filename, raw_text,
+                    structured_json, template_settings, content_hash,
+                    legacy_resume_id, is_reviewed, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(slot) DO UPDATE SET
+                    language          = excluded.language,
+                    title             = COALESCE(excluded.title, master_resumes.title),
+                    source_filename   = COALESCE(excluded.source_filename, master_resumes.source_filename),
+                    raw_text          = excluded.raw_text,
+                    structured_json   = excluded.structured_json,
+                    template_settings = COALESCE(excluded.template_settings, master_resumes.template_settings),
+                    content_hash      = excluded.content_hash,
+                    legacy_resume_id  = COALESCE(excluded.legacy_resume_id, master_resumes.legacy_resume_id),
+                    is_reviewed       = COALESCE(?, master_resumes.is_reviewed),
+                    updated_at        = excluded.updated_at
+                """,
+                (
+                    normalized_slot,
+                    language.strip().lower() or normalized_slot,
+                    _clean_opt(title),
+                    _clean_opt(source_filename),
+                    raw_text or "",
+                    structured_json,
+                    template_json,
+                    effective_hash,
+                    _clean_opt(legacy_resume_id),
+                    insert_reviewed,
+                    now,
+                    now,
+                    update_reviewed,
+                ),
+            )
+        rec = self.get_master_resume(normalized_slot)
+        assert rec is not None
+        return rec
+
+    def get_master_resume(self, slot: str) -> dict[str, Any] | None:
+        normalized_slot = slot.strip().lower()
+        row = self.conn.execute(
+            "SELECT * FROM master_resumes WHERE slot = ?",
+            (normalized_slot,),
+        ).fetchone()
+        return _row_to_master_resume(row) if row is not None else None
+
+    def list_master_resumes(self) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM master_resumes ORDER BY CASE slot WHEN 'pt' THEN 0 ELSE 1 END"
+        ).fetchall()
+        return [_row_to_master_resume(r) for r in rows]
+
+    def delete_master_resume(self, slot: str) -> bool:
+        normalized_slot = slot.strip().lower()
+        with self._transaction() as conn:
+            cur = conn.execute(
+                "DELETE FROM master_resumes WHERE slot = ?",
+                (normalized_slot,),
+            )
+            return cur.rowcount > 0
+
+    def upsert_tailored_resume(
+        self,
+        *,
+        job_id: str,
+        master_slot: str,
+        language: str,
+        structured_data: dict[str, Any],
+        resume_id: str | None = None,
+        prompt_id: str | None = None,
+        model: str | None = None,
+        headline_applied: str | None = None,
+        template_settings: dict[str, Any] | None = None,
+        job_keywords: dict[str, Any] | None = None,
+        ats_score: float | None = None,
+        ats_details: dict[str, Any] | None = None,
+        warnings: list[str] | None = None,
+    ) -> dict[str, Any]:
+        normalized_slot = master_slot.strip().lower()
+        if normalized_slot not in MASTER_RESUME_SLOTS:
+            raise ValueError(f"master_slot inválido: {master_slot!r}")
+        now = utcnow().isoformat()
+        existing = self.get_tailored_resume_by_job(job_id)
+        eff_id = _clean_opt(resume_id) or (existing["id"] if existing else hashlib.sha256(f"{job_id}:{now}".encode("utf-8")).hexdigest()[:32])
+        structured_json = json.dumps(structured_data, ensure_ascii=False)
+        template_json = (
+            json.dumps(template_settings, ensure_ascii=False)
+            if template_settings is not None
+            else None
+        )
+        keywords_json = (
+            json.dumps(job_keywords, ensure_ascii=False)
+            if job_keywords is not None
+            else None
+        )
+        ats_details_json = (
+            json.dumps(ats_details, ensure_ascii=False)
+            if ats_details is not None
+            else None
+        )
+        warnings_json = (
+            json.dumps(list(warnings), ensure_ascii=False)
+            if warnings is not None
+            else None
+        )
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO tailored_resumes (
+                    id, job_id, master_slot, language, prompt_id, model,
+                    headline_applied, structured_json, template_settings,
+                    job_keywords_json, ats_score, ats_details_json, warnings_json,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(job_id) DO UPDATE SET
+                    id                = excluded.id,
+                    master_slot       = excluded.master_slot,
+                    language          = excluded.language,
+                    prompt_id         = COALESCE(excluded.prompt_id, tailored_resumes.prompt_id),
+                    model             = COALESCE(excluded.model, tailored_resumes.model),
+                    headline_applied  = excluded.headline_applied,
+                    structured_json   = excluded.structured_json,
+                    template_settings = COALESCE(excluded.template_settings, tailored_resumes.template_settings),
+                    job_keywords_json = COALESCE(excluded.job_keywords_json, tailored_resumes.job_keywords_json),
+                    ats_score         = COALESCE(excluded.ats_score, tailored_resumes.ats_score),
+                    ats_details_json  = COALESCE(excluded.ats_details_json, tailored_resumes.ats_details_json),
+                    warnings_json     = COALESCE(excluded.warnings_json, tailored_resumes.warnings_json),
+                    updated_at        = excluded.updated_at
+                """,
+                (
+                    eff_id,
+                    job_id,
+                    normalized_slot,
+                    language.strip().lower() or normalized_slot,
+                    _clean_opt(prompt_id),
+                    _clean_opt(model),
+                    _clean_opt(headline_applied),
+                    structured_json,
+                    template_json,
+                    keywords_json,
+                    ats_score_or_none(ats_score),
+                    ats_details_json,
+                    warnings_json,
+                    now,
+                    now,
+                ),
+            )
+        rec = self.get_tailored_resume_by_job(job_id)
+        assert rec is not None
+        return rec
+
+    def get_tailored_resume_by_job(self, job_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT * FROM tailored_resumes WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        return _row_to_tailored_resume(row) if row is not None else None
+
+    def get_tailored_resume(self, resume_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT * FROM tailored_resumes WHERE id = ?",
+            (resume_id,),
+        ).fetchone()
+        return _row_to_tailored_resume(row) if row is not None else None
+
+    def list_tailored_resumes(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM tailored_resumes ORDER BY updated_at DESC LIMIT ?",
+            (max(1, int(limit)),),
+        ).fetchall()
+        return [_row_to_tailored_resume(r) for r in rows]
+
+    def save_tailored_cover_letter(
+        self,
+        job_id: str,
+        cover_letter: str | None,
+        *,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        """Persiste ou atualiza a cover letter vinculada ao currículo adaptado de ``job_id``."""
+        existing = self.get_tailored_resume_by_job(job_id)
+        if existing is None:
+            raise KeyError(f"Currículo adaptado não encontrado para job_id={job_id!r}")
+        now = utcnow().isoformat()
+        cleaned = (cover_letter or "").strip() or None
+        effective_model = _clean_opt(model) if cleaned is not None else None
+        effective_updated = now if cleaned is not None else None
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                UPDATE tailored_resumes
+                SET cover_letter = ?,
+                    cover_letter_model = COALESCE(?, cover_letter_model),
+                    cover_letter_updated_at = ?,
+                    updated_at = ?
+                WHERE job_id = ?
+                """,
+                (
+                    cleaned,
+                    effective_model,
+                    effective_updated,
+                    now,
+                    job_id,
+                ),
+            )
+            if cleaned is None:
+                conn.execute(
+                    "UPDATE tailored_resumes SET cover_letter_model = NULL WHERE job_id = ?",
+                    (job_id,),
+                )
+        updated = self.get_tailored_resume_by_job(job_id)
+        assert updated is not None
+        return updated
+
+    def save_tailored_interview_prep(
+        self,
+        job_id: str,
+        interview_prep: dict[str, Any] | None,
+        *,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        """Persiste ou atualiza o Interview Prep estruturado vinculado a ``job_id``."""
+        existing = self.get_tailored_resume_by_job(job_id)
+        if existing is None:
+            raise KeyError(f"Currículo adaptado não encontrado para job_id={job_id!r}")
+        now = utcnow().isoformat()
+        prep_json = (
+            json.dumps(interview_prep, ensure_ascii=False)
+            if interview_prep is not None
+            else None
+        )
+        effective_model = _clean_opt(model) if prep_json is not None else None
+        effective_updated = now if prep_json is not None else None
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                UPDATE tailored_resumes
+                SET interview_prep_json = ?,
+                    interview_prep_model = ?,
+                    interview_prep_updated_at = ?,
+                    updated_at = ?
+                WHERE job_id = ?
+                """,
+                (
+                    prep_json,
+                    effective_model,
+                    effective_updated,
+                    now,
+                    job_id,
+                ),
+            )
+        updated = self.get_tailored_resume_by_job(job_id)
+        assert updated is not None
+        return updated
+
 
 def record_usage_best_effort(
     db_path: Path | None,
@@ -2379,5 +2848,78 @@ def _row_to_form_question(row: sqlite3.Row) -> dict[str, Any]:
         "first_seen_at": row["first_seen_at"],
         "last_seen_at": row["last_seen_at"],
         "answered_at": row["answered_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _parse_json_or_none(raw: Any) -> Any:
+    if raw is None or not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+
+
+def _row_to_master_resume(row: sqlite3.Row) -> dict[str, Any]:
+    structured = _parse_json_or_none(row["structured_json"])
+    keys = row.keys()
+    raw_reviewed = row["is_reviewed"] if "is_reviewed" in keys else 1
+    return {
+        "slot": row["slot"],
+        "language": row["language"],
+        "title": row["title"],
+        "source_filename": row["source_filename"],
+        "raw_text": row["raw_text"] or "",
+        "structured_data": structured if isinstance(structured, dict) else {},
+        "template_settings": _parse_json_or_none(row["template_settings"]),
+        "content_hash": row["content_hash"],
+        "legacy_resume_id": row["legacy_resume_id"],
+        "is_reviewed": bool(raw_reviewed),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _row_to_tailored_resume(row: sqlite3.Row) -> dict[str, Any]:
+    structured = _parse_json_or_none(row["structured_json"])
+    keys = set(row.keys())
+    cover_letter = row["cover_letter"] if "cover_letter" in keys else None
+    cover_letter_model = row["cover_letter_model"] if "cover_letter_model" in keys else None
+    cover_letter_updated_at = (
+        row["cover_letter_updated_at"] if "cover_letter_updated_at" in keys else None
+    )
+    raw_interview_prep = (
+        _parse_json_or_none(row["interview_prep_json"])
+        if "interview_prep_json" in keys
+        else None
+    )
+    interview_prep_model = (
+        row["interview_prep_model"] if "interview_prep_model" in keys else None
+    )
+    interview_prep_updated_at = (
+        row["interview_prep_updated_at"] if "interview_prep_updated_at" in keys else None
+    )
+    return {
+        "id": row["id"],
+        "job_id": row["job_id"],
+        "master_slot": row["master_slot"],
+        "language": row["language"],
+        "prompt_id": row["prompt_id"],
+        "model": row["model"],
+        "headline_applied": row["headline_applied"],
+        "structured_data": structured if isinstance(structured, dict) else {},
+        "template_settings": _parse_json_or_none(row["template_settings"]),
+        "job_keywords": _parse_json_or_none(row["job_keywords_json"]),
+        "ats_score": float(row["ats_score"]) if row["ats_score"] is not None else None,
+        "ats_details": _parse_json_or_none(row["ats_details_json"]),
+        "warnings": _parse_json_or_none(row["warnings_json"]) or [],
+        "cover_letter": cover_letter,
+        "cover_letter_model": cover_letter_model,
+        "cover_letter_updated_at": cover_letter_updated_at,
+        "interview_prep": raw_interview_prep if isinstance(raw_interview_prep, dict) else None,
+        "interview_prep_model": interview_prep_model,
+        "interview_prep_updated_at": interview_prep_updated_at,
+        "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }

@@ -114,3 +114,24 @@ export function parseHitlReason(reason: string): ParsedHitlReason {
     isTruncatable,
   };
 }
+
+export type HitlOrigin = "apply" | "triage";
+
+/**
+ * Determines whether a job in the HITL queue came from an application attempt
+ * (post-CV / apply stage) or from triage (pre-CV / JD_FETCHED stage).
+ *
+ * In the pipeline, `apply` only runs on jobs that already have a generated
+ * resume PDF (`pdf_path` / `has_pdf`), whereas triage HITL rules (short JD,
+ * cross-city clone, missing work model, salary outlier) stop before `build-cv`.
+ */
+export function getHitlOrigin(job: {
+  status: string;
+  has_pdf: boolean;
+  pdf_path: string | null;
+}): HitlOrigin {
+  if (job.status === "CV_READY") return "apply";
+  if (job.has_pdf || Boolean(job.pdf_path?.trim())) return "apply";
+  return "triage";
+}
+

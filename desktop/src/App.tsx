@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AgentPromptDialog } from "./components/AgentPromptDialog";
 import { LiveLogDrawer, type LiveLogEntry } from "./components/LiveLogDrawer";
 import { Sidebar, type NavView } from "./components/Sidebar";
 import { ToastStack } from "./components/ToastStack";
 import { TopBar } from "./components/TopBar";
+import {
+  hasAiPipelineStep,
+  type AgentPromptRequest,
+} from "./lib/agentPrompts";
 import { ApiError, api } from "./lib/api";
 import { useAppearance } from "./lib/appearance";
 import {
@@ -34,6 +39,7 @@ import { CostsPage } from "./pages/CostsPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { HitlReviewPage } from "./pages/HitlReviewPage";
 import { JobsPage } from "./pages/JobsPage";
+import { MasterResumesPage } from "./pages/MasterResumesPage";
 import { ProfilePage } from "./pages/ProfilePage";
 import { QuestionsPage } from "./pages/QuestionsPage";
 import { SessionsPage } from "./pages/SessionsPage";
@@ -44,8 +50,11 @@ const DEFAULT_BROWSER_URL = "https://www.linkedin.com/jobs/";
 
 function mergeSummary(
   prev: SummaryResponse | null,
-  incoming: PipelineSummary,
-): SummaryResponse {
+  incoming: PipelineSummary | null | undefined,
+): SummaryResponse | null {
+  if (!incoming || typeof incoming !== "object" || !incoming.counts) {
+    return prev;
+  }
   return {
     counts: incoming.counts,
     total_jobs: incoming.total_jobs,
@@ -141,6 +150,7 @@ function serverEventToLogEntry(
         message: `${event.payload.count} vaga(s) em CV Pronto/HITL expiram nas próximas ${event.payload.within_hours}h.`,
       };
     case "db_updated":
+    case "settings_updated":
       return null;
   }
 }
@@ -169,10 +179,18 @@ export default function App() {
     useState<BackendSidecarStatus | null>(null);
   const [restartingBackend, setRestartingBackend] = useState(false);
   const [launchingBrowser, setLaunchingBrowser] = useState(false);
-  const [runningQuickPipeline, setRunningQuickPipeline] = useState(false);
   const [cancellingPipeline, setCancellingPipeline] = useState(false);
 
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [agentMode, setAgentMode] = useState(false);
+  const [agentPromptRequest, setAgentPromptRequest] =
+    useState<AgentPromptRequest | null>(null);
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const [profileDirty, setProfileDirty] = useState(false);
+  const [pendingNav, setPendingNav] = useState<{
+    sourceLabel: string;
+    onConfirm: () => void;
+  } | null>(null);
   const { toasts } = useNotifications();
 
   const logIdRef = useRef(1);
@@ -197,15 +215,27 @@ export default function App() {
   }, []);
 
   const refreshCoreData = useCallback(async () => {
-    const [summaryResult, pipelineResult] = await Promise.allSettled([
-      api.getSummary(),
-      api.getPipelineStatus(),
-    ]);
+    const [summaryResult, pipelineResult, settingsResult] =
+      await Promise.allSettled([
+        api.getSummary(),
+        api.getPipelineStatus(),
+        typeof api.getSettings === "function"
+          ? api.getSettings()
+          : Promise.resolve(null),
+      ]);
     if (summaryResult.status === "fulfilled") {
       setSummary(summaryResult.value);
     }
     if (pipelineResult.status === "fulfilled") {
       setPipeline(pipelineResult.value);
+    }
+    if (settingsResult.status === "fulfilled" && settingsResult.value) {
+      setAgentMode(
+        Boolean(
+          settingsResult.value.agent_mode ||
+            settingsResult.value.LLM_PROVIDER === "agent",
+        ),
+      );
     }
     if (inTauri) {
       const status = await getBackendStatus().catch(() => null);
@@ -248,9 +278,12 @@ export default function App() {
       if (message.type === "hello") {
         setSummary((prev) => mergeSummary(prev, message.payload.summary));
         setPipeline(message.payload.pipeline);
+        if (typeof message.payload.agent_mode === "boolean") {
+          setAgentMode(message.payload.agent_mode);
+        }
         setLoadingInitial(false);
 
-        if (message.payload.summary.max_daily_applications === undefined) {
+        if (message.payload.summary?.max_daily_applications === undefined) {
           void api
             .getSummary()
             .then((full) => setSummary(full))
@@ -303,8 +336,18 @@ export default function App() {
 
       switch (message.type) {
         case "db_updated": {
-          setSummary((prev) => mergeSummary(prev, message.payload.summary));
+          if (message.payload?.summary) {
+            setSummary((prev) => mergeSummary(prev, message.payload.summary));
+          }
           setRefreshSignal((n) => n + 1);
+          break;
+        }
+        case "settings_updated": {
+          if (typeof message.payload?.agent_mode === "boolean") {
+            setAgentMode(message.payload.agent_mode);
+          } else if (message.payload?.LLM_PROVIDER) {
+            setAgentMode(message.payload.LLM_PROVIDER === "agent");
+          }
           break;
         }
         case "task_started": {
@@ -319,7 +362,9 @@ export default function App() {
           break;
         }
         case "task_finished": {
-          setSummary((prev) => mergeSummary(prev, message.payload.summary));
+          if (message.payload?.summary) {
+            setSummary((prev) => mergeSummary(prev, message.payload.summary));
+          }
           void api
             .getPipelineStatus()
             .then((st) => setPipeline(st))
@@ -535,6 +580,37 @@ export default function App() {
 
   const handleRunStep = useCallback(
     async (request: PipelineRunRequest) => {
+      if (agentMode && hasAiPipelineStep(request.step, request.steps)) {
+        const steps = request.steps ?? (request.step ? [request.step] : []);
+        const onlyStep = steps.length === 1 ? steps[0] : null;
+        if (onlyStep === "triage") {
+          setAgentPromptRequest(
+            request.job_id
+              ? { task: "triage_job", jobId: request.job_id }
+              : { task: "triage_batch", maxJobs: request.max_jobs ?? null },
+          );
+        } else if (onlyStep === "build-cv") {
+          setAgentPromptRequest(
+            request.job_id
+              ? { task: "tailor_job", jobId: request.job_id }
+              : { task: "tailor_batch", maxJobs: request.max_jobs ?? null },
+          );
+        } else if (onlyStep === "apply") {
+          setAgentPromptRequest({
+            task: "apply_assist",
+            jobId: request.job_id ?? null,
+          });
+        } else {
+          setAgentPromptRequest({
+            task: "pipeline_agent",
+            jobId: request.job_id ?? null,
+            maxJobs: request.max_jobs ?? null,
+            steps: request.steps,
+          });
+        }
+        return;
+      }
+
       const task = await api.runPipelineStep(request);
       setPipeline((prev) => ({
         running: true,
@@ -559,28 +635,8 @@ export default function App() {
         { recordInHistory: false },
       );
     },
-    [],
+    [agentMode],
   );
-
-  const handleQuickRunPipeline = useCallback(async () => {
-    setRunningQuickPipeline(true);
-    try {
-      await handleRunStep({ step: "pipeline" });
-    } catch (err) {
-      const msg =
-        err instanceof ApiError
-          ? err.message
-          : "Não foi possível iniciar o pipeline.";
-      pushNotification({
-        category: "system",
-        kind: "error",
-        title: "Erro ao iniciar pipeline",
-        body: msg,
-      });
-    } finally {
-      setRunningQuickPipeline(false);
-    }
-  }, [handleRunStep]);
 
   const handleCancelPipeline = useCallback(async () => {
     setCancellingPipeline(true);
@@ -665,43 +721,147 @@ export default function App() {
     [handleRunStep],
   );
 
-  const handleNavigateToJobs = useCallback((status: JobStatus | "ALL" = "ALL") => {
-    setJobsInitialStatus(status);
-    setActiveView("jobs");
-  }, []);
+  const runWithUnsavedGuard = useCallback(
+    (targetView: NavView, action: () => void) => {
+      if (activeView === "settings" && settingsDirty && targetView !== "settings") {
+        setPendingNav({
+          sourceLabel: "Configurações (.env)",
+          onConfirm: () => {
+            setSettingsDirty(false);
+            setPendingNav(null);
+            action();
+          },
+        });
+        return;
+      }
+      if (activeView === "profile" && profileDirty && targetView !== "profile") {
+        setPendingNav({
+          sourceLabel: "Perfil do Candidato",
+          onConfirm: () => {
+            setProfileDirty(false);
+            setPendingNav(null);
+            action();
+          },
+        });
+        return;
+      }
+      action();
+    },
+    [activeView, profileDirty, settingsDirty],
+  );
 
-  const handleNavigateToSession = useCallback((sessionId: string) => {
-    setSelectedSessionId(sessionId);
-    setActiveView("sessions");
-  }, []);
+  const handleSelectView = useCallback(
+    (nextView: NavView) => {
+      runWithUnsavedGuard(nextView, () => setActiveView(nextView));
+    },
+    [runWithUnsavedGuard],
+  );
+
+  const handleNavigateToJobs = useCallback(
+    (status: JobStatus | "ALL" = "ALL") => {
+      runWithUnsavedGuard("jobs", () => {
+        setJobsInitialStatus(status);
+        setActiveView("jobs");
+      });
+    },
+    [runWithUnsavedGuard],
+  );
+
+  const handleNavigateToSession = useCallback(
+    (sessionId: string) => {
+      runWithUnsavedGuard("sessions", () => {
+        setSelectedSessionId(sessionId);
+        setActiveView("sessions");
+      });
+    },
+    [runWithUnsavedGuard],
+  );
 
   const handleNavigateToSettings = useCallback(
     (tab: SettingsTab = "accounts") => {
-      setSettingsInitialTab(tab);
-      setActiveView("settings");
+      runWithUnsavedGuard("settings", () => {
+        setSettingsInitialTab(tab);
+        setActiveView("settings");
+      });
     },
-    [],
+    [runWithUnsavedGuard],
   );
 
   const handleNavigateNotificationAction = useCallback(
     (action: NotificationActionTarget) => {
-      if (action.view === "jobs" && action.jobStatus) {
-        setJobsInitialStatus(action.jobStatus);
-      }
-      if (action.view === "sessions" && action.sessionId) {
-        setSelectedSessionId(action.sessionId);
-      }
-      setActiveView(action.view);
+      runWithUnsavedGuard(action.view, () => {
+        if (action.view === "jobs" && action.jobStatus) {
+          setJobsInitialStatus(action.jobStatus);
+        }
+        if (action.view === "sessions" && action.sessionId) {
+          setSelectedSessionId(action.sessionId);
+        }
+        setActiveView(action.view);
+      });
     },
-    [],
+    [runWithUnsavedGuard],
   );
+
+  useEffect(() => {
+    if (!pendingNav) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setPendingNav(null);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pendingNav]);
+
+  useEffect(() => {
+    const hasUnsaved =
+      (activeView === "settings" && settingsDirty) ||
+      (activeView === "profile" && profileDirty);
+    if (!hasUnsaved) return;
+    function onBeforeUnload(e: BeforeUnloadEvent) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [activeView, profileDirty, settingsDirty]);
 
   const { prefs: appearance, toggleSidebar } = useAppearance();
 
-  // Global keyboard shortcuts: Ctrl+` toggles LiveLogDrawer, Ctrl+B toggles Sidebar
+  // Auto-refresh when returning to the window while Coding Agent mode is active
+  useEffect(() => {
+    if (!agentMode) return;
+    let lastRefresh = 0;
+    const triggerRefresh = () => {
+      const now = Date.now();
+      if (now - lastRefresh < 1500) return;
+      lastRefresh = now;
+      void refreshCoreData();
+      setRefreshSignal((n) => n + 1);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") triggerRefresh();
+    };
+    window.addEventListener("focus", triggerRefresh);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", triggerRefresh);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [agentMode, refreshCoreData]);
+
+  // Automatically collapse LiveLogDrawer when navigating to SessionsPage (avoids stacked log consoles)
+  useEffect(() => {
+    if (activeView === "sessions") {
+      setLogDrawerOpen(false);
+    }
+  }, [activeView]);
+
+  // Global keyboard shortcuts: Ctrl+` toggles LiveLogDrawer (outside SessionsPage), Ctrl+B toggles Sidebar
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === "`" || e.code === "Backquote")) {
+        if (activeView === "sessions") return;
         e.preventDefault();
         setLogDrawerOpen((open) => !open);
         return;
@@ -713,7 +873,7 @@ export default function App() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [toggleSidebar]);
+  }, [activeView, toggleSidebar]);
 
   const hitlCount = summary?.counts.HITL_PENDING ?? 0;
   const pendingQuestionsCount = summary?.pending_questions ?? 0;
@@ -725,7 +885,7 @@ export default function App() {
     <div className="surface-grain flex h-full w-full overflow-hidden bg-canvas text-ink-primary">
       <Sidebar
         activeView={activeView}
-        onSelectView={setActiveView}
+        onSelectView={handleSelectView}
         hitlCount={hitlCount}
         pendingQuestionsCount={pendingQuestionsCount}
         totalJobs={totalJobs}
@@ -745,18 +905,15 @@ export default function App() {
         <TopBar
           activeView={activeView}
           pipeline={pipeline}
-          wsState={wsState}
-          launchingBrowser={launchingBrowser}
-          runningQuickPipeline={runningQuickPipeline}
           cancellingPipeline={cancellingPipeline}
-          onRunPipeline={() => void handleQuickRunPipeline()}
+          agentMode={agentMode}
           onCancelPipeline={() => void handleCancelPipeline()}
-          onLaunchChromium={() => void handleLaunchBrowser().catch(() => {})}
           onOpenSession={handleNavigateToSession}
           onNavigateNotificationAction={handleNavigateNotificationAction}
           onOpenNotificationSettings={() =>
             handleNavigateToSettings("notifications")
           }
+          onOpenAgentSettings={() => handleNavigateToSettings("accounts")}
         />
 
         {/* Main view viewport */}
@@ -766,6 +923,8 @@ export default function App() {
               summary={summary}
               pipeline={pipeline}
               loading={loadingInitial}
+              agentMode={agentMode}
+              onOpenAgentSettings={() => handleNavigateToSettings("accounts")}
               onNavigateToJobs={handleNavigateToJobs}
               onNavigateToHitl={() => setActiveView("hitl")}
               onNavigateToSession={handleNavigateToSession}
@@ -780,6 +939,8 @@ export default function App() {
               initialStatus={jobsInitialStatus}
               summary={summary}
               refreshSignal={refreshSignal}
+              agentMode={agentMode}
+              onOpenAgentPrompt={setAgentPromptRequest}
               onLaunchBrowser={(url) => handleLaunchBrowser(url)}
               onSummaryChanged={handleSummaryChanged}
               onRunStep={handleRunStep}
@@ -791,6 +952,8 @@ export default function App() {
             <HitlReviewPage
               refreshSignal={refreshSignal}
               pipelineRunning={Boolean(pipeline?.running)}
+              agentMode={agentMode}
+              onOpenAgentPrompt={setAgentPromptRequest}
               onLaunchBrowser={(url) => handleLaunchBrowser(url)}
               onRunApplyRetryHitl={handleRunApplyRetryHitl}
               onSummaryChanged={handleSummaryChanged}
@@ -800,6 +963,8 @@ export default function App() {
           {activeView === "questions" && (
             <QuestionsPage
               refreshSignal={refreshSignal}
+              agentMode={agentMode}
+              onOpenAgentPrompt={setAgentPromptRequest}
               onSummaryChanged={handleSummaryChanged}
             />
           )}
@@ -815,14 +980,81 @@ export default function App() {
             />
           )}
 
-          {activeView === "profile" && <ProfilePage />}
+          {activeView === "master-resumes" && (
+            <MasterResumesPage
+              agentMode={agentMode}
+              onOpenAgentPrompt={setAgentPromptRequest}
+              refreshSignal={refreshSignal}
+            />
+          )}
+
+          {activeView === "profile" && (
+            <ProfilePage
+              agentMode={agentMode}
+              onOpenAgentPrompt={setAgentPromptRequest}
+              refreshSignal={refreshSignal}
+              onDirtyChange={setProfileDirty}
+            />
+          )}
 
           {activeView === "settings" && (
             <SettingsPage
               initialTab={settingsInitialTab}
               onLaunchBrowser={(url: string) => handleLaunchBrowser(url)}
-              onNavigateToProfile={() => setActiveView("profile")}
+              onNavigateToProfile={() => handleSelectView("profile")}
+              onDirtyChange={setSettingsDirty}
+              onAgentModeChange={setAgentMode}
             />
+          )}
+
+          <AgentPromptDialog
+            request={agentPromptRequest}
+            onClose={() => setAgentPromptRequest(null)}
+          />
+
+          {pendingNav && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="unsaved-nav-guard-title"
+              className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/75 p-4 backdrop-blur-[2px]"
+              onClick={() => setPendingNav(null)}
+            >
+              <div
+                className="w-full max-w-md rounded-[var(--radius-card)] border border-hairline-strong bg-surface-1 p-5 shadow-xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <h2
+                  id="unsaved-nav-guard-title"
+                  className="text-sm font-semibold text-ink-primary"
+                >
+                  Descartar alterações não salvas?
+                </h2>
+                <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
+                  Você possui edições pendentes em{" "}
+                  <span className="font-medium text-ink-primary">
+                    {pendingNav.sourceLabel}
+                  </span>
+                  . Se sair agora, as alterações não salvas serão perdidas.
+                </p>
+                <div className="mt-4 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPendingNav(null)}
+                    className="rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-3 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-hairline-strong hover:bg-surface-3"
+                  >
+                    Continuar editando
+                  </button>
+                  <button
+                    type="button"
+                    onClick={pendingNav.onConfirm}
+                    className="rounded-[var(--radius-control)] bg-status-err px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
+                  >
+                    Descartar e sair
+                  </button>
+                </div>
+              </div>
+            </div>
           )}
 
           {/* Stackable Toasts (up to 3) */}
@@ -832,13 +1064,14 @@ export default function App() {
           />
         </main>
 
-        <LiveLogDrawer
-          logs={logs}
-          isOpen={logDrawerOpen}
-          onToggle={() => setLogDrawerOpen((open) => !open)}
-          onClear={() => setLogs([])}
-          wsState={wsState}
-        />
+        {activeView !== "sessions" && (
+          <LiveLogDrawer
+            logs={logs}
+            isOpen={logDrawerOpen}
+            onToggle={() => setLogDrawerOpen((open) => !open)}
+            onClear={() => setLogs([])}
+          />
+        )}
       </div>
     </div>
   );

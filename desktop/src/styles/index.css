@@ -229,8 +229,7 @@
   --color-status-err-fg: color-mix(in srgb, var(--ui-status-err) 72%, var(--ui-ink-primary));
   --color-status-info-fg: color-mix(in srgb, var(--ui-status-info) 72%, var(--ui-ink-primary));
 
-  /* Aliases legados reativos */
-  --color-base: var(--ui-canvas);
+  /* Aliases legados reativos (evitar `--color-base`, pois colide com `text-base` no Tailwind v4) */
   --color-surface: var(--ui-surface-1);
   --color-elevated: var(--ui-surface-2);
   --color-hover: var(--ui-surface-3);
@@ -497,7 +496,7 @@
   .editorial-byline {
     font-family: var(--font-sans);
     font-style: normal;
-    color: var(--color-ink-secondary);
+    color: var(--ui-ink-secondary);
   }
 
   .surface-grain {

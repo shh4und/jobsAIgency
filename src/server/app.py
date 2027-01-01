@@ -20,8 +20,42 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from src.config import Settings, get_settings
 from src.db import JobRepository
+from src.llm.transports import (
+    LLMProviderNotConfiguredError,
+    LLMQuotaExhaustedError,
+    is_agent_mode,
+)
+from src.onboarding.profile_extractor import MAX_CONTEXT_DOCUMENTS
+from src.resume.engine.ingestion import MAX_RESUME_UPLOAD_BYTES, ResumeIngestionError
 from src.resume.matcher_bridge import ResumeMatcherError
+from src.server.career_kit import (
+    CareerKitConflictError,
+    generate_job_cover_letter,
+    generate_job_interview_prep,
+    get_job_career_kit,
+    render_job_cover_letter_pdf,
+    save_job_cover_letter,
+)
 from src.server.events import EventHub
+from src.server.fx import get_usd_brl_rate
+from src.server.master_resumes import (
+    MasterResumeConflictError,
+    clear_master_resume_slot,
+    extract_master_resume_slot,
+    get_master_resume_slot,
+    get_onboarding_recommended_models,
+    ingest_master_resume_paste,
+    ingest_master_resume_upload,
+    list_master_resume_slots,
+    render_master_resume_preview_html,
+    render_master_resume_preview_pdf,
+    translate_master_resume_slot,
+    update_master_resume_slot,
+)
+from src.server.onboarding import (
+    OnboardingConflictError,
+    extract_onboarding_profile,
+)
 from src.server.runner import PipelineConflictError, PipelineRunner
 from src.server.services import (
     DuplicateJobError,
@@ -42,6 +76,7 @@ from src.server.services import (
     read_public_settings,
     read_session_artifact,
     read_session_detail,
+    read_session_logs,
     reexport_job_pdf_service,
     resolve_job_pdf_path,
     resolve_manual_job_url,
@@ -365,6 +400,171 @@ def create_app(
         )
         return JSONResponse(result)
 
+    async def job_career_kit_get(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        job_id = request.path_params["job_id"]
+        try:
+            payload = get_job_career_kit(settings, job_id)
+            return JSONResponse(payload)
+        except FileNotFoundError as exc:
+            return _json_error(str(exc), status_code=404)
+
+    async def job_cover_letter_generate(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        job_id = request.path_params["job_id"]
+        try:
+            body = await _read_json_body(request)
+            model = body.get("model")
+            provider = body.get("provider")
+            language = body.get("language")
+            custom_instructions = body.get("custom_instructions")
+            injected_client = getattr(request.app.state, "career_kit_openai_client", None)
+            injected_transport = getattr(request.app.state, "career_kit_llm_transport", None)
+            payload = await generate_job_cover_letter(
+                settings,
+                job_id,
+                model=str(model) if model is not None else None,
+                provider=str(provider) if provider is not None else None,
+                language=str(language) if language is not None else None,
+                custom_instructions=(
+                    str(custom_instructions) if custom_instructions is not None else None
+                ),
+                openai_client=injected_client,
+                llm_transport=injected_transport,
+            )
+            with JobRepository(settings.DB_PATH) as repo:
+                db_summary = repo.get_pipeline_summary()
+            event_hub.publish(
+                "db_updated",
+                {
+                    "job_id": job_id,
+                    "action": "cover_letter_generated",
+                    "summary": db_summary,
+                },
+            )
+            return JSONResponse(payload)
+        except FileNotFoundError as exc:
+            return _json_error(str(exc), status_code=404)
+        except (CareerKitConflictError, LLMProviderNotConfiguredError) as exc:
+            return _json_error(str(exc), status_code=409)
+        except LLMQuotaExhaustedError as exc:
+            return _json_error(str(exc), status_code=429)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+        except Exception as exc:
+            logger.exception("Falha ao gerar cover letter para job_id=%s", job_id)
+            return _json_error(
+                f"Falha ao gerar carta de apresentação: {exc}", status_code=502
+            )
+
+    async def job_cover_letter_save(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        job_id = request.path_params["job_id"]
+        try:
+            body = await _read_json_body(request)
+            if "cover_letter" not in body:
+                return _json_error("Campo 'cover_letter' é obrigatório.", status_code=400)
+            payload = save_job_cover_letter(
+                settings,
+                job_id,
+                cover_letter=str(body.get("cover_letter") or ""),
+            )
+            with JobRepository(settings.DB_PATH) as repo:
+                db_summary = repo.get_pipeline_summary()
+            event_hub.publish(
+                "db_updated",
+                {
+                    "job_id": job_id,
+                    "action": "cover_letter_saved",
+                    "summary": db_summary,
+                },
+            )
+            return JSONResponse(payload)
+        except FileNotFoundError as exc:
+            return _json_error(str(exc), status_code=404)
+        except CareerKitConflictError as exc:
+            return _json_error(str(exc), status_code=409)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def job_cover_letter_pdf(request: Request) -> Response:
+        settings = settings_provider()
+        job_id = request.path_params["job_id"]
+        try:
+            body = await _read_json_body(request)
+            raw_cl = body.get("cover_letter")
+            injected_renderer = getattr(request.app.state, "career_kit_pdf_renderer", None)
+            pdf_bytes, filename = await render_job_cover_letter_pdf(
+                settings,
+                job_id,
+                cover_letter=str(raw_cl) if raw_cl is not None else None,
+                pdf_renderer=injected_renderer,
+            )
+            return Response(
+                content=pdf_bytes,
+                media_type="application/pdf",
+                headers={
+                    "Content-Disposition": f'inline; filename="{filename}"',
+                    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                },
+            )
+        except FileNotFoundError as exc:
+            return _json_error(str(exc), status_code=404)
+        except CareerKitConflictError as exc:
+            return _json_error(str(exc), status_code=409)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+        except Exception as exc:
+            logger.exception("Falha ao renderizar PDF de cover letter para job_id=%s", job_id)
+            return _json_error(
+                f"Falha ao renderizar PDF da carta de apresentação: {exc}",
+                status_code=503,
+            )
+
+    async def job_interview_prep_generate(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        job_id = request.path_params["job_id"]
+        try:
+            body = await _read_json_body(request)
+            model = body.get("model")
+            provider = body.get("provider")
+            language = body.get("language")
+            injected_client = getattr(request.app.state, "career_kit_openai_client", None)
+            injected_transport = getattr(request.app.state, "career_kit_llm_transport", None)
+            payload = await generate_job_interview_prep(
+                settings,
+                job_id,
+                model=str(model) if model is not None else None,
+                provider=str(provider) if provider is not None else None,
+                language=str(language) if language is not None else None,
+                openai_client=injected_client,
+                llm_transport=injected_transport,
+            )
+            with JobRepository(settings.DB_PATH) as repo:
+                db_summary = repo.get_pipeline_summary()
+            event_hub.publish(
+                "db_updated",
+                {
+                    "job_id": job_id,
+                    "action": "interview_prep_generated",
+                    "summary": db_summary,
+                },
+            )
+            return JSONResponse(payload)
+        except FileNotFoundError as exc:
+            return _json_error(str(exc), status_code=404)
+        except (CareerKitConflictError, LLMProviderNotConfiguredError) as exc:
+            return _json_error(str(exc), status_code=409)
+        except LLMQuotaExhaustedError as exc:
+            return _json_error(str(exc), status_code=429)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+        except Exception as exc:
+            logger.exception("Falha ao gerar interview prep para job_id=%s", job_id)
+            return _json_error(
+                f"Falha ao gerar preparação para entrevista: {exc}", status_code=502
+            )
+
     async def pipeline_status(_request: Request) -> JSONResponse:
         return JSONResponse(task_runner.get_status())
 
@@ -402,13 +602,56 @@ def create_app(
             return _json_error("Parâmetro 'limit' inválido.", status_code=400)
         return JSONResponse({"items": list_sessions(settings, limit=limit)})
 
+    def _parse_bool_qp(raw: str | None, *, default: bool = False) -> bool:
+        if raw is None or not raw.strip():
+            return default
+        low = raw.strip().lower()
+        if low in ("true", "1", "yes", "sim", "on"):
+            return True
+        if low in ("false", "0", "no", "nao", "não", "off"):
+            return False
+        raise ValueError(f"Parâmetro booleano inválido: {raw!r}")
+
     async def session_detail(request: Request) -> JSONResponse:
         settings = settings_provider()
         session_id = request.path_params["session_id"]
+        qp = request.query_params
         try:
-            limit = int(request.query_params.get("limit", "400"))
-            offset = int(request.query_params.get("offset", "0"))
-            data = read_session_detail(settings, session_id, limit=limit, offset=offset)
+            limit = int(qp.get("limit", "400"))
+            offset = int(qp.get("offset", "0"))
+            hide_noise = _parse_bool_qp(qp.get("hide_transport_noise"), default=False)
+            data = read_session_detail(
+                settings,
+                session_id,
+                limit=limit,
+                offset=offset,
+                level=qp.get("level"),
+                q=qp.get("q"),
+                hide_transport_noise=hide_noise,
+            )
+            return JSONResponse(data)
+        except FileNotFoundError:
+            return _json_error(f"Sessão não encontrada: {session_id}", status_code=404)
+        except ValueError as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def session_logs(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        session_id = request.path_params["session_id"]
+        qp = request.query_params
+        try:
+            limit = int(qp.get("limit", "400"))
+            offset = int(qp.get("offset", "0"))
+            hide_noise = _parse_bool_qp(qp.get("hide_transport_noise"), default=False)
+            data = read_session_logs(
+                settings,
+                session_id,
+                limit=limit,
+                offset=offset,
+                level=qp.get("level"),
+                q=qp.get("q"),
+                hide_transport_noise=hide_noise,
+            )
             return JSONResponse(data)
         except FileNotFoundError:
             return _json_error(f"Sessão não encontrada: {session_id}", status_code=404)
@@ -462,6 +705,13 @@ def create_app(
             body = await _read_json_body(request)
             env_path = getattr(request.app.state, "env_path", None)
             updated = patch_env_settings(body, env_path=env_path)
+            event_hub.publish(
+                "settings_updated",
+                {
+                    "LLM_PROVIDER": updated.get("LLM_PROVIDER"),
+                    "agent_mode": bool(updated.get("agent_mode")),
+                },
+            )
             return JSONResponse(updated)
         except ValidationError as exc:
             return _json_error(
@@ -655,6 +905,11 @@ def create_app(
         data = await fetch_openrouter_credits(settings)
         return JSONResponse(data)
 
+    async def costs_fx_rate(_request: Request) -> JSONResponse:
+        settings = settings_provider()
+        data = await get_usd_brl_rate(settings)
+        return JSONResponse(data)
+
     async def browser_launch(request: Request) -> JSONResponse:
         settings = settings_provider()
         try:
@@ -668,6 +923,438 @@ def create_app(
         except FileNotFoundError as exc:
             return _json_error(str(exc), status_code=400)
         except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+    # ------------------------------------------------------------------ #
+    # Master CVs (FUT-2 — Slots PT-BR e EN)
+    # ------------------------------------------------------------------ #
+    async def master_resumes_list(_request: Request) -> JSONResponse:
+        settings = settings_provider()
+        with JobRepository(settings.DB_PATH) as repo:
+            payload = list_master_resume_slots(repo, settings)
+        return JSONResponse(payload)
+
+    async def master_resume_detail(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        slot = request.path_params["slot"]
+        try:
+            with JobRepository(settings.DB_PATH) as repo:
+                payload = get_master_resume_slot(repo, slot)
+            return JSONResponse(payload)
+        except ValueError as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def master_resume_upload(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        slot = request.path_params["slot"]
+        try:
+            form = await request.form()
+        except Exception as exc:
+            return _json_error(
+                f"Falha ao processar formulário multipart: {exc}",
+                status_code=400,
+            )
+
+        try:
+            upload = form.get("file")
+            if upload is None or not hasattr(upload, "read"):
+                return _json_error(
+                    "Campo 'file' obrigatório no upload multipart.",
+                    status_code=400,
+                )
+            filename = str(getattr(upload, "filename", "") or "")
+            raw_title = form.get("title")
+            title = (
+                str(raw_title).strip()
+                if isinstance(raw_title, str) and raw_title.strip()
+                else None
+            )
+
+            data = await upload.read(MAX_RESUME_UPLOAD_BYTES + 1)
+            if len(data) > MAX_RESUME_UPLOAD_BYTES:
+                max_mb = MAX_RESUME_UPLOAD_BYTES // (1024 * 1024)
+                return _json_error(
+                    f"O arquivo excede o tamanho máximo permitido de {max_mb} MB.",
+                    status_code=413,
+                    details={"code": "file_too_large"},
+                )
+            with JobRepository(settings.DB_PATH) as repo:
+                result = ingest_master_resume_upload(
+                    repo,
+                    slot=slot,
+                    filename=filename,
+                    data=data,
+                    title=title,
+                )
+            return JSONResponse(result, status_code=200)
+        except ResumeIngestionError as exc:
+            status = 413 if exc.code == "file_too_large" else 400
+            return _json_error(str(exc), status_code=status, details={"code": exc.code})
+        except ValueError as exc:
+            return _json_error(str(exc), status_code=400)
+        finally:
+            await form.close()
+
+    async def master_resume_paste(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        slot = request.path_params["slot"]
+        try:
+            body = await _read_json_body(request)
+            text = body.get("text")
+            if not isinstance(text, str):
+                return _json_error("Campo 'text' (string) é obrigatório.", status_code=400)
+            raw_title = body.get("title")
+            title = str(raw_title).strip() if isinstance(raw_title, str) and raw_title.strip() else None
+            raw_fname = body.get("source_filename")
+            source_filename = (
+                str(raw_fname).strip() if isinstance(raw_fname, str) and raw_fname.strip() else None
+            )
+            with JobRepository(settings.DB_PATH) as repo:
+                result = ingest_master_resume_paste(
+                    repo,
+                    slot=slot,
+                    text=text,
+                    title=title,
+                    source_filename=source_filename,
+                )
+            return JSONResponse(result, status_code=200)
+        except ResumeIngestionError as exc:
+            return _json_error(str(exc), status_code=400, details={"code": exc.code})
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def onboarding_recommended_models(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        task = request.query_params.get("task", "resume_extraction")
+        try:
+            payload = get_onboarding_recommended_models(settings, task=task)
+            return JSONResponse(payload, status_code=200)
+        except ValueError as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def onboarding_extract_profile(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        content_type = (request.headers.get("content-type") or "").lower()
+        master_slot: str | None = None
+        resume_upload: tuple[str, bytes] | None = None
+        resume_text: str | None = None
+        context_uploads: list[tuple[str, bytes]] = []
+        context_text: str | None = None
+        model: str | None = None
+        provider: str | None = None
+        reasoning_mode: str | None = None
+
+        form = None
+        try:
+            if "multipart/form-data" in content_type:
+                try:
+                    form = await request.form()
+                except Exception as exc:
+                    return _json_error(
+                        f"Falha ao processar formulário multipart: {exc}",
+                        status_code=400,
+                    )
+
+                def _form_str(key: str) -> str | None:
+                    val = form.get(key)
+                    if isinstance(val, str):
+                        cleaned = val.strip()
+                        return cleaned or None
+                    return None
+
+                master_slot = _form_str("master_slot")
+                raw_resume_text = form.get("resume_text")
+                if isinstance(raw_resume_text, str) and raw_resume_text.strip():
+                    resume_text = raw_resume_text
+                raw_context_text = form.get("context_text")
+                if isinstance(raw_context_text, str) and raw_context_text.strip():
+                    context_text = raw_context_text
+                model = _form_str("model")
+                provider = _form_str("provider")
+                reasoning_mode = _form_str("reasoning_mode")
+
+                resume_file = form.get("resume_file")
+                if resume_file is not None and hasattr(resume_file, "read"):
+                    fname = str(getattr(resume_file, "filename", "") or "")
+                    data = await resume_file.read(MAX_RESUME_UPLOAD_BYTES + 1)
+                    if len(data) > MAX_RESUME_UPLOAD_BYTES:
+                        max_mb = MAX_RESUME_UPLOAD_BYTES // (1024 * 1024)
+                        return _json_error(
+                            f"O currículo avulso excede o tamanho máximo permitido de {max_mb} MB.",
+                            status_code=413,
+                            details={"code": "file_too_large"},
+                        )
+                    resume_upload = (fname, data)
+
+                raw_context_files = [
+                    item
+                    for item in form.getlist("context_files")
+                    if item is not None and hasattr(item, "read")
+                ]
+                if len(raw_context_files) > MAX_CONTEXT_DOCUMENTS:
+                    return _json_error(
+                        f"É permitido anexar no máximo {MAX_CONTEXT_DOCUMENTS} documentos complementares.",
+                        status_code=400,
+                        details={"code": "too_many_context_documents"},
+                    )
+                for ctx_file in raw_context_files:
+                    fname = str(getattr(ctx_file, "filename", "") or "")
+                    data = await ctx_file.read(MAX_RESUME_UPLOAD_BYTES + 1)
+                    if len(data) > MAX_RESUME_UPLOAD_BYTES:
+                        max_mb = MAX_RESUME_UPLOAD_BYTES // (1024 * 1024)
+                        return _json_error(
+                            f"O documento '{fname or 'anexo'}' excede o tamanho máximo permitido de {max_mb} MB.",
+                            status_code=413,
+                            details={"code": "file_too_large"},
+                        )
+                    context_uploads.append((fname, data))
+            else:
+                body = await _read_json_body(request)
+                raw_slot = body.get("master_slot")
+                if isinstance(raw_slot, str) and raw_slot.strip():
+                    master_slot = raw_slot.strip()
+                raw_rt = body.get("resume_text")
+                if isinstance(raw_rt, str) and raw_rt.strip():
+                    resume_text = raw_rt
+                raw_ct = body.get("context_text")
+                if isinstance(raw_ct, str) and raw_ct.strip():
+                    context_text = raw_ct
+                raw_model = body.get("model")
+                if isinstance(raw_model, str) and raw_model.strip():
+                    model = raw_model.strip()
+                raw_provider = body.get("provider")
+                if isinstance(raw_provider, str) and raw_provider.strip():
+                    provider = raw_provider.strip()
+                raw_reasoning = body.get("reasoning_mode")
+                if isinstance(raw_reasoning, str) and raw_reasoning.strip():
+                    reasoning_mode = raw_reasoning.strip()
+
+            injected_client = getattr(
+                request.app.state, "onboarding_openai_client", None
+            ) or getattr(request.app.state, "master_resume_openai_client", None)
+            injected_transport = getattr(
+                request.app.state, "onboarding_llm_transport", None
+            ) or getattr(request.app.state, "master_resume_llm_transport", None)
+            with JobRepository(settings.DB_PATH) as repo:
+                result = await extract_onboarding_profile(
+                    repo,
+                    settings,
+                    master_slot=master_slot,
+                    resume_upload=resume_upload,
+                    resume_text=resume_text,
+                    context_uploads=context_uploads,
+                    context_text=context_text,
+                    model=model,
+                    provider=provider,
+                    reasoning_mode=reasoning_mode,
+                    openai_client=injected_client,
+                    llm_transport=injected_transport,
+                )
+            return JSONResponse(result, status_code=200)
+        except ResumeIngestionError as exc:
+            status = 413 if exc.code == "file_too_large" else 400
+            return _json_error(str(exc), status_code=status, details={"code": exc.code})
+        except (OnboardingConflictError, LLMProviderNotConfiguredError) as exc:
+            return _json_error(str(exc), status_code=409)
+        except LLMQuotaExhaustedError as exc:
+            return _json_error(str(exc), status_code=429)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+        except Exception as exc:
+            logger.exception("falha ao extrair perfil de onboarding")
+            return _json_error(
+                f"Falha ao extrair perfil de candidato: {exc}",
+                status_code=502,
+            )
+        finally:
+            if form is not None:
+                await form.close()
+
+    async def master_resume_extract(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        slot = request.path_params["slot"]
+        try:
+            body = await _read_json_body(request)
+            raw_model = body.get("model")
+            model = str(raw_model).strip() if isinstance(raw_model, str) and raw_model.strip() else None
+            raw_provider = body.get("provider")
+            provider = (
+                str(raw_provider).strip()
+                if isinstance(raw_provider, str) and raw_provider.strip()
+                else None
+            )
+            raw_reasoning = body.get("reasoning_mode")
+            reasoning_mode = (
+                str(raw_reasoning).strip()
+                if isinstance(raw_reasoning, str) and raw_reasoning.strip()
+                else None
+            )
+            injected_client = getattr(request.app.state, "master_resume_openai_client", None)
+            injected_transport = getattr(request.app.state, "master_resume_llm_transport", None)
+            with JobRepository(settings.DB_PATH) as repo:
+                result = await extract_master_resume_slot(
+                    repo,
+                    settings,
+                    slot=slot,
+                    model=model,
+                    provider=provider,
+                    reasoning_mode=reasoning_mode,
+                    openai_client=injected_client,
+                    llm_transport=injected_transport,
+                )
+            return JSONResponse(result, status_code=200)
+        except (MasterResumeConflictError, LLMProviderNotConfiguredError) as exc:
+            return _json_error(str(exc), status_code=409)
+        except LLMQuotaExhaustedError as exc:
+            return _json_error(str(exc), status_code=429)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+        except Exception as exc:
+            logger.exception("falha ao extrair Master CV estruturado para slot=%s", slot)
+            return _json_error(
+                f"Falha ao extrair Master CV estruturado: {exc}",
+                status_code=502,
+            )
+
+    async def master_resume_translate(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        slot = request.path_params["slot"]
+        try:
+            body = await _read_json_body(request)
+            raw_model = body.get("model")
+            model = str(raw_model).strip() if isinstance(raw_model, str) and raw_model.strip() else None
+            raw_provider = body.get("provider")
+            provider = (
+                str(raw_provider).strip()
+                if isinstance(raw_provider, str) and raw_provider.strip()
+                else None
+            )
+            raw_reasoning = body.get("reasoning_mode")
+            reasoning_mode = (
+                str(raw_reasoning).strip()
+                if isinstance(raw_reasoning, str) and raw_reasoning.strip()
+                else None
+            )
+            injected_client = getattr(request.app.state, "master_resume_openai_client", None)
+            injected_transport = getattr(request.app.state, "master_resume_llm_transport", None)
+            with JobRepository(settings.DB_PATH) as repo:
+                result = await translate_master_resume_slot(
+                    repo,
+                    settings,
+                    target_slot=slot,
+                    model=model,
+                    provider=provider,
+                    reasoning_mode=reasoning_mode,
+                    openai_client=injected_client,
+                    llm_transport=injected_transport,
+                )
+            return JSONResponse(result, status_code=200)
+        except (MasterResumeConflictError, LLMProviderNotConfiguredError) as exc:
+            return _json_error(str(exc), status_code=409)
+        except LLMQuotaExhaustedError as exc:
+            return _json_error(str(exc), status_code=429)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+        except Exception as exc:
+            logger.exception("falha ao traduzir Master CV para slot=%s", slot)
+            return _json_error(
+                f"Falha ao traduzir Master CV: {exc}",
+                status_code=502,
+            )
+
+    async def master_resume_update(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        slot = request.path_params["slot"]
+        try:
+            body = await _read_json_body(request)
+            structured_data = body.get("structured_data")
+            template_settings = body.get("template_settings")
+            raw_title = body.get("title")
+            title = (
+                str(raw_title).strip()
+                if isinstance(raw_title, str) and raw_title.strip()
+                else None
+            )
+            raw_mark_ready = body.get("mark_ready")
+            if raw_mark_ready is not None and not isinstance(raw_mark_ready, bool):
+                return _json_error(
+                    "Campo 'mark_ready' deve ser booleano (true/false).",
+                    status_code=400,
+                )
+            with JobRepository(settings.DB_PATH) as repo:
+                result = update_master_resume_slot(
+                    repo,
+                    slot=slot,
+                    structured_data=structured_data,
+                    template_settings=template_settings,
+                    title=title,
+                    mark_ready=raw_mark_ready,
+                )
+            return JSONResponse(result, status_code=200)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def master_resume_preview_html(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        slot = request.path_params["slot"]
+        try:
+            body = await _read_json_body(request)
+            with JobRepository(settings.DB_PATH) as repo:
+                result = render_master_resume_preview_html(
+                    repo,
+                    slot=slot,
+                    structured_data=body.get("structured_data"),
+                    template_settings=body.get("template_settings"),
+                )
+            return JSONResponse(result, status_code=200)
+        except MasterResumeConflictError as exc:
+            return _json_error(str(exc), status_code=409)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+
+    async def master_resume_preview_pdf(request: Request) -> Response:
+        settings = settings_provider()
+        slot = request.path_params["slot"]
+        try:
+            body = await _read_json_body(request) if request.method == "POST" else {}
+            injected_renderer = getattr(request.app.state, "master_resume_pdf_renderer", None)
+            with JobRepository(settings.DB_PATH) as repo:
+                pdf_bytes = await render_master_resume_preview_pdf(
+                    repo,
+                    settings,
+                    slot=slot,
+                    structured_data=body.get("structured_data"),
+                    template_settings=body.get("template_settings"),
+                    pdf_renderer=injected_renderer,
+                )
+            return Response(
+                content=pdf_bytes,
+                media_type="application/pdf",
+                headers={
+                    "Cache-Control": "no-store, no-cache, must-revalidate",
+                    "Pragma": "no-cache",
+                    "Content-Disposition": f'inline; filename="master_{slot.lower()}.pdf"',
+                },
+            )
+        except MasterResumeConflictError as exc:
+            return _json_error(str(exc), status_code=409)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _json_error(str(exc), status_code=400)
+        except Exception as exc:
+            logger.exception("falha ao gerar preview PDF do Master CV para slot=%s", slot)
+            return _json_error(
+                f"Falha ao renderizar preview PDF do Master CV: {exc}",
+                status_code=502,
+            )
+
+    async def master_resume_delete(request: Request) -> JSONResponse:
+        settings = settings_provider()
+        slot = request.path_params["slot"]
+        try:
+            with JobRepository(settings.DB_PATH) as repo:
+                result = clear_master_resume_slot(repo, slot)
+            return JSONResponse(result, status_code=200)
+        except ValueError as exc:
             return _json_error(str(exc), status_code=400)
 
     async def ws_events(websocket: WebSocket) -> None:
@@ -693,6 +1380,7 @@ def create_app(
                         "pipeline": task_runner.get_status(),
                         "recent_events": event_hub.recent_events(history_limit),
                         "expiring_jobs": expiring_jobs[:10],
+                        "agent_mode": is_agent_mode(settings),
                     },
                 }
             )
@@ -744,11 +1432,33 @@ def create_app(
         ),
         Route("/api/jobs/{job_id:str}/pdf", get_job_pdf, methods=["GET"]),
         Route("/api/jobs/{job_id:str}/pdf/reexport", reexport_job_pdf, methods=["POST"]),
+        Route("/api/jobs/{job_id:str}/career-kit", job_career_kit_get, methods=["GET"]),
+        Route(
+            "/api/jobs/{job_id:str}/cover-letter/generate",
+            job_cover_letter_generate,
+            methods=["POST"],
+        ),
+        Route(
+            "/api/jobs/{job_id:str}/cover-letter",
+            job_cover_letter_save,
+            methods=["PUT"],
+        ),
+        Route(
+            "/api/jobs/{job_id:str}/cover-letter/pdf",
+            job_cover_letter_pdf,
+            methods=["POST"],
+        ),
+        Route(
+            "/api/jobs/{job_id:str}/interview-prep/generate",
+            job_interview_prep_generate,
+            methods=["POST"],
+        ),
         Route("/api/pipeline/status", pipeline_status, methods=["GET"]),
         Route("/api/pipeline/run", pipeline_run, methods=["POST"]),
         Route("/api/pipeline/cancel", pipeline_cancel, methods=["POST"]),
         Route("/api/sessions", sessions_list, methods=["GET"]),
         Route("/api/sessions/{session_id:str}", session_detail, methods=["GET"]),
+        Route("/api/sessions/{session_id:str}/logs", session_logs, methods=["GET"]),
         Route(
             "/api/sessions/{session_id:str}/artifacts/{artifact_name:str}",
             session_artifact,
@@ -756,6 +1466,39 @@ def create_app(
         ),
         Route("/api/config/profile", get_profile, methods=["GET"]),
         Route("/api/config/profile", put_profile, methods=["PUT"]),
+        Route(
+            "/api/onboarding/recommended-models",
+            onboarding_recommended_models,
+            methods=["GET"],
+        ),
+        Route(
+            "/api/onboarding/extract-profile",
+            onboarding_extract_profile,
+            methods=["POST"],
+        ),
+        Route("/api/master-resumes", master_resumes_list, methods=["GET"]),
+        Route("/api/master-resumes/{slot:str}", master_resume_detail, methods=["GET"]),
+        Route("/api/master-resumes/{slot:str}", master_resume_update, methods=["PUT"]),
+        Route("/api/master-resumes/{slot:str}", master_resume_delete, methods=["DELETE"]),
+        Route("/api/master-resumes/{slot:str}/upload", master_resume_upload, methods=["POST"]),
+        Route("/api/master-resumes/{slot:str}/paste", master_resume_paste, methods=["POST"]),
+        Route("/api/master-resumes/{slot:str}/extract", master_resume_extract, methods=["POST"]),
+        Route("/api/master-resumes/{slot:str}/translate", master_resume_translate, methods=["POST"]),
+        Route(
+            "/api/master-resumes/{slot:str}/preview-html",
+            master_resume_preview_html,
+            methods=["POST"],
+        ),
+        Route(
+            "/api/master-resumes/{slot:str}/preview-pdf",
+            master_resume_preview_pdf,
+            methods=["POST"],
+        ),
+        Route(
+            "/api/master-resumes/{slot:str}/pdf",
+            master_resume_preview_pdf,
+            methods=["GET"],
+        ),
         Route("/api/config/settings", get_settings_endpoint, methods=["GET"]),
         Route("/api/config/settings", patch_settings_endpoint, methods=["PATCH"]),
         Route("/api/accounts/status", accounts_status, methods=["GET"]),
@@ -771,6 +1514,7 @@ def create_app(
         Route("/api/costs/events", costs_events, methods=["GET"]),
         Route("/api/costs/backfill", costs_backfill, methods=["POST"]),
         Route("/api/costs/openrouter-credits", costs_openrouter_credits, methods=["GET"]),
+        Route("/api/costs/fx-rate", costs_fx_rate, methods=["GET"]),
         Route("/api/browser/launch", browser_launch, methods=["POST"]),
         WebSocketRoute("/ws/events", ws_events),
     ]

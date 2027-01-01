@@ -300,6 +300,67 @@ export interface PipelineCancelResponse {
 // Sessions & Artifacts
 // ---------------------------------------------------------------------------
 
+export type SessionReportStatus =
+  | "finished"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "running"
+  | (string & {});
+
+export type SessionSummaryMetrics = Record<string, number | string>;
+
+export interface SessionReportDocument {
+  task_id: string | null;
+  session_id: string | null;
+  step: string;
+  steps: string[];
+  status: SessionReportStatus;
+  started_at: string | null;
+  finished_at: string | null;
+  duration_seconds: number | null;
+  params: Record<string, unknown>;
+  report: Record<string, unknown> | null;
+  error: string | null;
+}
+
+export type SessionLogLevelFilter =
+  | "INFO+"
+  | "ALL"
+  | "DEBUG"
+  | "INFO"
+  | "WARNING"
+  | "ERROR";
+
+export interface SessionLogsQuery {
+  limit?: number;
+  offset?: number;
+  level?: SessionLogLevelFilter | string | null;
+  q?: string | null;
+  hide_transport_noise?: boolean;
+}
+
+export interface SessionLogLevelCounts {
+  "INFO+": number;
+  ALL: number;
+  DEBUG: number;
+  INFO: number;
+  WARNING: number;
+  ERROR: number;
+}
+
+export interface SessionLogsResponse {
+  session_id: string;
+  total: number;
+  unfiltered_total: number;
+  offset: number;
+  limit: number;
+  has_more: boolean;
+  filtered_noise_count?: number;
+  level_counts?: SessionLogLevelCounts;
+  entries: SessionLogEntry[];
+}
+
 export interface SessionSummary {
   session_id: string;
   has_jsonl: boolean;
@@ -308,6 +369,12 @@ export interface SessionSummary {
   artifacts_count: number;
   modified_at: number;
   cost_usd?: number | null;
+  has_report?: boolean;
+  step?: string | null;
+  steps?: string[];
+  status?: SessionReportStatus | null;
+  duration_seconds?: number | null;
+  summary_metrics?: SessionSummaryMetrics;
 }
 
 export interface SessionListResponse {
@@ -326,9 +393,16 @@ export interface SessionLogEntry {
 
 export interface SessionDetailResponse {
   session_id: string;
+  has_report?: boolean;
+  report?: SessionReportDocument | null;
   total_lines: number;
+  total?: number;
+  unfiltered_total?: number;
   offset: number;
   limit: number;
+  has_more?: boolean;
+  filtered_noise_count?: number;
+  level_counts?: SessionLogLevelCounts;
   entries: SessionLogEntry[];
   artifacts: string[];
 }
@@ -572,12 +646,16 @@ export interface CandidateProfile {
 
 export type JevTriageMode = "pre_filter" | "only";
 export type ResumeMatcherPromptId = "nudge" | "keywords" | "full" | "heavy";
-export type OpenRouterReasoningMode = "enabled_false" | "effort_none";
+export type OpenRouterReasoningMode = "enabled_false" | "effort_none" | "off";
+export type PdfEngineMode = "auto" | "typst" | "playwright";
+export type LlmProviderId = "openrouter" | "agent";
 
 export interface PublicSettings {
   has_openrouter_key: boolean;
   openrouter_api_key_masked: string;
+  agent_mode?: boolean;
   OPENROUTER_BASE_URL: string;
+  LLM_PROVIDER?: LlmProviderId;
   TRIAGE_MODEL: string;
   BROWSER_AGENT_MODEL: string;
   BROWSER_AGENT_MODE: string;
@@ -598,13 +676,10 @@ export interface PublicSettings {
   SCRAPER_MIN_DELAY_SECONDS: number;
   SCRAPER_MAX_DELAY_SECONDS: number;
   SCRAPER_NAV_TIMEOUT_MS: number;
-  RESUMEMATCHER_URL: string;
-  RESUMEMATCHER_FRONTEND_URL: string;
-  RESUMEMATCHER_PROMPT_ID: ResumeMatcherPromptId;
-  RESUMEMATCHER_AUTOSTART_FRONTEND: boolean;
-  OPENROUTER_PROXY_AUTOSTART: boolean;
-  OPENROUTER_PROXY_URL: string;
-  OPENROUTER_PROXY_REASONING_MODE: OpenRouterReasoningMode;
+  TAILORING_MODEL: string;
+  TAILORING_PROMPT_ID: ResumeMatcherPromptId;
+  TAILORING_REASONING_MODE: OpenRouterReasoningMode;
+  PDF_ENGINE: PdfEngineMode;
   GMAIL_QUERY: string;
   SESSION_LOGS_ENABLED: boolean;
 }
@@ -620,6 +695,8 @@ export type EditableSettingsPatch = Partial<
 // ---------------------------------------------------------------------------
 
 export interface AccountsStatus {
+  llm_provider?: LlmProviderId;
+  agent_mode?: boolean;
   openrouter: {
     configured: boolean;
     base_url: string;
@@ -657,18 +734,21 @@ export interface ServiceProbe {
   error?: string;
 }
 
-export interface ServicesHealth {
-  openrouter_proxy: ServiceProbe;
-  resumematcher_backend: ServiceProbe;
-  resumematcher_frontend: ServiceProbe;
+export interface NativeResumeEngineProbe extends ServiceProbe {
+  mode?: string;
+  renderer?: string;
+  pdf_engine?: PdfEngineMode | string;
+  typst_available?: boolean;
+  typst_bin?: string | null;
+  master_slots?: string[];
+  tailored_count?: number;
 }
 
-export type LocalServiceId =
-  | "openrouter_proxy"
-  | "resumematcher_backend"
-  | "resumematcher_frontend"
-  | "resume_matcher"
-  | "ollama";
+export interface ServicesHealth {
+  native_resume_engine: NativeResumeEngineProbe;
+}
+
+export type LocalServiceId = "ollama";
 
 export interface StartServiceResponse {
   ok: boolean;
@@ -857,6 +937,16 @@ export interface OpenRouterCreditsResponse {
   error?: string | null;
 }
 
+export interface FxRateResponse {
+  pair: string;
+  rate: number | null;
+  rate_date: string | null;
+  source: string | null;
+  fetched_at: string | null;
+  stale: boolean;
+  iof_pct: number;
+}
+
 // ---------------------------------------------------------------------------
 // WebSocket Events (/ws/events)
 // ---------------------------------------------------------------------------
@@ -902,6 +992,407 @@ export interface ExpiringJobItem {
   hours_remaining: number;
 }
 
+// ---------------------------------------------------------------------------
+// Master Resumes (FUT-2 — Slots PT-BR e EN)
+// ---------------------------------------------------------------------------
+
+export type MasterResumeSlotId = "pt" | "en";
+export type MasterResumeSlotStatus =
+  | "empty"
+  | "raw_only"
+  | "needs_review"
+  | "ready";
+export type MasterResumeDetectedLanguage = "pt" | "en" | "unknown";
+
+export type ResumeSectionType =
+  | "personalInfo"
+  | "text"
+  | "itemList"
+  | "stringList";
+
+export type ResumeDescriptionStyle = "bullet" | "plain";
+
+export interface ResumePersonalInfo {
+  name: string;
+  title: string;
+  email: string;
+  phone: string;
+  location: string;
+  website?: string | null;
+  linkedin?: string | null;
+  github?: string | null;
+}
+
+export interface ResumeExperienceItem {
+  id: number;
+  title: string;
+  company: string;
+  location?: string | null;
+  years: string;
+  description: string[];
+  descriptionStyles?: ResumeDescriptionStyle[];
+  condensed?: boolean;
+}
+
+export interface ResumeEducationItem {
+  id: number;
+  institution: string;
+  degree: string;
+  years: string;
+  description?: string | null;
+}
+
+export interface ResumeProjectItem {
+  id: number;
+  name: string;
+  role: string;
+  years: string;
+  github?: string | null;
+  website?: string | null;
+  description: string[];
+  descriptionStyles?: ResumeDescriptionStyle[];
+}
+
+export interface ResumeAdditionalInfo {
+  technicalSkills: string[];
+  languages: string[];
+  certificationsTraining: string[];
+  awards: string[];
+}
+
+export interface ResumeSectionMeta {
+  id: string;
+  key: string;
+  displayName: string;
+  sectionType: ResumeSectionType;
+  isDefault: boolean;
+  isVisible: boolean;
+  order: number;
+}
+
+export interface ResumeCustomSectionItem {
+  id: number;
+  title: string;
+  subtitle?: string | null;
+  location?: string | null;
+  years: string;
+  description: string[];
+  descriptionStyles?: ResumeDescriptionStyle[];
+}
+
+export interface ResumeCustomSection {
+  sectionType: ResumeSectionType;
+  items?: ResumeCustomSectionItem[] | null;
+  strings?: string[] | null;
+  text?: string | null;
+}
+
+export interface ResumeDataModel {
+  personalInfo: ResumePersonalInfo;
+  summary: string;
+  workExperience: ResumeExperienceItem[];
+  education: ResumeEducationItem[];
+  personalProjects: ResumeProjectItem[];
+  additional: ResumeAdditionalInfo;
+  sectionMeta: ResumeSectionMeta[];
+  customSections: Record<string, ResumeCustomSection>;
+}
+
+export type ResumeFontFamily = "serif" | "sans-serif" | "mono";
+export type ResumeAccentColor = "blue" | "green" | "orange" | "red" | "neutral";
+export type ResumeLinkStyle = "chip" | "url" | "text";
+export type ResumeListStyleMode = "comma" | "pills";
+
+export interface ResumeTemplateSettings {
+  template: string;
+  pageSize: "A4" | "LETTER";
+  margins: {
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+  };
+  spacing: {
+    section: number;
+    item: number;
+    lineHeight: number;
+  };
+  fontSize: {
+    base: number;
+    headerScale: number;
+    headerFont: ResumeFontFamily;
+    bodyFont: ResumeFontFamily;
+  };
+  compactMode: boolean;
+  showContactIcons: boolean;
+  accentColor: ResumeAccentColor;
+  linkStyle: ResumeLinkStyle;
+  listStyle: {
+    skills: ResumeListStyleMode;
+    languages: ResumeListStyleMode;
+    certifications: ResumeListStyleMode;
+    awards: ResumeListStyleMode;
+  };
+  photoSide: "left" | "right";
+}
+
+export interface TemplatePreset {
+  id: string;
+  label: string;
+  description: string;
+  is_default: boolean;
+  settings: ResumeTemplateSettings;
+}
+
+export type OnboardingModelTask =
+  | "resume_extraction"
+  | "resume_translation"
+  | "profile_extraction"
+  | "question_drafting"
+  | "cover_letter"
+  | "interview_prep";
+
+export type RecommendedModelTier =
+  | "recommended"
+  | "balanced"
+  | "high_precision"
+  | "configured"
+  | "economic";
+
+export interface RecommendedModelPreset {
+  id: string;
+  model: string;
+  label: string;
+  tier: RecommendedModelTier;
+  description: string;
+  estimated_cost_usd: number | null;
+  is_default: boolean;
+  supports_json_mode: boolean;
+  provider?: LlmProviderId;
+}
+
+export interface RecommendedModelsResponse {
+  task: OnboardingModelTask;
+  active_provider?: LlmProviderId;
+  default_model: string;
+  models: RecommendedModelPreset[];
+}
+
+export interface MasterResumeStructuredSummary {
+  name: string | null;
+  headline: string | null;
+  has_summary?: boolean;
+  experience_count: number;
+  education_count: number;
+  projects_count: number;
+  skills_count: number;
+  languages_count?: number;
+  certifications_count?: number;
+}
+
+export interface MasterResumeSlot {
+  slot: MasterResumeSlotId;
+  language: string;
+  label: string;
+  description: string;
+  status: MasterResumeSlotStatus;
+  is_reviewed?: boolean;
+  title: string | null;
+  source_filename: string | null;
+  has_raw_text: boolean;
+  raw_text_length: number;
+  raw_text_preview: string;
+  has_structured_data: boolean;
+  structured_summary: MasterResumeStructuredSummary | null;
+  content_hash: string | null;
+  legacy_resume_id: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  can_translate_from_other: boolean;
+  other_slot: MasterResumeSlotId;
+  raw_text?: string;
+  structured_data?: Record<string, unknown> | null;
+  template_settings?: ResumeTemplateSettings | Record<string, unknown> | null;
+}
+
+export interface MasterResumesLimits {
+  allowed_extensions: string[];
+  max_upload_bytes: number;
+  max_text_chars: number;
+  min_text_chars: number;
+}
+
+export interface MasterResumesListResponse {
+  slots: MasterResumeSlot[];
+  ready_count: number;
+  needs_review_count?: number;
+  limits: MasterResumesLimits;
+  default_translation_model: string;
+  default_extraction_model?: string;
+  recommended_extraction_models?: RecommendedModelPreset[];
+  template_presets?: TemplatePreset[];
+  default_template_settings?: ResumeTemplateSettings;
+}
+
+export interface MasterResumeIngestionMeta {
+  raw_text: string;
+  source_type: "upload" | "paste";
+  source_filename: string | null;
+  file_extension: string | null;
+  byte_size: number;
+  char_count: number;
+  word_count: number;
+  page_count: number | null;
+  detected_language: MasterResumeDetectedLanguage;
+  content_hash: string;
+  warnings: string[];
+}
+
+export interface MasterResumeIngestResponse {
+  slot: MasterResumeSlot;
+  ingestion: MasterResumeIngestionMeta;
+}
+
+export interface MasterResumePasteRequest {
+  text: string;
+  title?: string;
+  source_filename?: string;
+}
+
+export interface MasterResumeExtractRequest {
+  model?: string;
+  reasoning_mode?: OpenRouterReasoningMode;
+}
+
+export interface MasterResumeExtractionGrounding {
+  strict_checks_passed: boolean;
+  stripped_ungrounded_contacts: string[];
+  ungrounded_dates: string[];
+  ungrounded_entities: string[];
+  removed_ungrounded_skills: string[];
+}
+
+export interface MasterResumeExtractResponse {
+  slot: MasterResumeSlot;
+  extraction: {
+    slot: MasterResumeSlotId;
+    model: string;
+    warnings: string[];
+    grounding: MasterResumeExtractionGrounding;
+    summary: MasterResumeStructuredSummary | null;
+    llm_usage: Array<Record<string, unknown>>;
+  };
+}
+
+export interface MasterResumeTranslateRequest {
+  model?: string;
+  reasoning_mode?: OpenRouterReasoningMode;
+}
+
+export interface MasterResumeTranslateResponse {
+  slot: MasterResumeSlot;
+  translation: {
+    source_slot: MasterResumeSlotId;
+    target_slot: MasterResumeSlotId;
+    model: string;
+    warnings: string[];
+    llm_usage: Array<Record<string, unknown>>;
+  };
+}
+
+export interface MasterResumeDeleteResponse {
+  deleted: boolean;
+  slot: MasterResumeSlot;
+}
+
+export interface MasterResumeUpdateRequest {
+  title?: string;
+  structured_data?: ResumeDataModel | Record<string, unknown>;
+  template_settings?: ResumeTemplateSettings | Record<string, unknown>;
+  mark_ready?: boolean;
+}
+
+export interface MasterResumeUpdateResponse {
+  saved: boolean;
+  slot: MasterResumeSlot;
+}
+
+export interface MasterResumePreviewRequest {
+  structured_data?: ResumeDataModel | Record<string, unknown>;
+  template_settings?: ResumeTemplateSettings | Record<string, unknown>;
+}
+
+export interface MasterResumePreviewHtmlResponse {
+  slot: MasterResumeSlotId;
+  html: string;
+  template_settings: ResumeTemplateSettings;
+}
+
+// ---------------------------------------------------------------------------
+// Onboarding — Profile Generation (FUT-3)
+// ---------------------------------------------------------------------------
+
+export interface ProfileExtractionSourceUsed {
+  kind: "primary_resume" | "context_document" | "context_text" | string;
+  label: string;
+  char_count: number;
+  has_structured_data?: boolean;
+  page_count?: number | null;
+}
+
+export interface ProfileGroundingReport {
+  strict_checks_passed: boolean;
+  stripped_ungrounded_fields: string[];
+  placeholder_fields_cleared: string[];
+  ungrounded_skills_removed: string[];
+}
+
+export interface EssentialFieldCheck {
+  id: string;
+  group: string;
+  label: string;
+  ok: boolean;
+  message?: string | null;
+}
+
+export interface ExtractProfileRequest {
+  master_slot?: MasterResumeSlotId | null;
+  resume_file?: File | null;
+  resume_text?: string | null;
+  context_files?: File[];
+  context_text?: string | null;
+  model?: string | null;
+}
+
+export interface OnboardingLlmUsageRecord {
+  operation?: string;
+  model?: string;
+  provider?: string | null;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  cached_tokens?: number | null;
+  reasoning_tokens?: number | null;
+  cost_usd?: number | null;
+  latency_ms?: number | null;
+  generation_id?: string | null;
+}
+
+export interface ExtractProfileResponse {
+  draft_profile: CandidateProfile;
+  missing_essential_fields: string[];
+  essential_checks: EssentialFieldCheck[];
+  warnings: string[];
+  grounding: ProfileGroundingReport;
+  sources_used: ProfileExtractionSourceUsed[];
+  model: string;
+  llm_usage: OnboardingLlmUsageRecord[];
+  limits?: {
+    max_context_documents: number;
+    max_context_text_chars: number;
+    max_file_bytes: number;
+  };
+}
+
 export interface ExpiringJobsAlertPayload {
   count: number;
   within_hours: number;
@@ -911,7 +1402,7 @@ export interface ExpiringJobsAlertPayload {
 export interface DbUpdatedPayload {
   job_id?: string;
   status?: JobStatus | string;
-  summary: PipelineSummary;
+  summary?: PipelineSummary | null;
 }
 
 export interface TaskFinishedPayload extends TaskRunState {
@@ -925,6 +1416,11 @@ export interface TaskFailedPayload extends TaskRunState {
   duration_seconds?: number;
 }
 
+export interface SettingsUpdatedPayload {
+  LLM_PROVIDER?: LlmProviderId;
+  agent_mode?: boolean;
+}
+
 export type ServerEvent =
   | { type: "log"; ts: string; payload: LogEventPayload }
   | { type: "task_started"; ts: string; payload: TaskRunState }
@@ -935,13 +1431,15 @@ export type ServerEvent =
   | { type: "question_pending"; ts: string; payload: QuestionPendingPayload }
   | { type: "daily_limit_reached"; ts: string; payload: DailyLimitReachedPayload }
   | { type: "expiring_jobs_alert"; ts: string; payload: ExpiringJobsAlertPayload }
-  | { type: "db_updated"; ts: string; payload: DbUpdatedPayload };
+  | { type: "db_updated"; ts: string; payload: DbUpdatedPayload }
+  | { type: "settings_updated"; ts: string; payload: SettingsUpdatedPayload };
 
 export interface HelloPayload {
   summary: PipelineSummary;
   pipeline: PipelineStatusResponse;
   recent_events: ServerEvent[];
   expiring_jobs?: ExpiringJobItem[];
+  agent_mode?: boolean;
 }
 
 export type WsIncomingMessage =
@@ -958,4 +1456,59 @@ export interface BackendSidecarStatus {
   managed: boolean;
   url: string;
   pid: number | null;
+}
+
+export interface TypstPdfStatus {
+  available: boolean;
+  engine: string;
+  version: string;
+  font_count: number;
+}
+
+// ---------------------------------------------------------------------------
+// Cover Letter & Interview Prep (FUT-5)
+// ---------------------------------------------------------------------------
+
+export interface InterviewPrepQuestion {
+  question: string;
+  focus_area?: string | null;
+  suggested_answer_points: string[];
+}
+
+export interface InterviewPrepSkillGap {
+  skill: string;
+  why_it_matters: string;
+  preparation_suggestion: string;
+}
+
+export interface InterviewPrepData {
+  role_fit_analysis: string[];
+  resume_questions: InterviewPrepQuestion[];
+  project_follow_ups: InterviewPrepQuestion[];
+  skill_gaps: InterviewPrepSkillGap[];
+  talking_points: string[];
+}
+
+export interface JobCareerKitResponse {
+  job_id: string;
+  has_tailored_resume: boolean;
+  tailored_resume_id: string | null;
+  language: MasterResumeSlotId;
+  has_raw_jd: boolean;
+  cover_letter: string | null;
+  cover_letter_word_count: number;
+  cover_letter_model: string | null;
+  cover_letter_updated_at: string | null;
+  interview_prep: InterviewPrepData | null;
+  interview_prep_model: string | null;
+  interview_prep_updated_at: string | null;
+  personal_info?: Partial<ResumePersonalInfo>;
+  template_settings?: ResumeTemplateSettings;
+  job_title?: string;
+  company?: string;
+  default_cover_letter_model: string;
+  recommended_cover_letter_models: RecommendedModelPreset[];
+  default_interview_prep_model: string;
+  recommended_interview_prep_models: RecommendedModelPreset[];
+  usage?: OnboardingLlmUsageRecord[];
 }

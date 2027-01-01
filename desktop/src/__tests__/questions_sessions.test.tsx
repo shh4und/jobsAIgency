@@ -22,21 +22,6 @@ import {
 } from "../pages/SessionsPage";
 import { SettingsPage } from "../pages/SettingsPage";
 
-const MONTHS_PT = [
-  "Jan",
-  "Fev",
-  "Mar",
-  "Abr",
-  "Mai",
-  "Jun",
-  "Jul",
-  "Ago",
-  "Set",
-  "Out",
-  "Nov",
-  "Dez",
-] as const;
-
 describe("Wave 4: QuestionsPage Master-Detail & isDirty CTA", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -144,17 +129,17 @@ describe("Wave 4: SessionsPage UTC -> Local conversion & signal-focused log filt
     cleanup();
   });
 
-  it("converts UTC session_id timestamps to local time", () => {
+  it("converts UTC session_id timestamps to local time in BR standard format", () => {
     const res = formatSessionHeader("20261216_225906_ui_apply_17538");
     const expectedLocal = new Date(Date.UTC(2026, 11, 16, 22, 59, 6));
     const expectedDay = String(expectedLocal.getDate()).padStart(2, "0");
-    const expectedMonth = MONTHS_PT[expectedLocal.getMonth()];
+    const expectedMonth = String(expectedLocal.getMonth() + 1).padStart(2, "0");
     const expectedHour = String(expectedLocal.getHours()).padStart(2, "0");
     const expectedMin = String(expectedLocal.getMinutes()).padStart(2, "0");
 
     expect(res.isParsed).toBe(true);
     expect(res.title).toBe(
-      `Apply · ${expectedDay} ${expectedMonth}, ${expectedHour}:${expectedMin}`,
+      `Apply · ${expectedDay}/${expectedMonth} ${expectedHour}:${expectedMin}`,
     );
   });
 
@@ -232,8 +217,9 @@ describe("Wave 4: SessionsPage UTC -> Local conversion & signal-focused log filt
     fireEvent.click(screen.getByLabelText(/Ocultar WebSocket\/CDP/i));
     expect(screen.getByText("CDP ping frame")).toBeTruthy();
 
-    // Switching level filter to ALL reveals DEBUG line
-    fireEvent.click(screen.getByRole("button", { name: /^ALL\b/i }));
+    // Switching level filter to ALL via compact Select reveals DEBUG line
+    fireEvent.click(screen.getByLabelText("Filtrar por nível de log"));
+    fireEvent.click(screen.getByRole("option", { name: /^ALL\b/i }));
     expect(screen.getByText("Detalhe debug interno")).toBeTruthy();
 
     // Log timestamp & level pills use scale-safe ch/rem widths (never fixed px widths that overlap on larger font scale)
@@ -295,20 +281,13 @@ describe("Wave 4: SettingsPage immediate Copiar cmd when Offline", () => {
     };
 
     const mockServices: ServicesHealth = {
-      openrouter_proxy: {
-        url: "http://127.0.0.1:8787/health",
+      native_resume_engine: {
+        url: "in-process://src.resume.engine",
         healthy: true,
-        status_code: 200,
-      },
-      resumematcher_backend: {
-        url: "http://127.0.0.1:8000/api/v1/health",
-        healthy: false,
-        error: "Connection refused",
-      },
-      resumematcher_frontend: {
-        url: "http://127.0.0.1:3000",
-        healthy: true,
-        status_code: 200,
+        mode: "native",
+        renderer: "playwright_swiss_single",
+        master_slots: ["pt", "en"],
+        tailored_count: 8,
       },
     };
 
@@ -320,17 +299,12 @@ describe("Wave 4: SettingsPage immediate Copiar cmd when Offline", () => {
     render(<SettingsPage />);
 
     await waitFor(() => {
-      expect(screen.getByText("Resume-Matcher Backend")).toBeTruthy();
+      expect(screen.getByText("Motor Nativo de Currículos")).toBeTruthy();
+      expect(screen.getByText("Ativo in-process")).toBeTruthy();
+      expect(screen.getByText("PT, EN")).toBeTruthy();
     });
 
-    const copyButtons = screen.getAllByRole("button", { name: /Copiar cmd/i });
-    expect(copyButtons).toHaveLength(1);
-
-    fireEvent.click(copyButtons[0]);
-    await waitFor(() => {
-      expect(writeText).toHaveBeenCalledWith(
-        "cd ../Resume-Matcher/apps/backend && uv run app",
-      );
-    });
+    expect(screen.queryByText("Resume-Matcher Backend")).toBeNull();
+    expect(screen.queryByText("Proxy OpenRouter")).toBeNull();
   });
 });

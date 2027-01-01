@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
@@ -105,8 +106,9 @@ class Settings(BaseSettings):
     )
 
     # LLM / OpenRouter
-    OPENROUTER_API_KEY: SecretStr
+    OPENROUTER_API_KEY: SecretStr = Field(default_factory=lambda: SecretStr(""))
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
+    LLM_PROVIDER: Literal["openrouter", "agent"] = "openrouter"
     TRIAGE_MODEL: str = "deepseek/deepseek-v4.1-flash-1214"
     BROWSER_AGENT_MODEL: str = "mistralai/mistral-5-flash"
     BROWSER_AGENT_MODE: str = "ultrafast"
@@ -138,6 +140,7 @@ class Settings(BaseSettings):
     HEADLESS: bool = False
     USD_BRL_FALLBACK_RATE: float = Field(default=5.5, gt=0.0)
     EUR_BRL_FALLBACK_RATE: float = Field(default=6.2, gt=0.0)
+    FX_IOF_PCT: float = Field(default=3.5, ge=0.0, le=25.0)
     BUILD_CV_PRECHECK_EXPIRED: bool = True
     SCRAPER_MIN_DELAY_SECONDS: float = Field(default=3.0, ge=0.0, le=60.0)
     SCRAPER_MAX_DELAY_SECONDS: float = Field(default=8.0, ge=0.0, le=120.0)
@@ -162,19 +165,23 @@ class Settings(BaseSettings):
     DATA_DIR: Path = PROJECT_ROOT / "data"
     DB_PATH: Path = PROJECT_ROOT / "data" / "jobs.db"
     PROFILE_PATH: Path = PROJECT_ROOT / "data" / "perfil.json"
-    BASE_CV_PATH: Path = PROJECT_ROOT / "data" / "base_cv.md"
     RESUMES_DIR: Path = PROJECT_ROOT / "data" / "resumes"
     SESSION_LOGS_ENABLED: bool = True
     SESSION_LOGS_DIR: Path = PROJECT_ROOT / "data" / "logs" / "sessions"
 
-    # Resume-Matcher local bridge
+    # Motor nativo de currículos (tailoring + PDF local)
+    TAILORING_MODEL: str | None = None
+    TAILORING_PROMPT_ID: Literal["nudge", "keywords", "full", "heavy"] | None = None
+    TAILORING_REASONING_MODE: Literal["effort_none", "enabled_false", "off"] | None = None
+    PDF_ENGINE: Literal["auto", "typst", "playwright"] = "auto"
+    TYPST_PDF_BIN: Path | None = None
+
+    # Configurações legadas do Resume-Matcher (mantidas como fallback compatível com .env antigo)
     RESUMEMATCHER_URL: str = "http://127.0.0.1:8000"
     RESUMEMATCHER_BACKEND_DIR: Path = (
         PROJECT_ROOT.parent / "Resume-Matcher" / "apps" / "backend"
     )
     RESUMEMATCHER_MODEL: str | None = "anthropic/claude-haiku-5.5"
-    RESUMEMATCHER_MASTER_RESUME_ID_PT: str | None = None
-    RESUMEMATCHER_MASTER_RESUME_ID_EN: str | None = None
     RESUMEMATCHER_PROMPT_ID: Literal["nudge", "keywords", "full", "heavy"] = "nudge"
     RESUMEMATCHER_ENABLE_INTERVIEW_PREP: bool = False
     RESUMEMATCHER_FRONTEND_URL: str = "http://127.0.0.1:3000"
@@ -207,6 +214,40 @@ class Settings(BaseSettings):
     HTTP_MAX_REDIRECTS: int = Field(default=10, ge=1, le=30)
     HTTP_MAX_CONCURRENCY: int = Field(default=8, ge=1, le=64)
     HTTP_MAX_RETRIES: int = Field(default=2, ge=0, le=5)
+
+    @field_validator("LLM_PROVIDER", mode="before")
+    @classmethod
+    def _normalize_global_llm_provider(cls, value: Any) -> Any:
+        if value is None:
+            return "openrouter"
+        if isinstance(value, str):
+            cleaned = value.strip().lower()
+            if not cleaned or cleaned == "api":
+                return "openrouter"
+            if cleaned in {"agent", "coding_agent", "coding-agent", "mcp"}:
+                return "agent"
+            if cleaned in {
+                "agy",
+                "agy_cli",
+                "agy-cli",
+                "claude",
+                "claude_cli",
+                "claude-cli",
+                "claude_code",
+                "codex",
+                "codex_cli",
+                "codex-cli",
+                "opencode",
+                "opencode_cli",
+                "opencode-cli",
+            }:
+                logging.getLogger(__name__).warning(
+                    "Provedor CLI legado %r em LLM_PROVIDER foi descontinuado; usando 'openrouter'.",
+                    value,
+                )
+                return "openrouter"
+            return cleaned
+        return value
 
     @field_validator("BROWSER_AGENT_TEMPERATURE", "BROWSER_AGENT_REASONING", mode="before")
     @classmethod
@@ -247,7 +288,6 @@ class Settings(BaseSettings):
         "DATA_DIR",
         "DB_PATH",
         "PROFILE_PATH",
-        "BASE_CV_PATH",
         "RESUMES_DIR",
         "SESSION_LOGS_DIR",
         "RESUMEMATCHER_BACKEND_DIR",

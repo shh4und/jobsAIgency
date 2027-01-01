@@ -2,10 +2,14 @@ import {
   Activity,
   AlertTriangle,
   ArrowRight,
+  Bot,
   Briefcase,
   Check,
+  ChevronDown,
+  ChevronRight,
   Clock,
   FileText,
+  Layers,
   Loader2,
   Mail,
   Play,
@@ -19,12 +23,21 @@ import {
   Workflow,
   X,
 } from "lucide-react";
-import type { ComponentType } from "react";
+import type { ComponentType, KeyboardEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { EditorialJsonView } from "../components/EditorialJsonView";
 import { Select } from "../components/Select";
+import {
+  SessionReportView,
+  getReportStepLabel,
+  taskRunStateToSessionReport,
+} from "../components/SessionReportView";
 import { JOB_STATUS_META } from "../components/StatusBadge";
 import { ApiError, api } from "../lib/api";
+import {
+  formatDateTime as formatStandardDateTime,
+  fromEpochSeconds,
+} from "../lib/dateFormat";
+import { pushNotification } from "../lib/notifications";
 import type {
   AtomicPipelineStep,
   JobRecord,
@@ -38,22 +51,14 @@ import type {
   TaskRunState,
 } from "../lib/types";
 
-interface StepConfig {
-  step: PipelineStep;
+interface AtomicStepConfig {
+  step: AtomicPipelineStep;
   label: string;
   description: string;
   icon: ComponentType<{ className?: string }>;
-  primary?: boolean;
 }
 
-const STEP_CONFIGS: StepConfig[] = [
-  {
-    step: "pipeline",
-    label: "Pipeline Completo",
-    description: "Executa ingest → fetch-jd → triage → build-cv",
-    icon: Workflow,
-    primary: true,
-  },
+const ATOMIC_STEP_CONFIGS: readonly AtomicStepConfig[] = [
   {
     step: "ingest",
     label: "Ingestão",
@@ -62,7 +67,7 @@ const STEP_CONFIGS: StepConfig[] = [
   },
   {
     step: "fetch-jd",
-    label: "Extrair JDs",
+    label: "Coleta de JD",
     description: "Extrai descrição completa das vagas pendentes",
     icon: FileText,
   },
@@ -74,18 +79,19 @@ const STEP_CONFIGS: StepConfig[] = [
   },
   {
     step: "build-cv",
-    label: "Gerar CVs",
-    description: "Adapta e renderiza PDFs no Resume-Matcher",
+    label: "Build CV",
+    description: "Adapta currículos e renderiza PDFs",
     icon: Briefcase,
   },
   {
     step: "apply",
-    label: "Candidatar",
+    label: "Aplicação",
     description: "Preenche formulários via agente de navegador",
     icon: Send,
   },
 ];
 
+type DispatchMode = "full" | "custom";
 type HeadlessOption = "default" | "true" | "false";
 
 const ATOMIC_STEP_ORDER: readonly AtomicPipelineStep[] = [
@@ -126,8 +132,8 @@ function sortAtomicSteps(steps: AtomicPipelineStep[]): AtomicPipelineStep[] {
   );
 }
 
-function getStepLabel(step: PipelineStep): string {
-  return STEP_CONFIGS.find((cfg) => cfg.step === step)?.label ?? step;
+function getAtomicStepLabel(step: AtomicPipelineStep): string {
+  return ATOMIC_STEP_CONFIGS.find((cfg) => cfg.step === step)?.label ?? step;
 }
 
 function parseHeadlessOption(value: HeadlessOption): boolean | null {
@@ -136,7 +142,23 @@ function parseHeadlessOption(value: HeadlessOption): boolean | null {
   return null;
 }
 
-const ACTIVE_FUNNEL_STATUSES: JobStatus[] = [
+// 2-layer funnel with consistent total-jobs denominator
+const PRIMARY_FUNNEL_STATUSES: readonly JobStatus[] = [
+  "NEW",
+  "JD_FETCHED",
+  "TRIAGED_IN",
+  "CV_READY",
+  "APPLIED",
+];
+
+const EXCEPTION_FUNNEL_STATUSES: readonly JobStatus[] = [
+  "HITL_PENDING",
+  "TRIAGED_OUT",
+  "EXPIRED",
+  "ERROR",
+];
+
+const ACTIVE_UNIVERSE_STATUSES: readonly JobStatus[] = [
   "NEW",
   "JD_FETCHED",
   "TRIAGED_IN",
@@ -145,23 +167,38 @@ const ACTIVE_FUNNEL_STATUSES: JobStatus[] = [
   "APPLIED",
 ];
 
-const ARCHIVE_FUNNEL_STATUSES: JobStatus[] = [
-  "EXPIRED",
-  "TRIAGED_OUT",
-  "ERROR",
-];
-
 interface NumericLimit {
   key: "max_emails" | "max_jobs" | "concurrency";
+  label: string;
+  ariaLabel?: string;
   min: number;
   max: number;
   hint: string;
 }
 
 const NUMERIC_LIMITS: Record<NumericLimit["key"], NumericLimit> = {
-  max_emails: { key: "max_emails", min: 1, max: 500, hint: "E-mails lidos no ingest" },
-  max_jobs: { key: "max_jobs", min: 1, max: 500, hint: "Vagas por etapa" },
-  concurrency: { key: "concurrency", min: 1, max: 32, hint: "Chamadas LLM paralelas na triagem" },
+  max_emails: {
+    key: "max_emails",
+    label: "Máximo de e-mails",
+    min: 1,
+    max: 500,
+    hint: "Limite de alertas lidos na ingestão",
+  },
+  max_jobs: {
+    key: "max_jobs",
+    label: "Limite de vagas",
+    min: 1,
+    max: 500,
+    hint: "Quantidade máxima de vagas por etapa",
+  },
+  concurrency: {
+    key: "concurrency",
+    label: "Chamadas simultâneas",
+    ariaLabel: "Chamadas simultâneas (concurrency)",
+    min: 1,
+    max: 32,
+    hint: "Chamadas de IA paralelas na triagem",
+  },
 };
 
 function validateNumeric(raw: string, limit: NumericLimit): string | null {
@@ -197,27 +234,12 @@ function clampScorePct(value: number | null | undefined): number {
 
 function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString("pt-BR", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  return formatStandardDateTime(iso, { seconds: true, fallback: iso });
 }
 
 function formatEpochDateTime(epochSeconds: number): string {
   if (!Number.isFinite(epochSeconds) || epochSeconds <= 0) return "—";
-  const d = new Date(epochSeconds * 1000);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString("pt-BR", {
-    day: "2-digit",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatStandardDateTime(fromEpochSeconds(epochSeconds));
 }
 
 function formatTaskStatus(status: TaskRunState["status"]): {
@@ -252,6 +274,8 @@ export interface DashboardPageProps {
   summary: SummaryResponse | null;
   pipeline: PipelineStatusResponse | null;
   loading: boolean;
+  agentMode?: boolean;
+  onOpenAgentSettings?: () => void;
   onNavigateToJobs: (status?: JobStatus | "ALL") => void;
   onNavigateToHitl: () => void;
   onNavigateToSession: (sessionId: string) => void;
@@ -264,6 +288,8 @@ export function DashboardPage({
   summary,
   pipeline,
   loading,
+  agentMode = false,
+  onOpenAgentSettings,
   onNavigateToJobs,
   onNavigateToHitl,
   onNavigateToSession,
@@ -271,52 +297,51 @@ export function DashboardPage({
   onCancelPipeline,
   onRefresh,
 }: DashboardPageProps) {
-  const [selectedSteps, setSelectedSteps] = useState<PipelineStep[]>(["pipeline"]);
+  const [dispatchMode, setDispatchMode] = useState<DispatchMode>("full");
+  const [customSteps, setCustomSteps] = useState<AtomicPipelineStep[]>([
+    "ingest",
+  ]);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
   const [maxEmails, setMaxEmails] = useState("");
   const [markAsRead, setMarkAsRead] = useState(true);
   const [maxJobs, setMaxJobs] = useState("");
-  const [headlessOption, setHeadlessOption] = useState<HeadlessOption>("default");
+  const [headlessOption, setHeadlessOption] =
+    useState<HeadlessOption>("default");
   const [concurrency, setConcurrency] = useState("");
   const [dryRun, setDryRun] = useState(false);
   const [autoSubmit, setAutoSubmit] = useState(false);
   const [retryHitl, setRetryHitl] = useState(false);
   const [retryErrors, setRetryErrors] = useState(false);
 
-  // Existing job selector state (for job_id-capable stages)
+  // Existing job selector state (keyboard-accessible combobox)
   const [selectedJob, setSelectedJob] = useState<JobRecord | null>(null);
   const [jobSearch, setJobSearch] = useState("");
   const [jobPickerOpen, setJobPickerOpen] = useState(false);
+  const [activeJobIndex, setActiveJobIndex] = useState(-1);
   const [availableJobs, setAvailableJobs] = useState<JobRecord[]>([]);
   const [loadingJobs, setLoadingJobs] = useState(false);
   const jobPickerRef = useRef<HTMLDivElement | null>(null);
 
   const [triggering, setTriggering] = useState(false);
-  const [triggerError, setTriggerError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [lastPersistedSession, setLastPersistedSession] =
     useState<SessionSummary | null>(null);
   const [envSettings, setEnvSettings] = useState<PublicSettings | null>(null);
 
   const isRunning = Boolean(pipeline?.running);
-  const isPipelinePreset =
-    selectedSteps.length === 1 && selectedSteps[0] === "pipeline";
+  const isPipelinePreset = dispatchMode === "full";
+
   const effectiveAtomicSteps: AtomicPipelineStep[] = useMemo(() => {
     if (isPipelinePreset) return [...PIPELINE_ATOMIC_STEPS];
-    return sortAtomicSteps(
-      selectedSteps.filter((s): s is AtomicPipelineStep => s !== "pipeline"),
-    );
-  }, [isPipelinePreset, selectedSteps]);
+    return sortAtomicSteps(customSteps);
+  }, [isPipelinePreset, customSteps]);
 
   const isMultiSequence = !isPipelinePreset && effectiveAtomicSteps.length > 1;
-  const singleStep: PipelineStep | null =
-    isPipelinePreset
-      ? "pipeline"
-      : effectiveAtomicSteps.length === 1
-        ? effectiveAtomicSteps[0]
-        : null;
-  const singleStepConfig =
-    singleStep !== null
-      ? (STEP_CONFIGS.find((cfg) => cfg.step === singleStep) ?? STEP_CONFIGS[0])
+  const singleStep: PipelineStep | null = isPipelinePreset
+    ? "pipeline"
+    : effectiveAtomicSteps.length === 1
+      ? effectiveAtomicSteps[0]
       : null;
 
   const hasIngest = effectiveAtomicSteps.includes("ingest");
@@ -326,7 +351,7 @@ export function DashboardPage({
   const hasApply = effectiveAtomicSteps.includes("apply");
   const hasJobSteps = hasFetchJd || hasTriage || hasBuildCv || hasApply;
   const supportsJobId = !isPipelinePreset && hasJobSteps && !hasIngest;
-  const effectiveJobId = supportsJobId ? selectedJob?.id ?? null : null;
+  const effectiveJobId = supportsJobId ? (selectedJob?.id ?? null) : null;
 
   const numericFieldMap: Record<
     NumericLimit["key"],
@@ -375,6 +400,96 @@ export function DashboardPage({
     (key) => numericFieldMap[key].error !== null,
   );
 
+  // Active parameter override chips (human-readable Portuguese labels)
+  const activeOverrides = useMemo(() => {
+    const chips: Array<{ key: string; label: string; warn?: boolean }> = [];
+    if (hasIngest) {
+      const parsedEmails = parseOptionalInt(maxEmails);
+      if (parsedEmails !== null) {
+        chips.push({
+          key: "max_emails",
+          label: `Máx. ${parsedEmails} e-mails`,
+        });
+      }
+      if (!markAsRead) {
+        chips.push({
+          key: "mark_as_read",
+          label: "Manter e-mails não lidos",
+        });
+      }
+    }
+    if (hasJobSteps && !effectiveJobId) {
+      const parsedJobs = parseOptionalInt(maxJobs);
+      if (parsedJobs !== null) {
+        chips.push({
+          key: "max_jobs",
+          label: `Máx. ${parsedJobs} vagas`,
+        });
+      }
+    }
+    if (hasFetchJd && headlessOption !== "default") {
+      chips.push({
+        key: "headless",
+        label:
+          headlessOption === "true"
+            ? "Navegador oculto"
+            : "Navegador visível",
+      });
+    }
+    if (hasTriage) {
+      const parsedConc = parseOptionalInt(concurrency);
+      if (parsedConc !== null) {
+        chips.push({
+          key: "concurrency",
+          label: `${parsedConc} simultâneas`,
+        });
+      }
+    }
+    if (effectiveJobId && selectedJob) {
+      const shortTitle = selectedJob.title?.trim() || selectedJob.id.slice(0, 10);
+      chips.push({
+        key: "job_id",
+        label: `Vaga: ${shortTitle.length > 26 ? `${shortTitle.slice(0, 25)}…` : shortTitle}`,
+      });
+    }
+    if (hasApply) {
+      if (dryRun) {
+        chips.push({ key: "dry_run", label: "Simulação" });
+      }
+      if (autoSubmit) {
+        chips.push({
+          key: "auto_submit",
+          label: "Envio automático",
+          warn: true,
+        });
+      }
+      if (retryHitl) {
+        chips.push({ key: "retry_hitl", label: "Retentar HITL" });
+      }
+      if (retryErrors) {
+        chips.push({ key: "retry_errors", label: "Retentar erros" });
+      }
+    }
+    return chips;
+  }, [
+    hasIngest,
+    maxEmails,
+    markAsRead,
+    hasJobSteps,
+    effectiveJobId,
+    maxJobs,
+    hasFetchJd,
+    headlessOption,
+    hasTriage,
+    concurrency,
+    selectedJob,
+    hasApply,
+    dryRun,
+    autoSubmit,
+    retryHitl,
+    retryErrors,
+  ]);
+
   // Close job picker dropdown when clicking outside
   useEffect(() => {
     if (!jobPickerOpen) return;
@@ -384,20 +499,22 @@ export function DashboardPage({
         !jobPickerRef.current.contains(e.target as Node)
       ) {
         setJobPickerOpen(false);
+        setActiveJobIndex(-1);
       }
     }
     window.addEventListener("mousedown", handleOutsideClick);
     return () => window.removeEventListener("mousedown", handleOutsideClick);
   }, [jobPickerOpen]);
 
-  // Fetch existing jobs when a job-targeted step is active and picker is opened or search changes
+  // Fetch existing jobs when a job-targeted step is active
   useEffect(() => {
     if (!supportsJobId) {
       setJobPickerOpen(false);
+      setActiveJobIndex(-1);
       return;
     }
     const controller = new AbortController();
-    const timer = window.setTimeout(() => {
+    const fetchJobs = () => {
       if (!api.listJobs) return;
       setLoadingJobs(true);
       Promise.resolve(
@@ -420,9 +537,18 @@ export function DashboardPage({
             setLoadingJobs(false);
           }
         });
-    }, jobSearch.trim() ? 180 : 0);
+    };
+
+    if (jobSearch.trim()) {
+      const timer = window.setTimeout(fetchJobs, 180);
+      return () => {
+        window.clearTimeout(timer);
+        controller.abort();
+      };
+    }
+
+    fetchJobs();
     return () => {
-      window.clearTimeout(timer);
       controller.abort();
     };
   }, [supportsJobId, jobSearch, summary?.total_jobs]);
@@ -440,6 +566,19 @@ export function DashboardPage({
     });
   }, [availableJobs, effectiveAtomicSteps]);
 
+  // Keep activeJobIndex within bounds as filtered options change
+  useEffect(() => {
+    if (!jobPickerOpen || sortedAvailableJobs.length === 0) {
+      setActiveJobIndex(-1);
+      return;
+    }
+    setActiveJobIndex((prev) => {
+      if (prev < 0) return -1;
+      if (prev >= sortedAvailableJobs.length) return 0;
+      return prev;
+    });
+  }, [jobPickerOpen, sortedAvailableJobs]);
+
   const counts = summary?.counts;
   const totalJobs = summary?.total_jobs ?? 0;
   const appliedToday = summary?.applied_today ?? 0;
@@ -450,6 +589,11 @@ export function DashboardPage({
 
   const activeOrLastRun: TaskRunState | null =
     pipeline?.active ?? pipeline?.recent?.[0] ?? null;
+
+  const activeOrLastReport = useMemo(
+    () => (activeOrLastRun ? taskRunStateToSessionReport(activeOrLastRun) : null),
+    [activeOrLastRun],
+  );
 
   // Load current .env settings so parameter placeholders show explicit default values
   useEffect(() => {
@@ -477,7 +621,7 @@ export function DashboardPage({
     return () => controller.abort();
   }, [activeOrLastRun]);
 
-  const activeFlowTotal = ACTIVE_FUNNEL_STATUSES.reduce(
+  const activeFlowTotal = ACTIVE_UNIVERSE_STATUSES.reduce(
     (acc, st) => acc + (counts?.[st] ?? 0),
     0,
   );
@@ -491,40 +635,94 @@ export function DashboardPage({
     }
   }
 
-  function handleToggleStep(step: PipelineStep) {
-    setTriggerError(null);
-    if (step === "pipeline") {
-      setSelectedSteps(["pipeline"]);
-      return;
-    }
-    setSelectedSteps((prev) => {
-      const prevIsPipeline = prev.length === 1 && prev[0] === "pipeline";
-      if (prevIsPipeline) {
-        return [step];
+  function handleToggleCustomStep(step: AtomicPipelineStep) {
+    setCustomSteps((prev) => {
+      if (prev.includes(step)) {
+        if (prev.length <= 1) return prev;
+        return prev.filter((s) => s !== step);
       }
-      const currentAtomics = prev.filter(
-        (s): s is AtomicPipelineStep => s !== "pipeline",
-      );
-      if (currentAtomics.includes(step)) {
-        if (currentAtomics.length <= 1) {
-          return currentAtomics;
-        }
-        return currentAtomics.filter((s) => s !== step);
-      }
-      return sortAtomicSteps([...currentAtomics, step]);
+      return sortAtomicSteps([...prev, step]);
     });
+  }
+
+  function handleResetOverrides() {
+    setMaxEmails("");
+    setMarkAsRead(true);
+    setMaxJobs("");
+    setHeadlessOption("default");
+    setConcurrency("");
+    setDryRun(false);
+    setAutoSubmit(false);
+    setRetryHitl(false);
+    setRetryErrors(false);
+    setSelectedJob(null);
+    setJobSearch("");
   }
 
   function handleSelectExistingJob(job: JobRecord) {
     setSelectedJob(job);
     setJobSearch("");
     setJobPickerOpen(false);
-    setTriggerError(null);
+    setActiveJobIndex(-1);
     if (hasApply) {
       if (job.status === "HITL_PENDING") {
         setRetryHitl(true);
       } else if (job.status === "ERROR") {
         setRetryErrors(true);
+      }
+    }
+  }
+
+  function handleJobComboboxKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (isRunning) return;
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (!jobPickerOpen) {
+        setJobPickerOpen(true);
+        setActiveJobIndex(sortedAvailableJobs.length > 0 ? 0 : -1);
+        return;
+      }
+      if (sortedAvailableJobs.length > 0) {
+        setActiveJobIndex((prev) => (prev + 1) % sortedAvailableJobs.length);
+      }
+      return;
+    }
+
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!jobPickerOpen) {
+        setJobPickerOpen(true);
+        setActiveJobIndex(
+          sortedAvailableJobs.length > 0 ? sortedAvailableJobs.length - 1 : -1,
+        );
+        return;
+      }
+      if (sortedAvailableJobs.length > 0) {
+        setActiveJobIndex((prev) =>
+          prev <= 0 ? sortedAvailableJobs.length - 1 : prev - 1,
+        );
+      }
+      return;
+    }
+
+    if (e.key === "Enter") {
+      if (
+        jobPickerOpen &&
+        activeJobIndex >= 0 &&
+        sortedAvailableJobs[activeJobIndex]
+      ) {
+        e.preventDefault();
+        handleSelectExistingJob(sortedAvailableJobs[activeJobIndex]);
+      }
+      return;
+    }
+
+    if (e.key === "Escape") {
+      if (jobPickerOpen) {
+        e.preventDefault();
+        setJobPickerOpen(false);
+        setActiveJobIndex(-1);
       }
     }
   }
@@ -573,11 +771,14 @@ export function DashboardPage({
   }
 
   async function handleTrigger() {
-    setTriggerError(null);
     if (hasNumericErrors) {
-      setTriggerError(
-        "Corrija os parâmetros numéricos fora dos limites antes de executar.",
-      );
+      setAdvancedOpen(true);
+      pushNotification({
+        category: "system",
+        kind: "error",
+        title: "Parâmetros inválidos",
+        body: "Corrija os parâmetros numéricos fora dos limites antes de executar.",
+      });
       return;
     }
     setTriggering(true);
@@ -591,7 +792,12 @@ export function DashboardPage({
           : err instanceof Error
             ? err.message
             : "Falha ao iniciar etapa.";
-      setTriggerError(msg);
+      pushNotification({
+        category: "system",
+        kind: "error",
+        title: "Falha ao disparar execução",
+        body: msg,
+      });
     } finally {
       setTriggering(false);
     }
@@ -625,8 +831,8 @@ export function DashboardPage({
     return (
       <label key={limit.key} className="block">
         <span className="mb-1 flex items-baseline justify-between gap-2">
-          <span className="font-mono text-xs text-ink-secondary">
-            {limit.key}
+          <span className="text-xs font-medium text-ink-secondary">
+            {limit.label}
           </span>
           <span className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
             {limit.min}–{limit.max}
@@ -640,6 +846,7 @@ export function DashboardPage({
           step={1}
           value={value}
           onChange={(e) => setValue(e.target.value)}
+          aria-label={limit.ariaLabel}
           placeholder={
             ignoredByJobId ? "1 (vaga selecionada)" : getNumericPlaceholder(key)
           }
@@ -657,7 +864,7 @@ export function DashboardPage({
           }`}
         >
           {ignoredByJobId
-            ? "Ignorado quando um job_id específico está selecionado."
+            ? "Ignorado quando uma vaga específica está selecionada."
             : (error ?? `${limit.hint}.`)}
         </span>
       </label>
@@ -666,13 +873,13 @@ export function DashboardPage({
 
   function renderHeadlessField() {
     const defaultHeadlessLabel = envSettings?.HEADLESS
-      ? "Padrão: Headless"
+      ? "Padrão: Oculto"
       : "Padrão: Visível";
     return (
       <div className="block">
         <span className="mb-1 flex items-baseline justify-between gap-2">
-          <span className="font-mono text-xs text-ink-secondary">
-            headless
+          <span className="text-xs font-medium text-ink-secondary">
+            Exibição do navegador
           </span>
           <span className="text-[0.6875rem] text-ink-muted">Chromium</span>
         </span>
@@ -680,15 +887,15 @@ export function DashboardPage({
           value={headlessOption}
           onChange={(e) => setHeadlessOption(e.target.value as HeadlessOption)}
           disabled={isRunning}
-          aria-label="Modo headless do navegador"
+          aria-label="Exibição do navegador"
           className="w-full rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none"
         >
           <option value="default">{defaultHeadlessLabel}</option>
-          <option value="true">Headless (oculto)</option>
+          <option value="true">Oculto (segundo plano)</option>
           <option value="false">Visível (com janela)</option>
         </Select>
         <span className="mt-1 block text-[0.6875rem] text-ink-muted">
-          Modo de exibição do navegador na extração de JDs.
+          Como o Chromium é aberto durante a coleta de JDs.
         </span>
       </div>
     );
@@ -698,8 +905,8 @@ export function DashboardPage({
     return (
       <div className="block">
         <span className="mb-1 flex items-baseline justify-between gap-2">
-          <span className="font-mono text-xs text-ink-secondary">
-            mark_as_read
+          <span className="text-xs font-medium text-ink-secondary">
+            Caixa de entrada
           </span>
           <span className="text-[0.6875rem] text-ink-muted">Gmail</span>
         </span>
@@ -731,13 +938,21 @@ export function DashboardPage({
     const preferredStatuses = firstStep
       ? STEP_PREFERRED_JOB_STATUSES[firstStep]
       : [];
+    const activeOption =
+      jobPickerOpen &&
+      activeJobIndex >= 0 &&
+      sortedAvailableJobs[activeJobIndex]
+        ? sortedAvailableJobs[activeJobIndex]
+        : null;
 
     return (
       <div ref={jobPickerRef} className="relative block">
         <span className="mb-1 flex items-baseline justify-between gap-2">
-          <span className="font-mono text-xs text-ink-secondary">job_id</span>
+          <span className="text-xs font-medium text-ink-secondary">
+            Vaga específica (opcional)
+          </span>
           <span className="text-[0.6875rem] text-ink-muted">
-            Opcional · apenas vagas existentes
+            Apenas vagas já cadastradas
           </span>
         </span>
 
@@ -774,21 +989,35 @@ export function DashboardPage({
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
             <input
               type="text"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={jobPickerOpen && !isRunning}
+              aria-controls="dashboard-job-picker-listbox"
+              aria-activedescendant={
+                activeOption
+                  ? `dashboard-job-option-${activeOption.id}`
+                  : undefined
+              }
               value={jobSearch}
               disabled={isRunning}
               onFocus={() => setJobPickerOpen(true)}
               onChange={(e) => {
                 setJobSearch(e.target.value);
                 setJobPickerOpen(true);
+                setActiveJobIndex(0);
               }}
-              aria-label="Selecionar vaga existente (job_id)"
-              placeholder="Buscar vaga existente por título, empresa ou job_id..."
+              onKeyDown={handleJobComboboxKeyDown}
+              aria-label="Vaga específica (opcional)"
+              placeholder="Buscar vaga por título, empresa ou identificador..."
               className="w-full rounded-[var(--radius-control)] border border-hairline bg-canvas py-1.5 pl-8 pr-7 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none disabled:opacity-50"
             />
             {jobSearch && (
               <button
                 type="button"
-                onClick={() => setJobSearch("")}
+                onClick={() => {
+                  setJobSearch("");
+                  setActiveJobIndex(-1);
+                }}
                 aria-label="Limpar busca de vaga"
                 className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
               >
@@ -798,6 +1027,7 @@ export function DashboardPage({
 
             {jobPickerOpen && !isRunning && (
               <div
+                id="dashboard-job-picker-listbox"
                 role="listbox"
                 aria-label="Vagas existentes"
                 className="panel-elevated absolute left-0 right-0 z-20 mt-1 max-h-56 overflow-y-auto rounded-[var(--radius-control)] border border-hairline-strong bg-surface-1 py-1 shadow-xl"
@@ -812,17 +1042,25 @@ export function DashboardPage({
                     Nenhuma vaga existente encontrada.
                   </div>
                 ) : (
-                  sortedAvailableJobs.map((job) => {
+                  sortedAvailableJobs.map((job, idx) => {
                     const meta = JOB_STATUS_META[job.status];
                     const isPreferred = preferredStatuses.includes(job.status);
+                    const isActive = idx === activeJobIndex;
                     return (
                       <button
                         key={job.id}
+                        id={`dashboard-job-option-${job.id}`}
                         type="button"
                         role="option"
-                        aria-selected={false}
+                        aria-selected={isActive}
+                        data-active={isActive ? "true" : "false"}
+                        onMouseEnter={() => setActiveJobIndex(idx)}
                         onClick={() => handleSelectExistingJob(job)}
-                        className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors hover:bg-surface-2"
+                        className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors ${
+                          isActive
+                            ? "bg-surface-2 ring-1 ring-inset ring-accent/40"
+                            : "hover:bg-surface-2"
+                        }`}
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
@@ -863,7 +1101,7 @@ export function DashboardPage({
         <span className="mt-1 block text-[0.6875rem] text-ink-muted">
           {selectedJob
             ? `Executa ${isMultiSequence ? "a sequência" : "a etapa"} apenas na vaga selecionada (${JOB_STATUS_META[selectedJob.status].label}).`
-            : "Deixe vazio para processar a fila padrão ou escolha uma vaga existente."}
+            : "Deixe vazio para processar a fila padrão ou use ↑/↓ e Enter para escolher uma vaga."}
         </span>
       </div>
     );
@@ -871,6 +1109,10 @@ export function DashboardPage({
 
   const matchPct = clampScorePct(summary?.avg_match_score);
   const atsPct = clampScorePct(summary?.avg_ats_score);
+
+  const customStepsTrail = effectiveAtomicSteps
+    .map((step) => getAtomicStepLabel(step))
+    .join(" → ");
 
   return (
     <div className="h-full overflow-y-auto px-5 py-6 lg:px-7">
@@ -942,7 +1184,7 @@ export function DashboardPage({
                 />
               </div>
               <p className="mt-1.5 text-xs text-ink-muted">
-                Limite diário configurável no .env
+                Limite diário configurável nas Configurações
               </p>
             </div>
           </div>
@@ -1029,7 +1271,7 @@ export function DashboardPage({
           </div>
         </section>
 
-        {/* Pipeline Funnel — split into Active Flow + Archive/Exceptions */}
+        {/* Pipeline Funnel — Consolidated 2-layer layout with consistent % of total */}
         <section className="editorial-rule space-y-4 border-b border-hairline pb-7">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -1040,9 +1282,12 @@ export function DashboardPage({
                 <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-0.5 text-xs text-ink-secondary">
                   {activeFlowTotal} ativas de {totalJobs}
                 </span>
+                <span className="text-[0.6875rem] font-medium text-ink-muted">
+                  % do total ({totalJobs} {totalJobs === 1 ? "vaga" : "vagas"})
+                </span>
               </div>
               <p className="editorial-byline mt-0.5 text-xs">
-                Fluxo progressivo ativo à esquerda e estados terminais à direita. Clique para filtrar em Vagas.
+                Fluxo principal de conversão acima e desvios ou estados terminais abaixo. Clique em qualquer estágio para filtrar em Vagas.
               </p>
             </div>
             <button
@@ -1058,149 +1303,89 @@ export function DashboardPage({
             </button>
           </div>
 
-          {/* Segmented 4px editorial proportional strip for active flow */}
+          {/* Layer 1: Primary linear conversion flow */}
           <div
-            className="flex h-1 w-full overflow-hidden rounded-none bg-surface-2"
-            aria-label="Distribuição do fluxo ativo"
+            aria-label="Fluxo principal do funil"
+            className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5"
           >
-            {ACTIVE_FUNNEL_STATUSES.map((status) => {
-              const count = counts?.[status] ?? 0;
-              if (count <= 0 || activeFlowTotal <= 0) return null;
-              const widthPct = (count / activeFlowTotal) * 100;
+            {PRIMARY_FUNNEL_STATUSES.map((status) => {
               const meta = JOB_STATUS_META[status];
+              const count = counts?.[status] ?? 0;
+              const pct =
+                totalJobs > 0 ? Math.round((count / totalJobs) * 100) : 0;
+
               return (
                 <button
                   key={status}
                   type="button"
                   onClick={() => onNavigateToJobs(status)}
-                  title={`${meta.label}: ${count} (${Math.round(widthPct)}% do fluxo ativo)`}
-                  className={`h-full opacity-80 transition-opacity hover:opacity-100 ${meta.barClass}`}
-                  style={{ width: `${Math.max(widthPct, 1.5)}%` }}
-                />
+                  title={`${meta.label}: ${count} de ${totalJobs} (${pct}% do total) — ${meta.description}`}
+                  className="group flex min-w-0 flex-col justify-between rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-3 py-2.5 text-left transition-colors hover:border-hairline-strong hover:bg-surface-2/60"
+                >
+                  <div className="flex w-full min-w-0 items-center gap-1.5">
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`}
+                    />
+                    <span className="truncate text-xs font-medium text-ink-secondary group-hover:text-ink-primary">
+                      {meta.shortLabel}
+                    </span>
+                  </div>
+
+                  <div className="mt-2 flex items-baseline justify-between gap-2">
+                    <span className="tabular-nums-mono text-2xl font-medium text-ink-primary">
+                      {count}
+                    </span>
+                    <span className="tabular-nums-mono text-xs text-ink-muted">
+                      {pct}%
+                    </span>
+                  </div>
+
+                  <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-surface-2">
+                    <div
+                      className={`h-full transition-all duration-300 ${meta.barClass}`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </button>
               );
             })}
           </div>
 
-          {/* Pass-through conversion trail: Aprovada -> CV Pronto -> HITL -> Aplicada */}
-          {(() => {
-            const triagedIn = counts?.TRIAGED_IN ?? 0;
-            const cvReady = counts?.CV_READY ?? 0;
-            const hitl = counts?.HITL_PENDING ?? 0;
-            const applied = counts?.APPLIED ?? 0;
-            const approvedPool = triagedIn + cvReady + hitl + applied;
-            const cvPool = cvReady + hitl + applied;
-            const cvPassPct =
-              approvedPool > 0 ? Math.round((cvPool / approvedPool) * 100) : 0;
-            const hitlSharePct =
-              cvPool > 0 ? Math.round((hitl / cvPool) * 100) : 0;
-            const appliedPassPct =
-              cvPool > 0 ? Math.round((applied / cvPool) * 100) : 0;
+          {/* Layer 2: Deviations & Terminal states with the same total-jobs % denominator */}
+          <div
+            aria-label="Desvios e estados terminais"
+            className="flex flex-wrap items-center gap-2 rounded-[var(--radius-control)] border border-hairline bg-surface-1/50 px-3 py-2.5"
+          >
+            <span className="mr-1 text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
+              Desvios &amp; Terminais
+            </span>
+            {EXCEPTION_FUNNEL_STATUSES.map((status) => {
+              const meta = JOB_STATUS_META[status];
+              const count = counts?.[status] ?? 0;
+              const pct =
+                totalJobs > 0 ? Math.round((count / totalJobs) * 100) : 0;
 
-            return (
-              <div
-                aria-label="Taxas de passagem do funil"
-                className="flex flex-wrap items-center gap-x-2 gap-y-1 border-y border-hairline/70 bg-surface-1/50 px-3 py-2 text-xs text-ink-secondary"
-              >
-                <span className="text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
-                  Passagem
-                </span>
-                <span className="tabular-nums-mono text-ink-primary">
-                  Aprovada{" "}
-                  <span className="text-ink-muted">({approvedPool})</span>
-                </span>
-                <ArrowRight className="h-3 w-3 shrink-0 text-ink-muted" />
-                <span
-                  title="Percentual de vagas aprovadas que chegaram a CV Pronto ou adiante"
-                  className="tabular-nums-mono text-ink-primary"
+              return (
+                <button
+                  key={status}
+                  type="button"
+                  onClick={() => onNavigateToJobs(status)}
+                  title={`${meta.label}: ${count} de ${totalJobs} (${pct}% do total) — ${meta.description}`}
+                  className="inline-flex items-center gap-2 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1 text-xs text-ink-secondary transition-colors hover:border-hairline-strong hover:text-ink-primary"
                 >
-                  CV Pronto{" "}
-                  <span className="text-accent">{cvPassPct}%</span>
-                </span>
-                <ArrowRight className="h-3 w-3 shrink-0 text-ink-muted" />
-                <span
-                  title="Parcela de vagas com CV gerado atualmente em Revisão HITL"
-                  className="tabular-nums-mono text-ink-primary"
-                >
-                  HITL{" "}
-                  <span className="text-status-warn">{hitlSharePct}%</span>
-                </span>
-                <ArrowRight className="h-3 w-3 shrink-0 text-ink-muted" />
-                <span
-                  title="Percentual de vagas com CV gerado já marcadas como Aplicada"
-                  className="tabular-nums-mono text-ink-primary"
-                >
-                  Aplicada{" "}
-                  <span className="text-status-ok">{appliedPassPct}%</span>
-                </span>
-              </div>
-            );
-          })()}
-
-          {/* Zone 1: Active Flow + Zone 2: Archive/Exceptions */}
-          <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
-            <div className="grid min-w-0 flex-1 grid-cols-2 gap-x-3 gap-y-3 sm:grid-cols-3 xl:grid-cols-6">
-              {ACTIVE_FUNNEL_STATUSES.map((status) => {
-                const meta = JOB_STATUS_META[status];
-                const count = counts?.[status] ?? 0;
-                const pct =
-                  totalJobs > 0 ? Math.round((count / totalJobs) * 100) : 0;
-
-                return (
-                  <button
-                    key={status}
-                    type="button"
-                    onClick={() => onNavigateToJobs(status)}
-                    title={`${meta.label} (${status}): ${meta.description}`}
-                    className="group flex min-w-0 flex-col items-start overflow-hidden rounded-[var(--radius-control)] px-2 py-1.5 text-left transition-colors hover:bg-surface-1"
-                  >
-                    <div className="flex w-full min-w-0 items-center gap-1.5">
-                      <span
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`}
-                      />
-                      <span className="truncate text-xs font-medium text-ink-secondary group-hover:text-ink-primary">
-                        {meta.shortLabel}
-                      </span>
-                    </div>
-                    <div className="mt-1 flex items-baseline gap-1.5">
-                      <span className="tabular-nums-mono text-xl font-medium text-ink-primary">
-                        {count}
-                      </span>
-                      <span className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
-                        {pct}%
-                      </span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Archive / Exceptions compact links */}
-            <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-hairline pt-3 xl:border-l xl:border-t-0 xl:pl-5 xl:pt-0">
-              <span className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
-                Arquivo
-              </span>
-              {ARCHIVE_FUNNEL_STATUSES.map((status) => {
-                const meta = JOB_STATUS_META[status];
-                const count = counts?.[status] ?? 0;
-                return (
-                  <button
-                    key={status}
-                    type="button"
-                    onClick={() => onNavigateToJobs(status)}
-                    title={`${meta.label} (${status}): ${meta.description}`}
-                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2.5 py-1 text-xs text-ink-secondary transition-colors hover:border-hairline-strong hover:text-ink-primary"
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`}
-                    />
-                    <span>{meta.shortLabel}</span>
-                    <span className="tabular-nums-mono text-xs text-ink-muted">
-                      ({count})
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`}
+                  />
+                  <span className="font-medium">{meta.shortLabel}</span>
+                  <span className="tabular-nums-mono font-medium text-ink-primary">
+                    {count}
+                  </span>
+                  <span className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
+                    ({pct}%)
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </section>
 
@@ -1208,194 +1393,369 @@ export function DashboardPage({
         <section className="grid grid-cols-1 gap-8 xl:grid-cols-12">
           {/* Disparar Etapas */}
           <div className="editorial-rule-accent space-y-4 xl:col-span-7">
-            <div className="flex flex-wrap items-start justify-between gap-3 sm:flex-nowrap">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
                 <h2 className="font-sans text-xl font-semibold tracking-tight text-ink-primary">
                   Disparar Etapas
                 </h2>
+                {agentMode && (
+                  <div
+                    data-testid="dashboard-agent-mode-banner"
+                    className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent/35 bg-accent-subtle/60 px-3 py-2 text-xs text-ink-secondary"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Bot className="h-3.5 w-3.5 shrink-0 text-accent" />
+                      <span>
+                        <strong className="text-ink-primary">
+                          Modo Coding Agent ativo:
+                        </strong>{" "}
+                        Ingestão e Coleta de JD rodam localmente; etapas de IA
+                        (Triagem, Build CV, Apply) abrem prompts prontos para
+                        copiar e colar.
+                      </span>
+                    </span>
+                    {onOpenAgentSettings && (
+                      <button
+                        type="button"
+                        onClick={onOpenAgentSettings}
+                        className="shrink-0 font-medium text-accent hover:underline"
+                      >
+                        Guia &amp; exemplos →
+                      </button>
+                    )}
+                  </div>
+                )}
                 <p className="editorial-byline mt-0.5 text-xs">
-                  Selecione uma ou mais etapas para executar em sequência e ajuste seus parâmetros
+                  Execute o pipeline completo em 1 clique ou monte uma sequência personalizada de etapas
                 </p>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
-                {isRunning ? (
-                  <button
-                    type="button"
-                    onClick={() => void onCancelPipeline()}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/15 px-2.5 py-1.5 text-xs font-medium text-status-err-fg transition-colors hover:bg-status-err/25"
-                  >
-                    <Square className="h-3 w-3 fill-current" />
-                    <span>Cancelar Execução</span>
-                  </button>
-                ) : null}
+
+              {/* Segmented Toggle: Pipeline Completo vs Etapas Personalizadas */}
+              <div
+                role="group"
+                aria-label="Modo de execução do pipeline"
+                className="inline-flex shrink-0 rounded-[var(--radius-control)] border border-hairline bg-surface-1 p-0.5"
+              >
                 <button
                   type="button"
-                  disabled={isRunning || triggering || hasNumericErrors}
-                  onClick={() => void handleTrigger()}
-                  title={
-                    isRunning
-                      ? "Aguarde a execução atual terminar ou cancele."
-                      : hasNumericErrors
-                        ? "Corrija os valores numéricos inválidos para habilitar."
-                        : isMultiSequence
-                          ? `Executar em sequência: ${effectiveAtomicSteps.map((s) => getStepLabel(s)).join(" → ")}`
-                          : (singleStepConfig?.description ?? "")
-                  }
-                  className="inline-flex items-center gap-2 rounded-[var(--radius-control)] bg-ink-primary px-3.5 py-1.5 text-xs font-semibold text-canvas transition-opacity hover:opacity-92 disabled:cursor-not-allowed disabled:opacity-45"
+                  aria-pressed={dispatchMode === "full"}
+                  onClick={() => setDispatchMode("full")}
+                  className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium transition-colors ${
+                    dispatchMode === "full"
+                      ? "bg-ink-primary text-canvas"
+                      : "text-ink-secondary hover:text-ink-primary"
+                  }`}
                 >
-                  {triggering ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Play className="h-3 w-3 fill-current" />
-                  )}
-                  <span>
-                    {isMultiSequence
-                      ? `Executar Sequência (${effectiveAtomicSteps.length})`
-                      : `Executar ${singleStepConfig?.label ?? "Etapa"}`}
-                  </span>
+                  <Workflow className="h-3.5 w-3.5" />
+                  <span>Pipeline Completo</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={dispatchMode === "custom"}
+                  onClick={() => setDispatchMode("custom")}
+                  className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium transition-colors ${
+                    dispatchMode === "custom"
+                      ? "bg-ink-primary text-canvas"
+                      : "text-ink-secondary hover:text-ink-primary"
+                  }`}
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  <span>Etapas Personalizadas</span>
                 </button>
               </div>
             </div>
 
-            {triggerError && (
-              <div className="flex items-start gap-2 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 px-3 py-2 text-xs text-status-err-fg">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>{triggerError}</span>
-              </div>
-            )}
-
-            {/* Anchored contiguous tabular step grid + attached parameter panel */}
-            <div className="border border-hairline bg-surface-1">
-              <div
-                className="grid grid-cols-1 gap-px bg-hairline sm:grid-cols-2 lg:grid-cols-3"
-                role="group"
-                aria-label="Selecionar etapa do pipeline"
-              >
-                {STEP_CONFIGS.map((cfg) => {
-                  const Icon = cfg.icon;
-                  const selected = selectedSteps.includes(cfg.step);
-                  const orderIdx =
-                    isMultiSequence && cfg.step !== "pipeline"
-                      ? effectiveAtomicSteps.indexOf(cfg.step)
-                      : -1;
-                  const activeSteps = pipeline?.active?.steps;
-                  const busyThis =
-                    (triggering && selected) ||
-                    (isRunning &&
-                      (pipeline?.active?.step === cfg.step ||
-                        (Array.isArray(activeSteps) &&
-                          activeSteps.includes(cfg.step))));
-
-                  return (
-                    <button
-                      key={cfg.step}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => handleToggleStep(cfg.step)}
-                      className={`relative flex flex-col items-start justify-between border-l-2 p-3 text-left transition-colors ${
-                        selected
-                          ? "border-l-accent bg-surface-2 text-ink-primary"
-                          : "border-l-transparent bg-surface-1 text-ink-primary hover:bg-surface-2/60"
-                      }`}
-                    >
-                      <div className="flex w-full items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          {busyThis ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
-                          ) : (
-                            <Icon
-                              className={`h-3.5 w-3.5 ${
-                                selected ? "text-accent" : "text-ink-muted"
-                              }`}
-                            />
-                          )}
-                          <span className="text-xs font-semibold">
-                            {cfg.label}
-                          </span>
-                        </div>
-                        {selected ? (
+            {/* Mode Surface + Progressive Disclosure Parameters */}
+            <div className="overflow-hidden rounded-[var(--radius-card)] border border-hairline bg-surface-1">
+              {dispatchMode === "full" ? (
+                <div className="space-y-4 p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <Workflow className="h-4 w-4 text-accent" />
+                        <span className="text-sm font-semibold text-ink-primary">
+                          Fluxo Completo Automático
+                        </span>
+                      </div>
+                      <p className="text-xs leading-relaxed text-ink-secondary">
+                        Executa em sequência todas as etapas de preparação até deixar os currículos prontos para candidatura.
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-xs text-ink-secondary">
+                        {PIPELINE_ATOMIC_STEPS.map((step, idx) => (
                           <span
-                            aria-label={
-                              orderIdx >= 0
-                                ? `Etapa ${orderIdx + 1} da sequência`
-                                : "Etapa selecionada"
-                            }
-                            className="tabular-nums-mono inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-[2px] bg-accent px-1 text-[0.6875rem] font-bold leading-none text-canvas"
+                            key={step}
+                            className="inline-flex items-center gap-1.5"
                           >
-                            {orderIdx >= 0 ? (
-                              orderIdx + 1
-                            ) : (
-                              <Check className="h-2.5 w-2.5 stroke-[3]" />
+                            <span className="rounded-[var(--radius-control)] border border-hairline bg-canvas px-2 py-0.5 text-[0.6875rem] font-medium text-ink-primary">
+                              {getAtomicStepLabel(step)}
+                            </span>
+                            {idx < PIPELINE_ATOMIC_STEPS.length - 1 && (
+                              <ArrowRight className="h-3 w-3 text-ink-muted" />
                             )}
                           </span>
-                        ) : cfg.step !== "pipeline" ? (
-                          <span
-                            aria-hidden="true"
-                            className="inline-flex h-4 w-4 shrink-0 rounded-[2px] border border-hairline-strong/70 bg-canvas/50"
-                          />
-                        ) : null}
+                        ))}
                       </div>
-                      <span className="mt-1 font-mono text-[0.6875rem] text-ink-muted">
-                        {cfg.step}
-                      </span>
-                      <span className="mt-1 text-xs leading-snug text-ink-secondary">
-                        {cfg.description}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+                    </div>
 
-              {/* Dedicated merged parameter panel anchored directly below */}
-              <div
-                className="border-t border-hairline bg-surface-1"
-                aria-label={
-                  isMultiSequence
-                    ? `Parâmetros da sequência ${effectiveAtomicSteps.join(" → ")}`
-                    : `Parâmetros de ${singleStepConfig?.label ?? "Etapa"}`
-                }
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-surface-2/40 px-4 py-2.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <SlidersHorizontal className="h-3.5 w-3.5 text-accent" />
-                    <span className="text-xs font-semibold text-ink-primary">
-                      {isMultiSequence
-                        ? "Parâmetros — Sequência"
-                        : `Parâmetros — ${singleStepConfig?.label ?? "Etapa"}`}
-                    </span>
-                    <span className="rounded-[var(--radius-control)] border border-hairline bg-canvas px-1.5 py-0.5 font-mono text-[0.6875rem] text-ink-muted">
-                      {isMultiSequence
-                        ? effectiveAtomicSteps.join(" → ")
-                        : (singleStepConfig?.step ?? "pipeline")}
-                    </span>
-                    {isMultiSequence && (
+                    <div className="flex shrink-0 items-center gap-2">
+                      {isRunning && (
+                        <button
+                          type="button"
+                          onClick={() => void onCancelPipeline()}
+                          className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/15 px-3 py-2 text-xs font-medium text-status-err-fg transition-colors hover:bg-status-err/25"
+                        >
+                          <Square className="h-3 w-3 fill-current" />
+                          <span>Cancelar</span>
+                        </button>
+                      )}
                       <button
                         type="button"
-                        disabled={isRunning}
-                        onClick={() => {
-                          setSelectedSteps(["pipeline"]);
-                          setTriggerError(null);
-                        }}
-                        className="text-[0.6875rem] font-medium text-accent hover:underline disabled:opacity-50"
+                        disabled={isRunning || triggering || hasNumericErrors}
+                        onClick={() => void handleTrigger()}
+                        title={
+                          isRunning
+                            ? "Aguarde a execução atual terminar ou cancele."
+                            : hasNumericErrors
+                              ? "Corrija os valores numéricos inválidos para habilitar."
+                              : "Executar Ingestão → Coleta de JD → Triagem → Build CV"
+                        }
+                        className="inline-flex items-center gap-2 rounded-[var(--radius-control)] bg-ink-primary px-4 py-2 text-xs font-semibold text-canvas transition-opacity hover:opacity-92 disabled:cursor-not-allowed disabled:opacity-45"
                       >
-                        Resetar
+                        {triggering ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Play className="h-3 w-3 fill-current" />
+                        )}
+                        <span>Rodar Pipeline Completo</span>
+                        <span className="sr-only">
+                          {" "}
+                          (Executar Pipeline Completo)
+                        </span>
                       </button>
-                    )}
+                    </div>
                   </div>
-                  <span className="text-xs text-ink-muted">
-                    {hasNumericErrors
-                      ? "Corrija os valores fora dos limites para executar."
-                      : "Campos vazios usam o padrão do .env"}
-                  </span>
+                </div>
+              ) : (
+                <div className="space-y-3 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs text-ink-secondary">
+                      {isMultiSequence ? (
+                        <span>
+                          Sequência:{" "}
+                          <strong className="font-medium text-ink-primary">
+                            {customStepsTrail}
+                          </strong>
+                        </span>
+                      ) : (
+                        <span>
+                          Selecione uma ou mais etapas para executar na ordem do funil
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      {isRunning && (
+                        <button
+                          type="button"
+                          onClick={() => void onCancelPipeline()}
+                          className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/15 px-2.5 py-1.5 text-xs font-medium text-status-err-fg transition-colors hover:bg-status-err/25"
+                        >
+                          <Square className="h-3 w-3 fill-current" />
+                          <span>Cancelar</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isRunning || triggering || hasNumericErrors}
+                        onClick={() => void handleTrigger()}
+                        title={
+                          isRunning
+                            ? "Aguarde a execução atual terminar ou cancele."
+                            : hasNumericErrors
+                              ? "Corrija os valores numéricos inválidos para habilitar."
+                              : `Executar: ${customStepsTrail}`
+                        }
+                        className="inline-flex items-center gap-2 rounded-[var(--radius-control)] bg-ink-primary px-3.5 py-1.5 text-xs font-semibold text-canvas transition-opacity hover:opacity-92 disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        {triggering ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Play className="h-3 w-3 fill-current" />
+                        )}
+                        <span>
+                          {isMultiSequence
+                            ? `Disparar Etapas Selecionadas (${effectiveAtomicSteps.length})`
+                            : "Disparar Etapas Selecionadas"}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Selectable atomic step grid */}
+                  <div
+                    className="grid grid-cols-1 gap-px border border-hairline bg-hairline sm:grid-cols-2 lg:grid-cols-3"
+                    role="group"
+                    aria-label="Selecionar etapas personalizadas"
+                  >
+                    {ATOMIC_STEP_CONFIGS.map((cfg) => {
+                      const Icon = cfg.icon;
+                      const selected = customSteps.includes(cfg.step);
+                      const orderIdx = isMultiSequence
+                        ? effectiveAtomicSteps.indexOf(cfg.step)
+                        : -1;
+                      const activeSteps = pipeline?.active?.steps;
+                      const busyThis =
+                        (triggering && selected) ||
+                        (isRunning &&
+                          (pipeline?.active?.step === cfg.step ||
+                            (Array.isArray(activeSteps) &&
+                              activeSteps.includes(cfg.step))));
+
+                      return (
+                        <button
+                          key={cfg.step}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => handleToggleCustomStep(cfg.step)}
+                          className={`relative flex flex-col items-start justify-between border-l-2 p-3 text-left transition-colors ${
+                            selected
+                              ? "border-l-accent bg-surface-2 text-ink-primary"
+                              : "border-l-transparent bg-canvas text-ink-primary hover:bg-surface-2/60"
+                          }`}
+                        >
+                          <div className="flex w-full items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              {busyThis ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+                              ) : (
+                                <Icon
+                                  className={`h-3.5 w-3.5 ${
+                                    selected ? "text-accent" : "text-ink-muted"
+                                  }`}
+                                />
+                              )}
+                              <span className="text-xs font-semibold">
+                                {cfg.label}
+                              </span>
+                            </div>
+                            {selected ? (
+                              <span
+                                aria-label={
+                                  orderIdx >= 0
+                                    ? `Etapa ${orderIdx + 1} da sequência`
+                                    : "Etapa selecionada"
+                                }
+                                className="tabular-nums-mono inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-[2px] bg-accent px-1 text-[0.6875rem] font-bold leading-none text-canvas"
+                              >
+                                {orderIdx >= 0 ? (
+                                  orderIdx + 1
+                                ) : (
+                                  <Check className="h-2.5 w-2.5 stroke-[3]" />
+                                )}
+                              </span>
+                            ) : (
+                              <span
+                                aria-hidden="true"
+                                className="inline-flex h-4 w-4 shrink-0 rounded-[2px] border border-hairline-strong/70 bg-surface-1"
+                              />
+                            )}
+                          </div>
+                          <span className="mt-1.5 text-xs leading-snug text-ink-secondary">
+                            {cfg.description}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Progressive Disclosure Accordion: Parâmetros avançados (collapsed by default) */}
+              <div className="border-t border-hairline bg-surface-2/35">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+                  <button
+                    type="button"
+                    aria-expanded={advancedOpen}
+                    aria-controls="dashboard-advanced-params"
+                    onClick={() => setAdvancedOpen((prev) => !prev)}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs font-semibold text-ink-primary transition-colors hover:text-accent"
+                  >
+                    {advancedOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                    )}
+                    <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-accent" />
+                    <span>Parâmetros avançados</span>
+
+                    {activeOverrides.length > 0 ? (
+                      <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-accent/35 bg-accent-subtle px-1.5 py-0.5 text-[0.6875rem] font-medium text-accent">
+                        {activeOverrides.length}{" "}
+                        {activeOverrides.length === 1
+                          ? "ajuste ativo"
+                          : "ajustes ativos"}
+                      </span>
+                    ) : (
+                      <span className="text-[0.6875rem] font-normal text-ink-muted">
+                        Usando padrões
+                      </span>
+                    )}
+
+                    {hasNumericErrors && (
+                      <span className="rounded-[var(--radius-control)] border border-status-err/40 bg-status-err/12 px-1.5 py-0.5 text-[0.6875rem] font-medium text-status-err-fg">
+                        Valor inválido
+                      </span>
+                    )}
+                  </button>
+
+                  {activeOverrides.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={isRunning}
+                      onClick={handleResetOverrides}
+                      className="shrink-0 text-[0.6875rem] font-medium text-ink-muted transition-colors hover:text-ink-primary disabled:opacity-50"
+                    >
+                      Limpar ajustes
+                    </button>
+                  )}
                 </div>
 
-                <div className="space-y-4 px-4 py-4">
+                {/* Compact summary chips of active overrides */}
+                {activeOverrides.length > 0 && (
+                  <div
+                    aria-label="Resumo dos ajustes ativos"
+                    className="flex flex-wrap items-center gap-1.5 px-4 pb-2.5"
+                  >
+                    {activeOverrides.map((chip) => (
+                      <span
+                        key={chip.key}
+                        className={`inline-flex items-center rounded-[var(--radius-control)] border px-2 py-0.5 text-[0.6875rem] font-medium ${
+                          chip.warn
+                            ? "border-status-warn/45 bg-status-warn/14 text-status-warn-fg"
+                            : "border-hairline bg-canvas text-ink-secondary"
+                        }`}
+                      >
+                        {chip.label}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {/* Collapsible Advanced Parameter Controls */}
+                <div
+                  id="dashboard-advanced-params"
+                  className={
+                    advancedOpen
+                      ? "space-y-4 border-t border-hairline bg-surface-1 px-4 py-4"
+                      : "hidden"
+                  }
+                >
                   {/* Section 1: Ingestão */}
                   {hasIngest && (
                     <div className="space-y-2.5">
                       {hasJobSteps && (
                         <div className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
-                          Ingestão de E-mails (ingest)
+                          Ingestão de E-mails
                         </div>
                       )}
                       <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2">
@@ -1405,7 +1765,7 @@ export function DashboardPage({
                     </div>
                   )}
 
-                  {/* Section 2: Etapas sobre vagas (fetch-jd / triage / build-cv / apply) */}
+                  {/* Section 2: Etapas sobre vagas */}
                   {hasJobSteps && (
                     <div
                       className={`space-y-3 ${
@@ -1415,9 +1775,10 @@ export function DashboardPage({
                       {(hasIngest || isMultiSequence) && (
                         <div className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
                           {isPipelinePreset
-                            ? "Coleta de JDs, Triagem e Geração de CVs (fetch-jd → triage → build-cv)"
-                            : `Parâmetros das Etapas de Vagas (${effectiveAtomicSteps
+                            ? "Coleta de JD, Triagem e Build CV"
+                            : `Processamento de Vagas (${effectiveAtomicSteps
                                 .filter((s) => s !== "ingest")
+                                .map((s) => getAtomicStepLabel(s))
                                 .join(" → ")})`}
                         </div>
                       )}
@@ -1442,7 +1803,7 @@ export function DashboardPage({
                     </div>
                   )}
 
-                  {/* Section 3: Candidatura (apply flags) */}
+                  {/* Section 3: Opções de Candidatura */}
                   {hasApply && (
                     <div
                       className={`space-y-3 ${
@@ -1453,16 +1814,31 @@ export function DashboardPage({
                     >
                       {effectiveAtomicSteps.length > 1 && (
                         <div className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
-                          Opções de Candidatura (apply)
+                          Opções de Aplicação
                         </div>
                       )}
                       <div className="flex flex-wrap gap-2">
                         {(
                           [
-                            ["dry_run", "dry_run (simulação)", dryRun, setDryRun],
-                            ["auto_submit", "auto_submit (envio automático)", autoSubmit, setAutoSubmit],
-                            ["retry_hitl", "retry_hitl", retryHitl, setRetryHitl],
-                            ["retry_errors", "retry_errors", retryErrors, setRetryErrors],
+                            ["dry_run", "Modo simulação", dryRun, setDryRun],
+                            [
+                              "auto_submit",
+                              "Envio automático",
+                              autoSubmit,
+                              setAutoSubmit,
+                            ],
+                            [
+                              "retry_hitl",
+                              "Retentar pendências HITL",
+                              retryHitl,
+                              setRetryHitl,
+                            ],
+                            [
+                              "retry_errors",
+                              "Retentar vagas com erro",
+                              retryErrors,
+                              setRetryErrors,
+                            ],
                           ] as const
                         ).map(([key, label, checked, setter]) => (
                           <label
@@ -1482,62 +1858,61 @@ export function DashboardPage({
                               disabled={isRunning}
                               className="h-3.5 w-3.5"
                             />
-                            <span className="font-mono text-xs">{label}</span>
+                            <span className="font-medium">{label}</span>
                           </label>
                         ))}
                       </div>
-                      {autoSubmit && (
-                        <div
-                          role="alert"
-                          className="flex items-start gap-2 rounded-[var(--radius-control)] border border-status-warn/40 bg-status-warn/12 px-3 py-2 text-xs text-status-warn"
-                        >
-                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                          <span>
-                            Atenção: com <code className="font-mono">auto_submit</code>{" "}
-                            ativado, o agente enviará candidaturas automaticamente sem
-                            pausar para revisão humana final.
-                          </span>
-                        </div>
-                      )}
                     </div>
                   )}
                 </div>
               </div>
             </div>
+
+            {/* Safety alert always visible when Envio automático is enabled */}
+            {hasApply && autoSubmit && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-[var(--radius-control)] border border-status-warn/40 bg-status-warn/12 px-3 py-2 text-xs text-status-warn"
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Atenção: com o envio automático ativado, o agente enviará
+                  candidaturas automaticamente sem pausar para revisão humana
+                  final.
+                </span>
+              </div>
+            )}
           </div>
 
-          {/* Last Run Report / Persisted Session Fallback */}
+          {/* Last Run Report (SessionReportView) / Persisted Session Fallback */}
           <div className="editorial-rule flex flex-col space-y-4 xl:col-span-5 xl:border-l xl:border-hairline xl:pl-7">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Activity className="h-4 w-4 text-accent" />
                 <h2 className="font-sans text-xl font-semibold tracking-tight text-ink-primary">
-                  Última Execução &amp; Relatório
+                  Última Execução
                 </h2>
               </div>
-              {activeOrLastRun?.session_id && (
-                <button
-                  type="button"
-                  onClick={() => onNavigateToSession(activeOrLastRun.session_id!)}
-                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-1 px-2 py-1 font-mono text-[0.6875rem] text-ink-secondary transition-colors hover:border-hairline-strong hover:text-ink-primary"
-                >
-                  <TerminalSquare className="h-3 w-3" />
-                  <span>Ver sessão</span>
-                </button>
-              )}
             </div>
 
-            {!activeOrLastRun ? (
+            {!activeOrLastReport || !activeOrLastRun ? (
               lastPersistedSession ? (
-                <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4 space-y-3">
+                <div className="space-y-3 rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <span className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
                         Última sessão salva em disco
                       </span>
-                      <div className="mt-1 truncate font-mono text-xs font-medium text-ink-primary">
-                        {lastPersistedSession.session_id}
+                      <div className="mt-1 truncate text-sm font-semibold text-ink-primary">
+                        {lastPersistedSession.step
+                          ? getReportStepLabel(lastPersistedSession.step)
+                          : lastPersistedSession.session_id}
                       </div>
+                      {lastPersistedSession.step && (
+                        <div className="mt-0.5 truncate font-mono text-[0.6875rem] text-ink-muted">
+                          {lastPersistedSession.session_id}
+                        </div>
+                      )}
                     </div>
                     <span className="tabular-nums-mono shrink-0 text-xs text-ink-muted">
                       {formatEpochDateTime(lastPersistedSession.modified_at)}
@@ -1562,7 +1937,11 @@ export function DashboardPage({
                     className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-3 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-accent/50"
                   >
                     <TerminalSquare className="h-3.5 w-3.5 text-accent" />
-                    <span>Abrir logs desta sessão</span>
+                    <span>
+                      {lastPersistedSession.has_report
+                        ? "Abrir relatório da sessão"
+                        : "Abrir logs desta sessão"}
+                    </span>
                   </button>
                 </div>
               ) : (
@@ -1578,48 +1957,15 @@ export function DashboardPage({
               )
             ) : (
               <div className="space-y-4">
-                <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs font-medium text-ink-primary">
-                        {activeOrLastRun.step}
-                      </span>
-                      <span
-                        className={`rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[0.6875rem] font-medium ${formatTaskStatus(activeOrLastRun.status).className}`}
-                      >
-                        {formatTaskStatus(activeOrLastRun.status).label}
-                      </span>
-                    </div>
-                    <span className="tabular-nums-mono text-xs text-ink-muted">
-                      {formatDateTime(activeOrLastRun.started_at)}
-                    </span>
-                  </div>
-
-                  {activeOrLastRun.finished_at && (
-                    <div className="tabular-nums-mono mt-1 text-xs text-ink-muted">
-                      Finalizado: {formatDateTime(activeOrLastRun.finished_at)}
-                    </div>
-                  )}
-
-                  {activeOrLastRun.error && (
-                    <div className="mt-3 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 p-2.5 font-mono text-xs text-status-err-fg">
-                      {activeOrLastRun.error}
-                    </div>
-                  )}
-
-                  {activeOrLastRun.report &&
-                    Object.keys(activeOrLastRun.report).length > 0 && (
-                      <div className="mt-3">
-                        <div className="mb-1.5 text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
-                          Relatório
-                        </div>
-                        <EditorialJsonView
-                          data={activeOrLastRun.report}
-                          className="max-h-44"
-                        />
-                      </div>
-                    )}
-                </div>
+                <SessionReportView
+                  report={activeOrLastReport}
+                  compact
+                  onOpenSession={
+                    activeOrLastRun.session_id
+                      ? () => onNavigateToSession(activeOrLastRun.session_id!)
+                      : undefined
+                  }
+                />
 
                 {/* Recent history list */}
                 {pipeline && pipeline.recent.length > 1 && (
@@ -1636,16 +1982,16 @@ export function DashboardPage({
                             className="flex items-center justify-between gap-2 py-2 text-xs"
                           >
                             <div className="flex min-w-0 items-center gap-2">
-                              <span className="font-mono text-xs font-medium text-ink-primary">
-                                {run.step}
+                              <span className="truncate text-xs font-medium text-ink-primary">
+                                {getReportStepLabel(run.step)}
                               </span>
                               <span
-                                className={`rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[0.6875rem] font-medium ${badge.className}`}
+                                className={`shrink-0 rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[0.6875rem] font-medium ${badge.className}`}
                               >
                                 {badge.label}
                               </span>
                             </div>
-                            <div className="flex items-center gap-2.5">
+                            <div className="flex shrink-0 items-center gap-2.5">
                               <span className="tabular-nums-mono text-[0.6875rem] text-ink-muted">
                                 {formatDateTime(run.started_at)}
                               </span>
@@ -1657,7 +2003,7 @@ export function DashboardPage({
                                   }
                                   className="text-xs text-accent hover:underline"
                                 >
-                                  Logs
+                                  Sessão
                                 </button>
                               )}
                             </div>

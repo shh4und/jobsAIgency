@@ -1,8 +1,8 @@
-import { Loader2, Play, Square, TerminalSquare } from "lucide-react";
+import { Bot, Loader2, Square, TerminalSquare } from "lucide-react";
 import type { NotificationActionTarget } from "../lib/notifications";
 import type { PipelineStatusResponse } from "../lib/types";
-import type { WsConnectionState } from "../lib/ws";
 import { NotificationCenter } from "./NotificationCenter";
+import { getReportStepLabel } from "./SessionReportView";
 import type { NavView } from "./Sidebar";
 
 const VIEW_META: Record<NavView, { title: string; subtitle: string }> = {
@@ -30,6 +30,10 @@ const VIEW_META: Record<NavView, { title: string; subtitle: string }> = {
     title: "Custos & Créditos",
     subtitle: "Consumo de LLM por etapa, modelo e período + saldo OpenRouter",
   },
+  "master-resumes": {
+    title: "Currículos Master",
+    subtitle: "Slots base PT-BR e EN — upload, colagem ou tradução entre idiomas",
+  },
   profile: {
     title: "Perfil",
     subtitle: "Dados do candidato, stack, experiências, diversidade e regras (data/perfil.json)",
@@ -43,37 +47,29 @@ const VIEW_META: Record<NavView, { title: string; subtitle: string }> = {
 export interface TopBarProps {
   activeView: NavView;
   pipeline: PipelineStatusResponse | null;
-  wsState: WsConnectionState;
-  launchingBrowser: boolean;
-  runningQuickPipeline: boolean;
   cancellingPipeline: boolean;
-  onRunPipeline: () => void;
+  agentMode?: boolean;
   onCancelPipeline: () => void;
-  onLaunchChromium: () => void;
   onOpenSession?: (sessionId: string) => void;
   onNavigateNotificationAction?: (action: NotificationActionTarget) => void;
   onOpenNotificationSettings?: () => void;
+  onOpenAgentSettings?: () => void;
 }
 
 export function TopBar({
   activeView,
   pipeline,
-  wsState,
-  runningQuickPipeline,
   cancellingPipeline,
-  onRunPipeline,
+  agentMode = false,
   onCancelPipeline,
   onOpenSession,
   onNavigateNotificationAction,
   onOpenNotificationSettings,
+  onOpenAgentSettings,
 }: TopBarProps) {
   const viewInfo = VIEW_META[activeView];
   const isRunning = Boolean(pipeline?.running && pipeline.active);
   const activeTask = pipeline?.active ?? null;
-
-  // Editorial hierarchy: quick "Rodar Pipeline" trigger lives exclusively on Dashboard.
-  // Active execution indicator & Cancel remain globally visible on every view.
-  const showQuickPipelineAction = activeView === "dashboard";
 
   return (
     <header className="flex min-h-16 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-canvas/95 px-6 py-2">
@@ -87,15 +83,28 @@ export function TopBar({
         </p>
       </div>
 
-      {/* Right: Active run indicator or contextual action + Alert Center */}
+      {/* Right: Coding Agent mode pill + Active run indicator (global Cancel) + Alert Center */}
       <div className="flex shrink-0 items-center gap-2">
+        {agentMode && (
+          <button
+            type="button"
+            onClick={onOpenAgentSettings}
+            title="Modo Coding Agent ativo (sem API key) — clique para ver o guia MCP/CLI e prompts prontos"
+            data-testid="topbar-agent-mode-pill"
+            className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent-subtle px-2.5 py-1 text-xs font-medium text-accent transition hover:border-accent/70"
+          >
+            <Bot className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden sm:inline">Coding Agent</span>
+          </button>
+        )}
+
         {isRunning && activeTask ? (
           <div className="flex items-center gap-2.5 rounded-[var(--radius-control)] border border-accent/35 bg-accent-subtle px-2.5 py-1.5">
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
             <div className="flex items-center gap-1.5 text-xs">
               <span className="text-ink-secondary">Rodando</span>
-              <span className="tabular-nums-mono font-medium text-ink-primary">
-                {activeTask.step}
+              <span className="font-medium text-ink-primary">
+                {getReportStepLabel(activeTask.step)}
               </span>
             </div>
 
@@ -121,20 +130,6 @@ export function TopBar({
               <span>{cancellingPipeline ? "Cancelando..." : "Cancelar"}</span>
             </button>
           </div>
-        ) : showQuickPipelineAction ? (
-          <button
-            type="button"
-            disabled={wsState === "disconnected" || runningQuickPipeline}
-            onClick={onRunPipeline}
-            className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3 py-1.5 text-xs font-medium text-canvas transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            {runningQuickPipeline ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Play className="h-3 w-3 fill-current" />
-            )}
-            <span>Rodar Pipeline</span>
-          </button>
         ) : null}
 
         <NotificationCenter

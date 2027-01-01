@@ -45,17 +45,23 @@ class TestStopAndRestartLocalServices(unittest.IsolatedAsyncioTestCase):
     def tearDown(self) -> None:
         _MANAGED_SERVICE_PIDS.clear()
 
-    async def test_stop_rejects_unknown_service(self) -> None:
+    async def test_stop_rejects_unknown_or_removed_legacy_services(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg = _make_settings(Path(tmp))
-            with self.assertRaises(ValueError):
-                await stop_local_service(cfg, "arbitrary_shell_cmd")
+            for svc in (
+                "arbitrary_shell_cmd",
+                "openrouter_proxy",
+                "resumematcher_backend",
+                "resumematcher_frontend",
+            ):
+                with self.assertRaises(ValueError):
+                    await stop_local_service(cfg, svc)
 
     async def test_stop_when_already_stopped_returns_clean_noop(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg = _make_settings(Path(tmp))
             with patch("src.server.services._find_listening_pids_for_port", return_value=[]):
-                res = await stop_local_service(cfg, "resumematcher_frontend")
+                res = await stop_local_service(cfg, "ollama")
             self.assertTrue(res["ok"])
             self.assertFalse(res["stopped"])
             self.assertEqual(res["killed_pids"], [])
@@ -64,7 +70,7 @@ class TestStopAndRestartLocalServices(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = _make_settings(Path(tmp))
             fake_pid = 998877
-            _MANAGED_SERVICE_PIDS["openrouter_proxy"] = {fake_pid}
+            _MANAGED_SERVICE_PIDS["ollama"] = {fake_pid}
             alive_state = {"alive": True}
             signals_sent: list[tuple[int, int]] = []
 
@@ -84,14 +90,14 @@ class TestStopAndRestartLocalServices(unittest.IsolatedAsyncioTestCase):
                 ),
                 patch("src.server.services._send_signal_to_pid", side_effect=fake_send),
             ):
-                res = await stop_local_service(cfg, "openrouter_proxy", grace_seconds=0.5)
+                res = await stop_local_service(cfg, "ollama", grace_seconds=0.5)
 
             self.assertTrue(res["ok"])
             self.assertTrue(res["stopped"])
             self.assertFalse(res["forced"])
             self.assertEqual(res["killed_pids"], [fake_pid])
             self.assertEqual(signals_sent, [(fake_pid, signal.SIGTERM)])
-            self.assertNotIn("openrouter_proxy", _MANAGED_SERVICE_PIDS)
+            self.assertNotIn("ollama", _MANAGED_SERVICE_PIDS)
 
     async def test_stop_escalates_to_sigkill_when_process_ignores_sigterm(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -117,7 +123,7 @@ class TestStopAndRestartLocalServices(unittest.IsolatedAsyncioTestCase):
                 ),
                 patch("src.server.services._send_signal_to_pid", side_effect=fake_send),
             ):
-                res = await stop_local_service(cfg, "resumematcher_backend", grace_seconds=0.5)
+                res = await stop_local_service(cfg, "ollama", grace_seconds=0.5)
 
             self.assertTrue(res["ok"])
             self.assertTrue(res["stopped"])
@@ -131,7 +137,7 @@ class TestStopAndRestartLocalServices(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = _make_settings(Path(tmp))
             self_pid = os.getpid()
-            _MANAGED_SERVICE_PIDS["resumematcher_backend"] = {self_pid}
+            _MANAGED_SERVICE_PIDS["ollama"] = {self_pid}
             with (
                 patch(
                     "src.server.services._find_listening_pids_for_port",
@@ -139,7 +145,7 @@ class TestStopAndRestartLocalServices(unittest.IsolatedAsyncioTestCase):
                 ),
                 patch("src.server.services._send_signal_to_pid") as mock_send,
             ):
-                res = await stop_local_service(cfg, "resumematcher_backend")
+                res = await stop_local_service(cfg, "ollama")
             self.assertTrue(res["ok"])
             self.assertFalse(res["stopped"])
             mock_send.assert_not_called()
@@ -153,7 +159,7 @@ class TestStopAndRestartLocalServices(unittest.IsolatedAsyncioTestCase):
                     new=AsyncMock(
                         return_value={
                             "ok": True,
-                            "service": "resumematcher_frontend",
+                            "service": "ollama",
                             "stopped": True,
                             "killed_pids": [4242],
                             "forced": False,
@@ -166,16 +172,16 @@ class TestStopAndRestartLocalServices(unittest.IsolatedAsyncioTestCase):
                     new=AsyncMock(
                         return_value={
                             "ok": True,
-                            "service": "resumematcher_frontend",
+                            "service": "ollama",
                             "started": True,
                             "pid": 5353,
                             "message": "iniciado",
-                            "command": "npm run dev",
+                            "command": "ollama serve",
                         }
                     ),
                 ) as mock_start,
             ):
-                res = await restart_local_service(cfg, "resumematcher_frontend")
+                res = await restart_local_service(cfg, "ollama")
 
             mock_stop.assert_awaited_once()
             mock_start.assert_awaited_once()
@@ -338,17 +344,17 @@ class TestServerRoutesForServicesAndReexport(unittest.TestCase):
                     new=AsyncMock(
                         return_value={
                             "ok": True,
-                            "service": "openrouter_proxy",
+                            "service": "ollama",
                             "stopped": True,
                             "killed_pids": [1111],
                             "forced": False,
-                            "message": "Proxy encerrado",
+                            "message": "Ollama encerrado",
                         }
                     ),
                 ):
                     r_stop = client.post(
                         "/api/services/stop",
-                        json={"service": "openrouter_proxy", "force": True},
+                        json={"service": "ollama", "force": True},
                     )
                 self.assertEqual(r_stop.status_code, 200)
                 self.assertEqual(r_stop.json()["killed_pids"], [1111])
@@ -358,20 +364,20 @@ class TestServerRoutesForServicesAndReexport(unittest.TestCase):
                     new=AsyncMock(
                         return_value={
                             "ok": True,
-                            "service": "resumematcher_frontend",
+                            "service": "ollama",
                             "stopped": True,
                             "killed_pids": [2222],
                             "forced": False,
                             "started": True,
                             "pid": 3333,
-                            "message": "Frontend reiniciado",
-                            "command": "npm run dev",
+                            "message": "Ollama reiniciado",
+                            "command": "ollama serve",
                         }
                     ),
                 ):
                     r_restart = client.post(
                         "/api/services/restart",
-                        json={"service": "resumematcher_frontend"},
+                        json={"service": "ollama"},
                     )
                 self.assertEqual(r_restart.status_code, 200)
                 self.assertEqual(r_restart.json()["pid"], 3333)

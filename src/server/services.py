@@ -35,14 +35,64 @@ from src.config import (
 )
 from src.db import _COLUMNS, JobRepository, _extract_tokens_and_cost, _row_to_job
 from src.ingestion.link_resolver import LinkResolver, canonicalize_url, detect_platform
+from src.llm.transports import is_agent_mode
 
 _SAFE_SESSION_ID_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 _ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+_NOISY_TRANSPORT_LOGGER_RE = re.compile(
+    r"^(?:websockets(?:\.|$)|cdp_use(?:\.|$)|httpx(?:\.|$)|httpcore(?:\.|$)|urllib3(?:\.|$))",
+    re.IGNORECASE,
+)
+_SUMMARY_METRIC_PRIORITY: tuple[str, ...] = (
+    "jobs_inserted",
+    "new_jobs",
+    "emails_processed",
+    "jobs_fetched",
+    "jd_fetched",
+    "jobs_evaluated",
+    "jobs_approved",
+    "triaged_in",
+    "jobs_rejected",
+    "triaged_out",
+    "jobs_hitl",
+    "cvs_built",
+    "cvs_generated",
+    "avg_ats_score",
+    "applied",
+    "hitl_pending",
+    "hitl",
+    "dry_run_count",
+    "questions_captured",
+    "jobs_expired",
+    "expired",
+    "errors",
+    "jobs_failed",
+    "emails_failed",
+    "cvs_failed",
+    "failed",
+    "total_cost_usd",
+)
+_NESTED_STAGE_KEYS: tuple[str, ...] = (
+    "ingest",
+    "fetch_jd",
+    "fetch-jd",
+    "fetch",
+    "scrape",
+    "triage",
+    "build_cv",
+    "build-cv",
+    "resume",
+    "apply",
+)
+_ALLOWED_LOG_LEVEL_FILTERS = frozenset(
+    {"ALL", "INFO+", "WARNING+", "DEBUG", "INFO", "WARNING", "WARN", "ERROR", "CRITICAL", "FATAL"}
+)
 
 _EDITABLE_ENV_KEYS = frozenset(
     {
         "OPENROUTER_API_KEY",
         "OPENROUTER_BASE_URL",
+        "LLM_PROVIDER",
         "TRIAGE_MODEL",
         "BROWSER_AGENT_MODEL",
         "BROWSER_AGENT_MODE",
@@ -63,13 +113,10 @@ _EDITABLE_ENV_KEYS = frozenset(
         "SCRAPER_MIN_DELAY_SECONDS",
         "SCRAPER_MAX_DELAY_SECONDS",
         "SCRAPER_NAV_TIMEOUT_MS",
-        "RESUMEMATCHER_URL",
-        "RESUMEMATCHER_FRONTEND_URL",
-        "RESUMEMATCHER_PROMPT_ID",
-        "RESUMEMATCHER_AUTOSTART_FRONTEND",
-        "OPENROUTER_PROXY_AUTOSTART",
-        "OPENROUTER_PROXY_URL",
-        "OPENROUTER_PROXY_REASONING_MODE",
+        "TAILORING_MODEL",
+        "TAILORING_PROMPT_ID",
+        "TAILORING_REASONING_MODE",
+        "PDF_ENGINE",
         "GMAIL_QUERY",
         "SESSION_LOGS_ENABLED",
     }
@@ -1021,10 +1068,13 @@ def _mask_secret(secret: str) -> str:
 def read_public_settings(settings: Settings) -> dict[str, Any]:
     """Retorna configurações atuais mascarando segredos."""
     raw_key = settings.OPENROUTER_API_KEY.get_secret_value()
+    llm_provider = getattr(settings, "LLM_PROVIDER", "openrouter")
     return {
         "has_openrouter_key": bool(raw_key.strip()),
         "openrouter_api_key_masked": _mask_secret(raw_key),
+        "agent_mode": is_agent_mode(settings),
         "OPENROUTER_BASE_URL": settings.OPENROUTER_BASE_URL,
+        "LLM_PROVIDER": llm_provider,
         "TRIAGE_MODEL": settings.TRIAGE_MODEL,
         "BROWSER_AGENT_MODEL": settings.BROWSER_AGENT_MODEL,
         "BROWSER_AGENT_MODE": settings.BROWSER_AGENT_MODE,
@@ -1047,13 +1097,18 @@ def read_public_settings(settings: Settings) -> dict[str, Any]:
         "SCRAPER_MIN_DELAY_SECONDS": settings.SCRAPER_MIN_DELAY_SECONDS,
         "SCRAPER_MAX_DELAY_SECONDS": settings.SCRAPER_MAX_DELAY_SECONDS,
         "SCRAPER_NAV_TIMEOUT_MS": settings.SCRAPER_NAV_TIMEOUT_MS,
-        "RESUMEMATCHER_URL": settings.RESUMEMATCHER_URL,
-        "RESUMEMATCHER_FRONTEND_URL": settings.RESUMEMATCHER_FRONTEND_URL,
-        "RESUMEMATCHER_PROMPT_ID": settings.RESUMEMATCHER_PROMPT_ID,
-        "RESUMEMATCHER_AUTOSTART_FRONTEND": settings.RESUMEMATCHER_AUTOSTART_FRONTEND,
-        "OPENROUTER_PROXY_AUTOSTART": settings.OPENROUTER_PROXY_AUTOSTART,
-        "OPENROUTER_PROXY_URL": settings.OPENROUTER_PROXY_URL,
-        "OPENROUTER_PROXY_REASONING_MODE": settings.OPENROUTER_PROXY_REASONING_MODE,
+        "TAILORING_MODEL": (
+            settings.TAILORING_MODEL or settings.RESUMEMATCHER_MODEL or ""
+        ),
+        "TAILORING_PROMPT_ID": (
+            settings.TAILORING_PROMPT_ID or settings.RESUMEMATCHER_PROMPT_ID
+        ),
+        "TAILORING_REASONING_MODE": (
+            settings.TAILORING_REASONING_MODE
+            or settings.OPENROUTER_PROXY_REASONING_MODE
+            or "effort_none"
+        ),
+        "PDF_ENGINE": getattr(settings, "PDF_ENGINE", "auto"),
         "GMAIL_QUERY": settings.GMAIL_QUERY,
         "SESSION_LOGS_ENABLED": settings.SESSION_LOGS_ENABLED,
     }
@@ -1147,15 +1202,41 @@ def read_candidate_profile(settings: Settings) -> dict[str, Any]:
     return profile.model_dump(mode="json")
 
 
+def _backup_existing_profile(profile_path: Path, new_content: str) -> Path | None:
+    """Cria backup automático versionado antes de sobrescrever ``perfil.json``."""
+    if not profile_path.is_file():
+        return None
+    try:
+        old_content = profile_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    if old_content == new_content:
+        return None
+
+    backups_dir = profile_path.parent / "backups"
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S_%f")
+    backup_path = backups_dir / f"{profile_path.stem}_{ts}.json"
+    backup_path.write_text(old_content, encoding="utf-8")
+
+    # Mantém apenas os 10 backups mais recentes para evitar acúmulo ilimitado.
+    existing_backups = sorted(backups_dir.glob(f"{profile_path.stem}_*.json"))
+    for stale in existing_backups[:-10]:
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+    return backup_path
+
+
 def save_candidate_profile(settings: Settings, payload: dict[str, Any]) -> dict[str, Any]:
     """Valida :class:`CandidateProfile` v2 e grava ``data/perfil.json`` atomicamente."""
     profile = CandidateProfile.model_validate(payload)
     settings.PROFILE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    serialized = json.dumps(profile.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n"
+    _backup_existing_profile(settings.PROFILE_PATH, serialized)
     tmp_path = settings.PROFILE_PATH.with_suffix(".json.tmp")
-    tmp_path.write_text(
-        json.dumps(profile.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    tmp_path.write_text(serialized, encoding="utf-8")
     os.replace(tmp_path, settings.PROFILE_PATH)
     return profile.model_dump(mode="json")
 
@@ -1174,6 +1255,8 @@ def get_accounts_status(settings: Settings) -> dict[str, Any]:
             profile_error = str(exc)
 
     return {
+        "llm_provider": getattr(settings, "LLM_PROVIDER", "openrouter"),
+        "agent_mode": is_agent_mode(settings),
         "openrouter": {
             "configured": bool(settings.OPENROUTER_API_KEY.get_secret_value().strip()),
             "base_url": settings.OPENROUTER_BASE_URL,
@@ -1219,36 +1302,51 @@ async def _probe_http(url: str, *, timeout: float = 1.5) -> dict[str, Any]:
 
 
 async def check_services_health(settings: Settings) -> dict[str, Any]:
-    """Consulta saúde do proxy no-think e do Resume-Matcher (backend + frontend)."""
-    proxy_url = settings.OPENROUTER_PROXY_URL.rstrip("/") + "/health"
-    backend_url = settings.RESUMEMATCHER_URL.rstrip("/") + "/api/v1/health"
-    frontend_url = settings.RESUMEMATCHER_FRONTEND_URL.rstrip("/") + "/"
+    """Retorna o status do motor nativo de currículos (in-process em ``jobs.db``)."""
+    master_slots: list[str] = []
+    tailored_count = 0
+    if settings.DB_PATH.exists():
+        try:
+            from src.resume.engine.schemas import has_meaningful_resume_content
 
-    proxy = await _probe_http(proxy_url)
-    backend = await _probe_http(backend_url)
-    frontend = await _probe_http(frontend_url)
+            with JobRepository(settings.DB_PATH) as repo:
+                master_slots = [
+                    m["slot"]
+                    for m in repo.list_master_resumes()
+                    if has_meaningful_resume_content(m.get("structured_data") or {})
+                    and bool(m.get("is_reviewed", True))
+                ]
+                tailored_count = len(repo.list_tailored_resumes(limit=10_000))
+        except Exception as exc:
+            logger.debug("falha ao inspecionar motor nativo em jobs.db: %s", exc)
+    from src.resume.engine.renderer import resolve_typst_pdf_bin
+
+    typst_bin = resolve_typst_pdf_bin(getattr(settings, "TYPST_PDF_BIN", None))
+    pdf_engine = getattr(settings, "PDF_ENGINE", "auto")
+    active_renderer = (
+        "typst_swiss_single"
+        if (pdf_engine == "typst" or (pdf_engine == "auto" and typst_bin is not None))
+        else "playwright_swiss_single"
+    )
     return {
-        "openrouter_proxy": proxy,
-        "resumematcher_backend": backend,
-        "resumematcher_frontend": frontend,
+        "native_resume_engine": {
+            "url": "in-process://src.resume.engine",
+            "healthy": True,
+            "mode": "native",
+            "renderer": active_renderer,
+            "pdf_engine": pdf_engine,
+            "typst_available": typst_bin is not None,
+            "typst_bin": str(typst_bin) if typst_bin is not None else None,
+            "master_slots": master_slots,
+            "tailored_count": tailored_count,
+        }
     }
 
 
-_ALLOWED_START_SERVICES = frozenset(
-    {
-        "openrouter_proxy",
-        "resumematcher_backend",
-        "resumematcher_frontend",
-        "resume_matcher",
-        "ollama",
-    }
-)
+_ALLOWED_START_SERVICES = frozenset({"ollama"})
 
 _MANAGED_SERVICE_PIDS: dict[str, set[int]] = {}
 _SERVICE_LABELS: dict[str, str] = {
-    "openrouter_proxy": "Proxy OpenRouter",
-    "resumematcher_backend": "Resume-Matcher Backend",
-    "resumematcher_frontend": "Resume-Matcher Frontend",
     "ollama": "Ollama",
 }
 
@@ -1260,24 +1358,11 @@ def _canonical_service_id(service: str) -> str:
             f"Serviço desconhecido ou não permitido: {service!r}. "
             f"Permitidos: {', '.join(sorted(_ALLOWED_START_SERVICES))}."
         )
-    if normalized == "resume_matcher":
-        return "resumematcher_backend"
     return normalized
 
 
 def _service_port_and_probe(settings: Settings, canonical: str) -> tuple[int, str]:
-    if canonical == "openrouter_proxy":
-        parsed = urlsplit(settings.OPENROUTER_PROXY_URL)
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        return port, settings.OPENROUTER_PROXY_URL.rstrip("/") + "/health"
-    if canonical == "resumematcher_backend":
-        parsed = urlsplit(settings.RESUMEMATCHER_URL)
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        return port, settings.RESUMEMATCHER_URL.rstrip("/") + "/api/v1/health"
-    if canonical == "resumematcher_frontend":
-        parsed = urlsplit(settings.RESUMEMATCHER_FRONTEND_URL)
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        return port, settings.RESUMEMATCHER_FRONTEND_URL.rstrip("/") + "/"
+    _ = (settings, canonical)
     return 11434, "http://127.0.0.1:11434/api/tags"
 
 
@@ -1573,23 +1658,20 @@ async def reexport_job_pdf_service(
     *,
     allow_local_fallback: bool = False,
 ) -> dict[str, Any]:
-    """Re-exporta o PDF de uma vaga a partir do Resume-Matcher sem re-executar LLM."""
-    from src.resume.matcher_bridge import ResumeMatcherBridge
+    """Re-exporta o PDF de uma vaga nativamente a partir de ``tailored_resumes`` em ``jobs.db``."""
+    _ = allow_local_fallback
+    from src.resume.engine.service import NativeResumeEngine
 
     with JobRepository(settings.DB_PATH) as repo:
         job = repo.get_job(job_id)
         if job is None:
             raise FileNotFoundError(f"Vaga não encontrada: {job_id}")
-        bridge = ResumeMatcherBridge(settings)
+        engine = NativeResumeEngine(settings)
         try:
-            result = await bridge.reexport_job_pdf(
-                job,
-                repository=repo,
-                allow_local_fallback=allow_local_fallback,
-            )
+            result = await engine.reexport_job_pdf(job, repository=repo)
             summary = repo.get_pipeline_summary()
         finally:
-            await bridge.aclose()
+            await engine.aclose()
     return {**result, "summary": summary}
 
 
@@ -1597,190 +1679,6 @@ async def start_local_service(settings: Settings, service: str) -> dict[str, Any
     """Inicia de forma desacoplada um serviço local permitido (allowlist)."""
     normalized = service.strip().lower()
     canonical = _canonical_service_id(service)
-
-    if canonical == "openrouter_proxy":
-        probe_url = settings.OPENROUTER_PROXY_URL.rstrip("/") + "/health"
-        parsed = urlsplit(settings.OPENROUTER_PROXY_URL)
-        host = parsed.hostname or "127.0.0.1"
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        script_path = settings.OPENROUTER_PROXY_SCRIPT
-        reasoning_mode = settings.OPENROUTER_PROXY_REASONING_MODE
-        usage_log_path = settings.DATA_DIR / "openrouter_proxy_usage.jsonl"
-        cmd = [
-            sys.executable,
-            str(script_path),
-            "--host",
-            host,
-            "--port",
-            str(port),
-            "--reasoning-mode",
-            reasoning_mode,
-            "--usage-log",
-            str(usage_log_path),
-        ]
-        suggested = (
-            f"python {script_path} --host {host} --port {port} "
-            f"--reasoning-mode {reasoning_mode}"
-        )
-        if (await _probe_http(probe_url)).get("healthy"):
-            return {
-                "ok": True,
-                "service": normalized,
-                "started": False,
-                "pid": None,
-                "message": "Proxy OpenRouter já está em execução.",
-                "command": suggested,
-            }
-        if not script_path.exists():
-            return {
-                "ok": False,
-                "service": normalized,
-                "started": False,
-                "pid": None,
-                "message": f"Script do proxy não encontrado: {script_path}",
-                "command": suggested,
-            }
-        settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
-        log_path = settings.DATA_DIR / "openrouter_proxy.log"
-        with log_path.open("ab") as log_fh:
-            proc = subprocess.Popen(
-                cmd,
-                cwd=str(script_path.parent.parent),
-                stdout=log_fh,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-        _register_managed_pid(canonical, proc.pid)
-        return {
-            "ok": True,
-            "service": normalized,
-            "started": True,
-            "pid": proc.pid,
-            "message": f"Proxy OpenRouter iniciado (PID {proc.pid}).",
-            "command": suggested,
-        }
-
-    if canonical == "resumematcher_backend":
-        probe_url = settings.RESUMEMATCHER_URL.rstrip("/") + "/api/v1/health"
-        backend_dir = settings.RESUMEMATCHER_BACKEND_DIR
-        if not backend_dir.exists():
-            fallback_dir = PROJECT_ROOT.parent / "Resume-Matcher" / "apps" / "backend"
-            if fallback_dir.exists():
-                backend_dir = fallback_dir
-        suggested = f"cd {backend_dir} && uv run app"
-        if (await _probe_http(probe_url)).get("healthy"):
-            return {
-                "ok": True,
-                "service": normalized,
-                "started": False,
-                "pid": None,
-                "message": "Resume-Matcher Backend já está em execução.",
-                "command": suggested,
-            }
-        if not backend_dir.exists():
-            return {
-                "ok": False,
-                "service": normalized,
-                "started": False,
-                "pid": None,
-                "message": f"Diretório do Resume-Matcher Backend não encontrado: {backend_dir}",
-                "command": suggested,
-            }
-        uv_bin = shutil.which("uv")
-        if not uv_bin:
-            return {
-                "ok": False,
-                "service": normalized,
-                "started": False,
-                "pid": None,
-                "message": "Binário 'uv' não encontrado no PATH para iniciar o Resume-Matcher Backend.",
-                "command": suggested,
-            }
-        settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
-        log_path = settings.DATA_DIR / "resumematcher_backend.log"
-        with log_path.open("ab") as log_fh:
-            proc = subprocess.Popen(
-                [uv_bin, "run", "app"],
-                cwd=str(backend_dir),
-                stdout=log_fh,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-        _register_managed_pid(canonical, proc.pid)
-        return {
-            "ok": True,
-            "service": normalized,
-            "started": True,
-            "pid": proc.pid,
-            "message": f"Resume-Matcher Backend iniciado (PID {proc.pid}).",
-            "command": suggested,
-        }
-
-    if canonical == "resumematcher_frontend":
-        probe_url = settings.RESUMEMATCHER_FRONTEND_URL.rstrip("/") + "/"
-        frontend_dir = settings.RESUMEMATCHER_FRONTEND_DIR
-        if not frontend_dir.exists():
-            fallback_dir = PROJECT_ROOT.parent / "Resume-Matcher" / "apps" / "frontend"
-            if fallback_dir.exists():
-                frontend_dir = fallback_dir
-        use_prod_start = (frontend_dir / ".next" / "BUILD_ID").exists()
-        npm_script = "start" if use_prod_start else "dev"
-        suggested = f"cd {frontend_dir} && npm run {npm_script}"
-        if (await _probe_http(probe_url)).get("healthy"):
-            return {
-                "ok": True,
-                "service": normalized,
-                "started": False,
-                "pid": None,
-                "message": "Resume-Matcher Frontend já está em execução.",
-                "command": suggested,
-            }
-        if not frontend_dir.exists():
-            return {
-                "ok": False,
-                "service": normalized,
-                "started": False,
-                "pid": None,
-                "message": f"Diretório do Resume-Matcher Frontend não encontrado: {frontend_dir}",
-                "command": suggested,
-            }
-        npm_bin = _resolve_npm_binary()
-        if not npm_bin:
-            return {
-                "ok": False,
-                "service": normalized,
-                "started": False,
-                "pid": None,
-                "message": "Binário 'npm' não encontrado no PATH para iniciar o Resume-Matcher Frontend.",
-                "command": suggested,
-            }
-        parsed = urlsplit(settings.RESUMEMATCHER_FRONTEND_URL)
-        env = dict(os.environ)
-        npm_dir = str(Path(npm_bin).parent)
-        if npm_dir not in env.get("PATH", "").split(os.pathsep):
-            env["PATH"] = npm_dir + os.pathsep + env.get("PATH", "")
-        if parsed.port is not None:
-            env["PORT"] = str(parsed.port)
-        settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
-        log_path = settings.DATA_DIR / "resumematcher_frontend.log"
-        with log_path.open("ab") as log_fh:
-            proc = subprocess.Popen(
-                [npm_bin, "run", npm_script],
-                cwd=str(frontend_dir),
-                env=env,
-                stdout=log_fh,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-        _register_managed_pid(canonical, proc.pid)
-        return {
-            "ok": True,
-            "service": normalized,
-            "started": True,
-            "pid": proc.pid,
-            "message": f"Resume-Matcher Frontend iniciado via 'npm run {npm_script}' (PID {proc.pid}).",
-            "command": suggested,
-        }
 
     # ollama
     suggested = "ollama serve"
@@ -1828,6 +1726,163 @@ def _validate_session_id(session_id: str) -> str:
     if not cleaned or not _SAFE_SESSION_ID_RE.match(cleaned) or ".." in cleaned:
         raise ValueError(f"session_id inválido: {session_id!r}")
     return cleaned
+
+
+def _read_session_report(session_dir: Path) -> dict[str, Any] | None:
+    """Lê ``report.json`` da sessão de forma tolerante a ausência ou JSON inválido."""
+    report_path = session_dir / "report.json"
+    if not report_path.is_file():
+        return None
+    try:
+        parsed = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _is_summary_scalar(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, str) and value.strip():
+        return True
+    return False
+
+
+def _extract_session_summary_metrics(
+    report_doc: dict[str, Any] | None,
+) -> dict[str, int | float | str]:
+    """Extrai métricas escalares leves de ``report.json`` para preview na lista de sessões."""
+    if not isinstance(report_doc, dict):
+        return {}
+    raw_report = report_doc.get("report")
+    if not isinstance(raw_report, dict) or not raw_report:
+        return {}
+
+    summary: dict[str, int | float | str] = {}
+    nested_stages = [
+        (stage_key, raw_report[stage_key])
+        for stage_key in _NESTED_STAGE_KEYS
+        if isinstance(raw_report.get(stage_key), dict)
+    ]
+
+    if nested_stages:
+        total_errors = 0
+        has_error_key = False
+        stage_headlines: dict[str, tuple[str, ...]] = {
+            "ingest": ("jobs_inserted", "new_jobs", "emails_processed"),
+            "fetch_jd": ("jobs_fetched", "jd_fetched"),
+            "fetch-jd": ("jobs_fetched", "jd_fetched"),
+            "fetch": ("jobs_fetched", "jd_fetched"),
+            "scrape": ("jobs_fetched", "jd_fetched"),
+            "triage": ("jobs_approved", "triaged_in", "jobs_hitl", "jobs_evaluated"),
+            "build_cv": ("cvs_built", "cvs_generated"),
+            "build-cv": ("cvs_built", "cvs_generated"),
+            "resume": ("cvs_built", "cvs_generated"),
+            "apply": ("applied", "hitl_pending", "hitl", "dry_run_count"),
+        }
+        for stage_key, stage_data in nested_stages:
+            for metric_key in stage_headlines.get(stage_key, ()):
+                val = stage_data.get(metric_key)
+                if metric_key not in summary and _is_summary_scalar(val):
+                    summary[metric_key] = val
+            for err_key in ("errors", "jobs_failed", "emails_failed", "cvs_failed", "failed"):
+                err_val = stage_data.get(err_key)
+                if isinstance(err_val, (int, float)) and not isinstance(err_val, bool):
+                    has_error_key = True
+                    total_errors += int(err_val)
+        if has_error_key and total_errors > 0:
+            summary["errors"] = total_errors
+        cost_val = raw_report.get("total_cost_usd")
+        if _is_summary_scalar(cost_val):
+            summary["total_cost_usd"] = cost_val
+        return dict(list(summary.items())[:8])
+
+    for key in _SUMMARY_METRIC_PRIORITY:
+        if key in raw_report and _is_summary_scalar(raw_report[key]):
+            summary[key] = raw_report[key]
+            if len(summary) >= 6:
+                break
+
+    if not summary:
+        for key, val in raw_report.items():
+            if key in ("duration_s", "duration_seconds"):
+                continue
+            if _is_summary_scalar(val):
+                summary[str(key)] = val
+                if len(summary) >= 6:
+                    break
+    return summary
+
+
+def _is_transport_noise_logger(logger_name: Any) -> bool:
+    if not isinstance(logger_name, str) or not logger_name.strip():
+        return False
+    return bool(_NOISY_TRANSPORT_LOGGER_RE.match(logger_name.strip()))
+
+
+def _normalize_log_level(level: Any) -> str:
+    upper = str(level or "").strip().upper()
+    if upper == "WARN":
+        return "WARNING"
+    if upper in ("CRITICAL", "FATAL"):
+        return "ERROR"
+    return upper or "INFO"
+
+
+def _parse_log_level_filter(level: str | None) -> str | None:
+    if level is None:
+        return None
+    cleaned = level.strip().upper()
+    if not cleaned or cleaned == "ALL":
+        return None
+    if cleaned not in _ALLOWED_LOG_LEVEL_FILTERS:
+        allowed = ", ".join(sorted(_ALLOWED_LOG_LEVEL_FILTERS))
+        raise ValueError(f"Parâmetro 'level' inválido: {level!r}. Valores aceitos: {allowed}")
+    if cleaned == "WARN":
+        return "WARNING"
+    if cleaned in ("CRITICAL", "FATAL"):
+        return "ERROR"
+    return cleaned
+
+
+def _entry_matches_level(entry: dict[str, Any], level_filter: str | None) -> bool:
+    if level_filter is None:
+        return True
+    norm = _normalize_log_level(entry.get("level"))
+    if level_filter == "INFO+":
+        return norm != "DEBUG"
+    if level_filter == "WARNING+":
+        return norm in ("WARNING", "ERROR")
+    return norm == level_filter
+
+
+def _entry_matches_query(entry: dict[str, Any], needle_lower: str) -> bool:
+    for key in ("message", "event", "logger", "ts", "exc_info"):
+        val = entry.get(key)
+        if isinstance(val, str) and needle_lower in val.casefold():
+            return True
+    raw_val = entry.get("raw")
+    if raw_val is not None:
+        raw_text = raw_val if isinstance(raw_val, str) else json.dumps(raw_val, ensure_ascii=False, default=str)
+        if needle_lower in raw_text.casefold():
+            return True
+    extras_payload: dict[str, Any] = {}
+    for key, val in entry.items():
+        if key in ("ts", "level", "logger", "message", "event", "exc_info", "raw") or val is None:
+            continue
+        extras_payload[key] = val
+    if extras_payload:
+        try:
+            serialized = json.dumps(extras_payload, ensure_ascii=False, default=str)
+            if needle_lower in serialized.casefold():
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def _sum_session_jsonl_cost(jsonl_path: Path) -> float:
@@ -1910,6 +1965,9 @@ def list_sessions(settings: Settings, *, limit: int = 30) -> list[dict[str, Any]
         session_cost = float(db_costs.get(folder.name, 0.0) or 0.0)
         if session_cost <= 0.0 and has_jsonl:
             session_cost = _sum_session_jsonl_cost(jsonl_path)
+        report_doc = _read_session_report(folder)
+        raw_steps = report_doc.get("steps") if isinstance(report_doc, dict) else None
+        steps_list = [str(s) for s in raw_steps] if isinstance(raw_steps, list) else []
         items.append(
             {
                 "session_id": folder.name,
@@ -1919,6 +1977,24 @@ def list_sessions(settings: Settings, *, limit: int = 30) -> list[dict[str, Any]
                 "artifacts_count": artifacts_count,
                 "modified_at": folder.stat().st_mtime,
                 "cost_usd": round(session_cost, 8),
+                "has_report": report_doc is not None,
+                "step": (
+                    str(report_doc["step"])
+                    if isinstance(report_doc, dict) and report_doc.get("step")
+                    else None
+                ),
+                "steps": steps_list,
+                "status": (
+                    str(report_doc["status"])
+                    if isinstance(report_doc, dict) and report_doc.get("status")
+                    else None
+                ),
+                "duration_seconds": (
+                    _opt_finite_float(report_doc.get("duration_seconds"))
+                    if isinstance(report_doc, dict)
+                    else None
+                ),
+                "summary_metrics": _extract_session_summary_metrics(report_doc),
             }
         )
     return items
@@ -2013,37 +2089,120 @@ async def fetch_openrouter_credits(
         }
 
 
-def read_session_detail(
+def read_session_logs(
     settings: Settings,
     session_id: str,
     *,
     limit: int = 400,
     offset: int = 0,
+    level: str | None = None,
+    q: str | None = None,
+    hide_transport_noise: bool = False,
 ) -> dict[str, Any]:
-    """Lê entradas do ``session.jsonl`` e lista artefatos de uma sessão."""
+    """Lê e filtra entradas do ``session.jsonl`` de uma sessão no servidor."""
     safe_id = _validate_session_id(session_id)
     session_dir = (settings.SESSION_LOGS_DIR / safe_id).resolve()
     root = settings.SESSION_LOGS_DIR.resolve()
     if not session_dir.is_relative_to(root) or not session_dir.is_dir():
         raise FileNotFoundError(safe_id)
 
+    parsed_level = _parse_log_level_filter(level)
+    needle = q.strip().casefold() if isinstance(q, str) and q.strip() else None
+    clamped_offset = max(0, offset)
+    clamped_limit = max(1, min(limit, 1000))
+
     jsonl_path = session_dir / "session.jsonl"
-    entries: list[dict[str, Any]] = []
-    total_lines = 0
+    all_entries: list[dict[str, Any]] = []
     if jsonl_path.is_file():
         with jsonl_path.open(encoding="utf-8", errors="replace") as fh:
-            lines = fh.readlines()
-        total_lines = len(lines)
-        sliced = lines[max(0, offset) : max(0, offset) + max(1, min(limit, 1000))]
-        for raw in sliced:
-            raw_line = raw.strip()
-            if not raw_line:
+            for raw in fh:
+                raw_line = raw.strip()
+                if not raw_line:
+                    continue
+                try:
+                    parsed = json.loads(raw_line)
+                    all_entries.append(parsed if isinstance(parsed, dict) else {"raw": parsed})
+                except json.JSONDecodeError:
+                    all_entries.append({"raw": raw_line})
+
+    unfiltered_total = len(all_entries)
+    noise_count = 0
+    entries_after_noise: list[dict[str, Any]] = []
+    for entry in all_entries:
+        is_noise = _is_transport_noise_logger(entry.get("logger"))
+        if is_noise:
+            noise_count += 1
+            if hide_transport_noise:
                 continue
-            try:
-                parsed = json.loads(raw_line)
-                entries.append(parsed if isinstance(parsed, dict) else {"raw": parsed})
-            except json.JSONDecodeError:
-                entries.append({"raw": raw_line})
+        entries_after_noise.append(entry)
+
+    level_counts: dict[str, int] = {
+        "INFO+": 0,
+        "ALL": len(entries_after_noise),
+        "DEBUG": 0,
+        "INFO": 0,
+        "WARNING": 0,
+        "ERROR": 0,
+    }
+    for entry in entries_after_noise:
+        norm = _normalize_log_level(entry.get("level"))
+        if norm in level_counts:
+            level_counts[norm] += 1
+        if norm in ("INFO", "WARNING", "ERROR"):
+            level_counts["INFO+"] += 1
+
+    filtered_entries: list[dict[str, Any]] = []
+    for entry in entries_after_noise:
+        if not _entry_matches_level(entry, parsed_level):
+            continue
+        if needle is not None and not _entry_matches_query(entry, needle):
+            continue
+        filtered_entries.append(entry)
+
+    total = len(filtered_entries)
+    page_entries = filtered_entries[clamped_offset : clamped_offset + clamped_limit]
+    has_more = (clamped_offset + len(page_entries)) < total
+
+    return {
+        "session_id": safe_id,
+        "total": total,
+        "unfiltered_total": unfiltered_total,
+        "offset": clamped_offset,
+        "limit": clamped_limit,
+        "has_more": has_more,
+        "filtered_noise_count": noise_count,
+        "level_counts": level_counts,
+        "entries": page_entries,
+    }
+
+
+def read_session_detail(
+    settings: Settings,
+    session_id: str,
+    *,
+    limit: int = 400,
+    offset: int = 0,
+    level: str | None = None,
+    q: str | None = None,
+    hide_transport_noise: bool = False,
+) -> dict[str, Any]:
+    """Lê relatório estruturado (``report.json``), logs filtráveis e artefatos de uma sessão."""
+    safe_id = _validate_session_id(session_id)
+    session_dir = (settings.SESSION_LOGS_DIR / safe_id).resolve()
+    root = settings.SESSION_LOGS_DIR.resolve()
+    if not session_dir.is_relative_to(root) or not session_dir.is_dir():
+        raise FileNotFoundError(safe_id)
+
+    logs_payload = read_session_logs(
+        settings,
+        safe_id,
+        limit=limit,
+        offset=offset,
+        level=level,
+        q=q,
+        hide_transport_noise=hide_transport_noise,
+    )
+    report_doc = _read_session_report(session_dir)
 
     pages_dir = session_dir / "pages"
     artifacts: list[str] = []
@@ -2052,10 +2211,17 @@ def read_session_detail(
 
     return {
         "session_id": safe_id,
-        "total_lines": total_lines,
-        "offset": offset,
-        "limit": limit,
-        "entries": entries,
+        "has_report": report_doc is not None,
+        "report": report_doc,
+        "total_lines": logs_payload["unfiltered_total"],
+        "total": logs_payload["total"],
+        "unfiltered_total": logs_payload["unfiltered_total"],
+        "offset": logs_payload["offset"],
+        "limit": logs_payload["limit"],
+        "has_more": logs_payload["has_more"],
+        "filtered_noise_count": logs_payload["filtered_noise_count"],
+        "level_counts": logs_payload["level_counts"],
+        "entries": logs_payload["entries"],
         "artifacts": artifacts,
     }
 

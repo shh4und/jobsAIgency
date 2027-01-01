@@ -180,20 +180,13 @@ const mockAccounts: AccountsStatus = {
 };
 
 const mockServices: ServicesHealth = {
-  openrouter_proxy: {
-    url: "http://127.0.0.1:8787/health",
+  native_resume_engine: {
+    url: "in-process://src.resume.engine",
     healthy: true,
-    status_code: 200,
-  },
-  resumematcher_backend: {
-    url: "http://127.0.0.1:8000/api/v1/health",
-    healthy: true,
-    status_code: 200,
-  },
-  resumematcher_frontend: {
-    url: "http://127.0.0.1:3000",
-    healthy: true,
-    status_code: 200,
+    mode: "native",
+    renderer: "playwright_swiss_single",
+    master_slots: ["pt", "en"],
+    tailored_count: 5,
   },
 };
 
@@ -221,13 +214,10 @@ const mockSettings: PublicSettings = {
   SCRAPER_MIN_DELAY_SECONDS: 2,
   SCRAPER_MAX_DELAY_SECONDS: 5,
   SCRAPER_NAV_TIMEOUT_MS: 30000,
-  RESUMEMATCHER_URL: "http://127.0.0.1:8000",
-  RESUMEMATCHER_FRONTEND_URL: "http://127.0.0.1:3000",
-  RESUMEMATCHER_PROMPT_ID: "nudge",
-  RESUMEMATCHER_AUTOSTART_FRONTEND: false,
-  OPENROUTER_PROXY_AUTOSTART: true,
-  OPENROUTER_PROXY_URL: "http://127.0.0.1:8787",
-  OPENROUTER_PROXY_REASONING_MODE: "enabled_false",
+  TAILORING_MODEL: "anthropic/claude-haiku-5.5",
+  TAILORING_PROMPT_ID: "nudge",
+  TAILORING_REASONING_MODE: "effort_none",
+  PDF_ENGINE: "auto",
   GMAIL_QUERY: "label:vagas is:unread",
   SESSION_LOGS_ENABLED: true,
 };
@@ -324,39 +314,56 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
       />,
     );
 
-    const stepGroup = screen.getByRole("group", {
-      name: /Selecionar etapa do pipeline/i,
+    // Switch to Etapas Personalizadas mode
+    const modeGroup = screen.getByRole("group", {
+      name: /Modo de execução do pipeline/i,
     });
-
-    // Default selected step is "pipeline"
-    const pipelineCard = within(stepGroup).getByRole("button", {
+    const fullModeBtn = within(modeGroup).getByRole("button", {
       name: /Pipeline Completo/i,
     });
-    expect(pipelineCard.getAttribute("aria-pressed")).toBe("true");
+    const customModeBtn = within(modeGroup).getByRole("button", {
+      name: /Etapas Personalizadas/i,
+    });
+    expect(fullModeBtn.getAttribute("aria-pressed")).toBe("true");
     expect(
-      screen.getByRole("button", { name: /Executar Pipeline Completo/i }),
+      screen.getByRole("button", { name: /Rodar Pipeline Completo/i }),
     ).toBeTruthy();
 
-    // Clicking "Ingestão" selects it without calling onRunStep and shows only ingest params
+    fireEvent.click(customModeBtn);
+    expect(customModeBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(onRunStep).not.toHaveBeenCalled();
+
+    const stepGroup = screen.getByRole("group", {
+      name: /Selecionar etapas personalizadas/i,
+    });
+
+    // Open progressive-disclosure advanced parameters accordion
+    const advancedToggle = screen.getByRole("button", {
+      name: /Parâmetros avançados/i,
+    });
+    expect(advancedToggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(advancedToggle);
+    expect(advancedToggle.getAttribute("aria-expanded")).toBe("true");
+
+    // Default custom step is "Ingestão" and shows only ingest params
     const ingestCard = within(stepGroup).getByRole("button", {
       name: /Ingestão/i,
     });
-    fireEvent.click(ingestCard);
-    expect(onRunStep).not.toHaveBeenCalled();
     expect(ingestCard.getAttribute("aria-pressed")).toBe("true");
-    expect(pipelineCard.getAttribute("aria-pressed")).toBe("false");
-    expect(screen.getByLabelText(/max_emails/i)).toBeTruthy();
+    expect(screen.getByLabelText(/Máximo de e-mails/i)).toBeTruthy();
     expect(screen.getByLabelText(/Marcar e-mails como lidos/i)).toBeTruthy();
-    expect(screen.queryByLabelText(/concurrency/i)).toBeNull();
-    expect(screen.queryByLabelText(/max_jobs/i)).toBeNull();
-    expect(screen.queryByLabelText(/Selecionar vaga existente/i)).toBeNull();
+    expect(screen.queryByLabelText(/Chamadas simultâneas/i)).toBeNull();
+    expect(screen.queryByLabelText(/Limite de vagas/i)).toBeNull();
+    expect(screen.queryByLabelText(/Vaga específica/i)).toBeNull();
 
     // Uncheck mark_as_read, set max_emails, and execute ingest
-    fireEvent.change(screen.getByLabelText(/max_emails/i), {
+    fireEvent.change(screen.getByLabelText(/Máximo de e-mails/i), {
       target: { value: "25" },
     });
     fireEvent.click(screen.getByLabelText(/Marcar e-mails como lidos/i));
-    fireEvent.click(screen.getByRole("button", { name: /Executar Ingestão/i }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /Disparar Etapas Selecionadas/i }),
+    );
 
     await waitFor(() => {
       expect(onRunStep).toHaveBeenCalledWith({
@@ -366,29 +373,31 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
       });
     });
 
-    // Clicking "Extrair JDs" while "Ingestão" is selected builds a 2-step sequence with merged params
+    // Clicking "Coleta de JD" while "Ingestão" is selected builds a 2-step sequence with merged params
     onRunStep.mockClear();
     const fetchJdCard = within(stepGroup).getByRole("button", {
-      name: /Extrair JDs/i,
+      name: /Coleta de JD/i,
     });
     fireEvent.click(fetchJdCard);
     expect(onRunStep).not.toHaveBeenCalled();
     expect(ingestCard.getAttribute("aria-pressed")).toBe("true");
     expect(fetchJdCard.getAttribute("aria-pressed")).toBe("true");
     // Merged parameters from BOTH ingest and fetch-jd are shown together
-    expect(screen.getByLabelText(/max_emails/i)).toBeTruthy();
+    expect(screen.getByLabelText(/Máximo de e-mails/i)).toBeTruthy();
     expect(screen.getByLabelText(/Marcar e-mails como lidos/i)).toBeTruthy();
-    expect(screen.getByLabelText(/max_jobs/i)).toBeTruthy();
-    expect(screen.getByLabelText("Modo headless do navegador")).toBeTruthy();
+    expect(screen.getByLabelText(/Limite de vagas/i)).toBeTruthy();
+    expect(screen.getByLabelText("Exibição do navegador")).toBeTruthy();
     // job_id is hidden when ingest is in the sequence
-    expect(screen.queryByLabelText(/Selecionar vaga existente/i)).toBeNull();
+    expect(screen.queryByLabelText(/Vaga específica/i)).toBeNull();
 
-    fireEvent.click(screen.getByLabelText("Modo headless do navegador"));
+    fireEvent.click(screen.getByLabelText("Exibição do navegador"));
     fireEvent.click(screen.getByRole("option", { name: /Visível \(com janela\)/i }));
-    fireEvent.change(screen.getByLabelText(/max_jobs/i), {
+    fireEvent.change(screen.getByLabelText(/Limite de vagas/i), {
       target: { value: "10" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /Executar Sequência \(2\)/i }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /Disparar Etapas Selecionadas \(2\)/i }),
+    );
 
     await waitFor(() => {
       expect(onRunStep).toHaveBeenCalledWith({
@@ -400,15 +409,17 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
       });
     });
 
-    // Unchecking "Ingestão" leaves only "Extrair JDs" and reveals job_id selector
+    // Unchecking "Ingestão" leaves only "Coleta de JD" and reveals job_id selector
     onRunStep.mockClear();
     fireEvent.click(ingestCard);
     expect(ingestCard.getAttribute("aria-pressed")).toBe("false");
     expect(fetchJdCard.getAttribute("aria-pressed")).toBe("true");
-    expect(screen.queryByLabelText(/max_emails/i)).toBeNull();
-    expect(screen.getByLabelText(/Selecionar vaga existente/i)).toBeTruthy();
+    expect(screen.queryByLabelText(/Máximo de e-mails/i)).toBeNull();
+    expect(screen.getByLabelText(/Vaga específica/i)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: /Executar Extrair JDs/i }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /Disparar Etapas Selecionadas/i }),
+    );
     await waitFor(() => {
       expect(onRunStep).toHaveBeenCalledWith({
         step: "fetch-jd",
@@ -417,36 +428,38 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
       });
     });
 
-    // Switch to Candidatar (deselecting Extrair JDs) and select existing HITL job_id
+    // Switch to Aplicação (deselecting Coleta de JD) and select existing HITL job_id
     onRunStep.mockClear();
     const applyCard = within(stepGroup).getByRole("button", {
-      name: /Candidatar/i,
+      name: /Aplicação/i,
     });
     fireEvent.click(applyCard);
     fireEvent.click(fetchJdCard);
     expect(applyCard.getAttribute("aria-pressed")).toBe("true");
     expect(fetchJdCard.getAttribute("aria-pressed")).toBe("false");
-    expect(screen.getByLabelText(/dry_run/i)).toBeTruthy();
-    expect(screen.getByLabelText(/auto_submit/i)).toBeTruthy();
+    expect(screen.getByLabelText(/Modo simulação/i)).toBeTruthy();
+    expect(screen.getByLabelText(/Envio automático/i)).toBeTruthy();
     expect(
-      (screen.getByLabelText(/max_jobs/i) as HTMLInputElement).placeholder,
+      (screen.getByLabelText(/Limite de vagas/i) as HTMLInputElement).placeholder,
     ).toBe("Padrão: até 10/dia");
-    expect(screen.getByLabelText(/retry_hitl/i)).toBeTruthy();
-    expect(screen.getByLabelText(/retry_errors/i)).toBeTruthy();
+    expect(screen.getByLabelText(/Retentar pendências HITL/i)).toBeTruthy();
+    expect(screen.getByLabelText(/Retentar vagas com erro/i)).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
 
     // Pick an existing job from the dropdown (HITL_PENDING auto-enables retry_hitl)
-    const jobInput = screen.getByLabelText(/Selecionar vaga existente/i);
+    const jobInput = screen.getByLabelText(/Vaga específica/i);
     fireEvent.focus(jobInput);
     await waitFor(() => {
       expect(screen.getByText("Senior Python Engineer")).toBeTruthy();
     });
     fireEvent.click(screen.getByRole("option", { name: /Senior Python Engineer/i }));
 
-    fireEvent.click(screen.getByLabelText(/auto_submit/i));
-    expect(screen.getByRole("alert").textContent).toContain("auto_submit");
+    fireEvent.click(screen.getByLabelText(/Envio automático/i));
+    expect(screen.getByRole("alert").textContent).toContain("envio automático");
 
-    fireEvent.click(screen.getByRole("button", { name: /Executar Candidatar/i }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /Disparar Etapas Selecionadas/i }),
+    );
     await waitFor(() => {
       expect(onRunStep).toHaveBeenCalledWith({
         step: "apply",
@@ -467,7 +480,10 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
       expect(screen.getByDisplayValue("Carla Mendes")).toBeTruthy();
     });
 
-    // Skills section expands "Prof." to "Profissional"
+    // Switch to Carreira & Experiência tab, then verify Skills section expands "Prof." to "Profissional"
+    fireEvent.click(
+      screen.getByRole("tab", { name: /Carreira & Experiência/i }),
+    );
     fireEvent.click(
       screen.getByRole("button", { name: /Habilidades Técnicas & Certificações/i }),
     );
@@ -475,7 +491,8 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
     expect(screen.getByText("Profissional")).toBeTruthy();
     expect(screen.queryByText("Prof.")).toBeNull();
 
-    // Diversity section is visible with mandatory PcD indicator
+    // Switch to Diversidade tab — mandatory PcD indicator is visible
+    fireEvent.click(screen.getByRole("tab", { name: /Diversidade/i }));
     expect(
       screen.getByText(/Diversidade & Inclusão \(PcD \/ Ações Afirmativas\)/i),
     ).toBeTruthy();
@@ -514,7 +531,8 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
     fireEvent.click(screen.getByLabelText("Cor / Raça / Etnia (IBGE)"));
     fireEvent.click(screen.getByRole("option", { name: "Parda" }));
 
-    // Fill CPF and additional national ID fields
+    // Switch back to Identidade & Links tab to fill CPF and additional national ID fields
+    fireEvent.click(screen.getByRole("tab", { name: /Identidade & Links/i }));
     const cpfInput = screen.getByPlaceholderText("000.000.000-00");
     fireEvent.change(cpfInput, { target: { value: "123.456.789-00" } });
     const nationalIdInput = screen.getByPlaceholderText(
@@ -604,15 +622,16 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
       expect(screen.getByText("Ótimo alinhamento com Python.")).toBeTruthy();
     });
 
-    // Both list row and detail header/metadata strip display posted_at (~ due to dom_relative), expires_at, and duplicate badge
+    // Non-urgent dates live in the detail inspector (keeping master list cards compact);
+    // duplicate alert remains highlighted on both list card and detail header.
     const postedBadges = screen.getAllByText("Publicada ~12/12/2026");
-    expect(postedBadges.length).toBeGreaterThanOrEqual(2);
+    expect(postedBadges.length).toBeGreaterThanOrEqual(1);
     expect(postedBadges[0].closest("[title]")?.getAttribute("title")).toMatch(
       /relativo|aproximada/i,
     );
 
     const expiresBadges = screen.getAllByText("Encerra em 30/04/2027");
-    expect(expiresBadges.length).toBeGreaterThanOrEqual(2);
+    expect(expiresBadges.length).toBeGreaterThanOrEqual(1);
 
     const dupBadges = screen.getAllByText("Possível duplicata (APPLIED)");
     expect(dupBadges.length).toBeGreaterThanOrEqual(2);
@@ -675,11 +694,12 @@ describe("Wave 2 UI: Dashboard step-selection, Profile diversity, Jobs dates & d
     });
 
     const exactPosted = screen.getAllByText("Publicada em 10/05/2025");
-    expect(exactPosted.length).toBeGreaterThanOrEqual(2);
+    expect(exactPosted.length).toBeGreaterThanOrEqual(1);
     expect(exactPosted[0].closest("[title]")?.getAttribute("title")).toContain(
       "JSON-LD",
     );
 
+    // Expired deadline is urgent and highlighted on both list card and detail
     const expiredBadges = screen.getAllByText("Encerra em 20/05/2025");
     expect(expiredBadges.length).toBeGreaterThanOrEqual(2);
     expect(

@@ -1,6 +1,6 @@
 [project]
 name = "job-agent"
-version = "0.2.5"
+version = "0.3.0"
 description = "Add your description here"
 readme = "README.md"
 authors = [
@@ -19,11 +19,17 @@ dependencies = [
     "playwright>=1.65.3",
     "pydantic>=2.14.3",
     "pydantic-settings>=2.16.4",
+    "pypdf>=7.4.2",
+    "python-docx>=1.2.0",
     "python-dotenv>=1.2.4",
     "starlette>=1.0.0",
     "uvicorn>=0.40.0",
     "websockets>=15.0.0",
 ]
+
+[project.scripts]
+job-agent-tool = "src.tool_cli:main"
+job-agent-mcp = "src.mcp_server:main"
 
 
 [build-system]

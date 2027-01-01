@@ -1,29 +1,17 @@
-import {
-  AlertTriangle,
-  ArrowDown,
-  ArrowUp,
-  Building2,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Columns2,
-  Copy,
-  FileText,
-  Globe,
-  Loader2,
-  RefreshCw,
-  RotateCcw,
-  ShieldAlert,
-  XCircle,
-} from "lucide-react";
+import { Loader2, PanelLeftOpen, ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DuplicateBadge } from "../components/DuplicateBadge";
-import { PdfViewer } from "../components/PdfViewer";
-import { Select } from "../components/Select";
-import { PlatformBadge, StatusBadge } from "../components/StatusBadge";
+import { HitlBlockerBanner } from "../components/hitl/HitlBlockerBanner";
+import { HitlJdPane } from "../components/hitl/HitlJdPane";
+import { HitlPdfPane } from "../components/hitl/HitlPdfPane";
+import { HitlQueueSidebar } from "../components/hitl/HitlQueueSidebar";
+import {
+  type HitlWorkspaceMode,
+  HitlWorkspaceHeader,
+} from "../components/hitl/HitlWorkspaceHeader";
 import { ApiError, api, getJobPdfUrl } from "../lib/api";
-import { parseHitlReason } from "../lib/hitlParser";
+import type { AgentPromptRequest } from "../lib/agentPrompts";
+import { getHitlOrigin, parseHitlReason } from "../lib/hitlParser";
+import { pushNotification } from "../lib/notifications";
 import type {
   HasPdfFilter,
   JobDetail,
@@ -34,11 +22,10 @@ import type {
 } from "../lib/types";
 
 const SPLIT_STORAGE_KEY = "job-agent:hitl-split-pct";
+const QUEUE_COLLAPSED_STORAGE_KEY = "job-agent:hitl-queue-collapsed";
 const MIN_SPLIT_PCT = 30;
 const MAX_SPLIT_PCT = 70;
 const DEFAULT_SPLIT_PCT = 50;
-
-type WorkspaceMode = "split" | "jd" | "pdf";
 
 function readStoredSplitPct(): number {
   try {
@@ -52,11 +39,27 @@ function readStoredSplitPct(): number {
   }
 }
 
-function getInitialWorkspaceMode(): WorkspaceMode {
+function readStoredQueueCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(QUEUE_COLLAPSED_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function getInitialWorkspaceMode(): HitlWorkspaceMode {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
     return "split";
   }
   return window.matchMedia("(min-width: 1280px)").matches ? "split" : "jd";
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.isContentEditable) return true;
+  return Boolean(target.closest("[contenteditable='true']"));
 }
 
 function compareJobs(
@@ -96,6 +99,8 @@ function compareJobs(
 export interface HitlReviewPageProps {
   refreshSignal: number;
   pipelineRunning: boolean;
+  agentMode?: boolean;
+  onOpenAgentPrompt?: (request: AgentPromptRequest) => void;
   onLaunchBrowser: (url: string) => Promise<void>;
   onRunApplyRetryHitl: (jobId: string) => Promise<void>;
   onSummaryChanged: () => void;
@@ -104,6 +109,8 @@ export interface HitlReviewPageProps {
 export function HitlReviewPage({
   refreshSignal,
   pipelineRunning,
+  agentMode = false,
+  onOpenAgentPrompt,
   onLaunchBrowser,
   onRunApplyRetryHitl,
   onSummaryChanged,
@@ -122,14 +129,9 @@ export function HitlReviewPage({
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
 
-  const [notes, setNotes] = useState("");
   const [busyAction, setBusyAction] = useState<
-    "applied" | "discard" | "retry" | "browser" | null
+    "applied" | "approve" | "discard" | "retry" | "browser" | null
   >(null);
-  const [feedback, setFeedback] = useState<{
-    kind: "ok" | "err";
-    text: string;
-  } | null>(null);
   const [copiedJd, setCopiedJd] = useState(false);
   const [pdfRefreshNonce, setPdfRefreshNonce] = useState(0);
   const [reexportingPdf, setReexportingPdf] = useState(false);
@@ -138,11 +140,16 @@ export function HitlReviewPage({
     Record<string, boolean>
   >({});
 
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(
+  const [queueCollapsed, setQueueCollapsed] = useState<boolean>(
+    readStoredQueueCollapsed,
+  );
+  const [workspaceMode, setWorkspaceMode] = useState<HitlWorkspaceMode>(
     getInitialWorkspaceMode,
   );
   const [splitPct, setSplitPct] = useState<number>(readStoredSplitPct);
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [headerOverlayOpen, setHeaderOverlayOpen] = useState(false);
 
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const prevDetailRef = useRef<{ id: string; updatedAt: string } | null>(null);
@@ -235,8 +242,6 @@ export function HitlReviewPage({
   );
 
   useEffect(() => {
-    setNotes("");
-    setFeedback(null);
     setPdfRefreshNonce(0);
     setReasonExpanded(false);
   }, [selectedJobId]);
@@ -259,11 +264,26 @@ export function HitlReviewPage({
   // Persist split percentage
   useEffect(() => {
     try {
-      window.localStorage.setItem(SPLIT_STORAGE_KEY, String(Math.round(splitPct)));
+      window.localStorage.setItem(
+        SPLIT_STORAGE_KEY,
+        String(Math.round(splitPct)),
+      );
     } catch {
       // ignore storage errors
     }
   }, [splitPct]);
+
+  // Persist queue collapse preference
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        QUEUE_COLLAPSED_STORAGE_KEY,
+        queueCollapsed ? "1" : "0",
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [queueCollapsed]);
 
   // Drag handler for horizontal split divider
   useEffect(() => {
@@ -294,60 +314,96 @@ export function HitlReviewPage({
     };
   }, [isDraggingSplit]);
 
-  async function handleOpenChromium(urlOverride?: string) {
-    if (!detail) return;
-    const targetUrl = urlOverride || detail.hitl_url || detail.canonical_url;
-    setBusyAction("browser");
-    setFeedback(null);
-    try {
-      await onLaunchBrowser(targetUrl);
-      setFeedback({
-        kind: "ok",
-        text: "Vaga aberta no Chromium.",
-      });
-    } catch (err) {
-      setFeedback({
-        kind: "err",
-        text:
-          err instanceof Error
-            ? err.message
-            : "Não foi possível abrir o Chromium.",
-      });
-    } finally {
-      setBusyAction(null);
+  const currentIndex = useMemo(
+    () => (selectedJobId ? queue.findIndex((j) => j.id === selectedJobId) : -1),
+    [queue, selectedJobId],
+  );
+
+  const handleSelectPrev = useCallback(() => {
+    if (currentIndex > 0) {
+      setSelectedJobId(queue[currentIndex - 1].id);
     }
-  }
+  }, [currentIndex, queue]);
+
+  const handleSelectNext = useCallback(() => {
+    if (currentIndex >= 0 && currentIndex < queue.length - 1) {
+      setSelectedJobId(queue[currentIndex + 1].id);
+    }
+  }, [currentIndex, queue]);
+
+  const handleOpenChromium = useCallback(
+    async (urlOverride?: string) => {
+      if (!detail) return;
+      const targetUrl = urlOverride || detail.hitl_url || detail.canonical_url;
+      setBusyAction("browser");
+      try {
+        await onLaunchBrowser(targetUrl);
+        pushNotification(
+          {
+            category: "system",
+            kind: "success",
+            title: "Vaga aberta no Chromium.",
+          },
+          { durationMs: 3200, recordInHistory: false },
+        );
+      } catch (err) {
+        pushNotification(
+          {
+            category: "system",
+            kind: "error",
+            title: "Erro ao abrir Chromium",
+            body:
+              err instanceof Error
+                ? err.message
+                : "Não foi possível abrir o Chromium.",
+          },
+          { recordInHistory: false },
+        );
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [detail, onLaunchBrowser],
+  );
 
   async function handleMarkStatus(
-    nextStatus: "APPLIED" | "TRIAGED_OUT",
-    actionKey: "applied" | "discard",
+    nextStatus: "APPLIED" | "TRIAGED_IN" | "TRIAGED_OUT",
+    actionKey: "applied" | "approve" | "discard",
+    notes?: string,
   ) {
     if (!detail) return;
     setBusyAction(actionKey);
-    setFeedback(null);
     try {
       await api.updateJobStatus(detail.id, {
         status: nextStatus,
-        notes: notes.trim() || undefined,
+        notes: notes?.trim() || undefined,
       });
-      setNotes("");
-      setFeedback({
-        kind: "ok",
-        text:
-          nextStatus === "APPLIED"
-            ? "Candidatura confirmada como enviada."
-            : "Vaga descartada da fila.",
-      });
+      const successTitle =
+        nextStatus === "APPLIED"
+          ? "Candidatura confirmada como enviada."
+          : nextStatus === "TRIAGED_IN"
+            ? "Vaga aprovada na triagem (TRIAGED_IN)."
+            : "Vaga descartada da fila.";
+      pushNotification(
+        {
+          category: "system",
+          kind: "success",
+          title: successTitle,
+        },
+        { durationMs: 3500, recordInHistory: false },
+      );
       onSummaryChanged();
       void fetchQueue();
     } catch (err) {
-      setFeedback({
-        kind: "err",
-        text:
-          err instanceof ApiError
-            ? err.message
-            : "Erro ao atualizar status da vaga.",
-      });
+      pushNotification(
+        {
+          category: "system",
+          kind: "error",
+          title: "Erro ao atualizar status da vaga",
+          body: err instanceof ApiError ? err.message : undefined,
+        },
+        { recordInHistory: false },
+      );
     } finally {
       setBusyAction(null);
     }
@@ -355,22 +411,38 @@ export function HitlReviewPage({
 
   async function handleRetryHitl() {
     if (!detail) return;
+    if (agentMode && onOpenAgentPrompt) {
+      onOpenAgentPrompt({
+        task: "apply_assist",
+        jobId: detail.id,
+        jobTitle: detail.title,
+        company: detail.company,
+        hitlReason: detail.hitl_reason,
+        hitlUrl: detail.hitl_url ?? detail.canonical_url,
+      });
+      return;
+    }
     setBusyAction("retry");
-    setFeedback(null);
     try {
       await onRunApplyRetryHitl(detail.id);
-      setFeedback({
-        kind: "ok",
-        text: "Nova tentativa do agente iniciada para esta vaga.",
-      });
+      pushNotification(
+        {
+          category: "system",
+          kind: "success",
+          title: "Nova tentativa do agente iniciada para esta vaga.",
+        },
+        { durationMs: 3500, recordInHistory: false },
+      );
     } catch (err) {
-      setFeedback({
-        kind: "err",
-        text:
-          err instanceof ApiError
-            ? err.message
-            : "Falha ao retentar o agente para esta vaga.",
-      });
+      pushNotification(
+        {
+          category: "system",
+          kind: "error",
+          title: "Falha ao retentar o agente",
+          body: err instanceof ApiError ? err.message : undefined,
+        },
+        { recordInHistory: false },
+      );
     } finally {
       setBusyAction(null);
     }
@@ -382,6 +454,25 @@ export function HitlReviewPage({
       await navigator.clipboard.writeText(detail.raw_jd);
       setCopiedJd(true);
       setTimeout(() => setCopiedJd(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
+  async function handleCopyPdfPath() {
+    if (!detail) return;
+    const path = detail.pdf_path ?? `curriculo_${detail.id}.pdf`;
+    try {
+      await navigator.clipboard.writeText(path);
+      pushNotification(
+        {
+          category: "system",
+          kind: "info",
+          title: "Caminho do PDF copiado.",
+          body: path,
+        },
+        { durationMs: 2800, recordInHistory: false },
+      );
     } catch {
       // ignore clipboard errors
     }
@@ -442,13 +533,15 @@ export function HitlReviewPage({
     } catch (err) {
       setQueue(previousQueue);
       setDetail(previousDetail);
-      setFeedback({
-        kind: "err",
-        text:
-          err instanceof ApiError
-            ? err.message
-            : "Não foi possível dispensar o alerta de duplicata.",
-      });
+      pushNotification(
+        {
+          category: "system",
+          kind: "error",
+          title: "Não foi possível dispensar o alerta de duplicata",
+          body: err instanceof ApiError ? err.message : undefined,
+        },
+        { recordInHistory: false },
+      );
     } finally {
       setDismissingDuplicateIds((prev) => {
         const next = { ...prev };
@@ -461,29 +554,81 @@ export function HitlReviewPage({
   async function handleReexportPdf() {
     if (!detail) return;
     setReexportingPdf(true);
-    setFeedback(null);
     try {
       const res = await api.reexportJobPdf(detail.id);
       setPdfRefreshNonce((n) => n + 1);
       await fetchDetail(detail.id, undefined, { forcePdfReload: true });
       const kb = Math.max(1, Math.round(res.bytes / 1024));
-      setFeedback({
-        kind: "ok",
-        text: `PDF re-exportado pelo Resume-Matcher (${kb} KB).`,
-      });
+      pushNotification(
+        {
+          category: "system",
+          kind: "success",
+          title: `PDF re-exportado pelo motor nativo (${kb} KB).`,
+        },
+        { durationMs: 3500, recordInHistory: false },
+      );
       onSummaryChanged();
     } catch (err) {
-      setFeedback({
-        kind: "err",
-        text:
-          err instanceof ApiError
-            ? err.message
-            : "Não foi possível re-exportar o PDF pelo Resume-Matcher.",
-      });
+      pushNotification(
+        {
+          category: "system",
+          kind: "error",
+          title: "Erro ao re-exportar PDF",
+          body:
+            err instanceof ApiError
+              ? err.message
+              : "Não foi possível re-exportar o PDF pelo motor nativo.",
+        },
+        { recordInHistory: false },
+      );
     } finally {
       setReexportingPdf(false);
     }
   }
+
+  // Keyboard shortcuts for rapid HITL triage
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (filtersOpen || headerOverlayOpen) return;
+      if (isEditableTarget(e.target)) return;
+
+      const key = e.key.toLowerCase();
+      if (e.key === "[") {
+        e.preventDefault();
+        setQueueCollapsed((prev) => !prev);
+      } else if (key === "j") {
+        e.preventDefault();
+        handleSelectNext();
+      } else if (key === "k") {
+        e.preventDefault();
+        handleSelectPrev();
+      } else if (key === "1" && detail?.has_pdf) {
+        e.preventDefault();
+        setWorkspaceMode("split");
+      } else if (key === "2" && detail?.has_pdf) {
+        e.preventDefault();
+        setWorkspaceMode("jd");
+      } else if (key === "3" && detail?.has_pdf) {
+        e.preventDefault();
+        setWorkspaceMode("pdf");
+      } else if (key === "o" && detail && busyAction === null) {
+        e.preventDefault();
+        void handleOpenChromium();
+      }
+    }
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    filtersOpen,
+    headerOverlayOpen,
+    handleSelectNext,
+    handleSelectPrev,
+    detail,
+    busyAction,
+    handleOpenChromium,
+  ]);
 
   const parsedHitl = useMemo(
     () => parseHitlReason(detail?.hitl_reason ?? ""),
@@ -497,6 +642,20 @@ export function HitlReviewPage({
     return typeof id === "string" && id.trim() ? id.trim() : null;
   })();
 
+  const activeFilterCount =
+    (includeCvReady ? 1 : 0) +
+    (sortBy !== "updated_at" || sortDir !== "desc" ? 1 : 0) +
+    (hasPdfFilter !== "all" ? 1 : 0) +
+    (tagFilter !== "all" ? 1 : 0);
+
+  const handleResetFilters = () => {
+    setIncludeCvReady(false);
+    setSortBy("updated_at");
+    setSortDir("desc");
+    setHasPdfFilter("all");
+    setTagFilter("all");
+  };
+
   const hitlCount = queue.filter((j) => j.status === "HITL_PENDING").length;
   const pdfCacheKey = detail
     ? pdfRefreshNonce > 0
@@ -505,222 +664,64 @@ export function HitlReviewPage({
     : undefined;
   const pdfUrl = detail ? getJobPdfUrl(detail.id, { cacheKey: pdfCacheKey }) : "";
 
-  const showJdPane = workspaceMode === "split" || workspaceMode === "jd";
-  const showPdfPane = workspaceMode === "split" || workspaceMode === "pdf";
+  const hitlOrigin = useMemo(
+    () => (detail ? getHitlOrigin(detail) : "apply"),
+    [detail],
+  );
+
+  const hasPdf = Boolean(detail?.has_pdf);
+  const effectiveWorkspaceMode: HitlWorkspaceMode = hasPdf
+    ? workspaceMode
+    : "jd";
+  const showJdPane =
+    effectiveWorkspaceMode === "split" || effectiveWorkspaceMode === "jd";
+  const showPdfPane =
+    hasPdf &&
+    (effectiveWorkspaceMode === "split" || effectiveWorkspaceMode === "pdf");
 
   return (
     <div className="flex h-full min-h-0 overflow-hidden">
-      {/* Left narrow queue */}
-      <aside className="flex w-[272px] shrink-0 flex-col border-r border-hairline bg-surface-1/60 xl:w-[292px]">
-        <div className="space-y-2.5 border-b border-hairline bg-surface-1 p-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <ShieldAlert className="h-4 w-4 text-status-warn" />
-              <span className="text-xs font-medium text-ink-primary">
-                Fila de Revisão
-              </span>
-              <span className="tabular-nums-mono rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/15 px-1.5 py-0.5 text-[0.6875rem] font-medium text-status-warn-fg">
-                {hitlCount}
-              </span>
-            </div>
-            <button
-              type="button"
-              disabled={loadingQueue}
-              onClick={() => {
-                void fetchQueue();
-                if (selectedJobId) {
-                  void fetchDetail(selectedJobId, undefined, {
-                    forcePdfReload: true,
-                  });
-                }
-              }}
-              title="Atualizar fila"
-              className="rounded-[var(--radius-control)] border border-hairline bg-surface-2 p-1 text-ink-secondary transition-colors hover:border-hairline-strong hover:text-ink-primary disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${loadingQueue ? "animate-spin" : ""}`}
-              />
-            </button>
-          </div>
+      {/* Collapsible left queue */}
+      {!queueCollapsed && (
+        <HitlQueueSidebar
+          queue={queue}
+          hitlCount={hitlCount}
+          selectedJobId={selectedJobId}
+          onSelectJob={setSelectedJobId}
+          loading={loadingQueue}
+          error={queueError}
+          onRefresh={() => {
+            void fetchQueue();
+            if (selectedJobId) {
+              void fetchDetail(selectedJobId, undefined, {
+                forcePdfReload: true,
+              });
+            }
+          }}
+          onCollapse={() => setQueueCollapsed(true)}
+          includeCvReady={includeCvReady}
+          onIncludeCvReadyChange={setIncludeCvReady}
+          sortBy={sortBy}
+          onSortByChange={setSortBy}
+          sortDir={sortDir}
+          onToggleSortDir={() =>
+            setSortDir((prev) => (prev === "desc" ? "asc" : "desc"))
+          }
+          hasPdfFilter={hasPdfFilter}
+          onHasPdfFilterChange={setHasPdfFilter}
+          tagFilter={tagFilter}
+          onToggleDuplicateTag={() =>
+            setTagFilter((prev) =>
+              prev === "possible_duplicate" ? "all" : "possible_duplicate",
+            )
+          }
+          activeFilterCount={activeFilterCount}
+          onResetFilters={handleResetFilters}
+          onFiltersOpenChange={setFiltersOpen}
+        />
+      )}
 
-          <label
-            title="Incluir vagas com status CV_READY na fila"
-            className="flex cursor-pointer select-none items-center justify-between rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink-secondary"
-          >
-            <span>Incluir prontos para envio</span>
-            <input
-              type="checkbox"
-              checked={includeCvReady}
-              onChange={(e) => setIncludeCvReady(e.target.checked)}
-              className="h-3.5 w-3.5"
-            />
-          </label>
-
-          {/* Sort controls */}
-          <div className="flex items-center gap-1">
-            <Select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as JobSortBy)}
-              aria-label="Ordenar fila HITL"
-              className="min-w-0 flex-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2 py-1 text-xs text-ink-primary focus:border-accent focus:outline-none"
-            >
-              <option value="updated_at">Atualização</option>
-              <option value="ats_score">ATS Score</option>
-              <option value="match_score">Match Score</option>
-              <option value="title">Título (A–Z)</option>
-              <option value="source_platform">Plataforma</option>
-              <option value="created_at">Criação</option>
-            </Select>
-            <button
-              type="button"
-              onClick={() =>
-                setSortDir((prev) => (prev === "desc" ? "asc" : "desc"))
-              }
-              aria-label="Alternar direção da ordenação HITL"
-              title={sortDir === "desc" ? "Decrescente" : "Crescente"}
-              className="inline-flex items-center justify-center rounded-[var(--radius-control)] border border-hairline bg-canvas p-1.5 text-ink-secondary transition-colors hover:border-hairline-strong hover:text-ink-primary"
-            >
-              {sortDir === "desc" ? (
-                <ArrowDown className="h-3.5 w-3.5" />
-              ) : (
-                <ArrowUp className="h-3.5 w-3.5" />
-              )}
-            </button>
-          </div>
-
-          {/* PDF + Tag quick filters */}
-          <div className="flex items-center gap-1.5">
-            <Select
-              value={hasPdfFilter}
-              onChange={(e) => setHasPdfFilter(e.target.value as HasPdfFilter)}
-              aria-label="Filtrar fila HITL por PDF"
-              className="min-w-0 flex-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2 py-1 text-xs text-ink-primary focus:border-accent focus:outline-none"
-            >
-              <option value="all">PDF: Todos</option>
-              <option value="true">Com PDF</option>
-              <option value="false">Sem PDF</option>
-            </Select>
-            <button
-              type="button"
-              aria-pressed={tagFilter === "possible_duplicate"}
-              onClick={() =>
-                setTagFilter((prev) =>
-                  prev === "possible_duplicate" ? "all" : "possible_duplicate",
-                )
-              }
-              title="Filtrar apenas possíveis duplicatas"
-              className={`inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border px-2 py-1 text-xs font-medium transition-colors ${
-                tagFilter === "possible_duplicate"
-                  ? "border-status-warn/60 bg-status-warn/18 text-status-warn-fg"
-                  : "border-hairline bg-canvas text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
-              }`}
-            >
-              <AlertTriangle className="h-3 w-3" />
-              <span>Duplicatas</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="flex-1 overflow-y-auto">
-          {queueError && (
-            <div className="m-2.5 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 p-2.5 text-xs text-status-err-fg">
-              {queueError}
-            </div>
-          )}
-
-          {loadingQueue && queue.length === 0 ? (
-            <div className="flex h-36 items-center justify-center gap-2 text-xs text-ink-muted">
-              <Loader2 className="h-4 w-4 animate-spin" />
-              <span>Carregando fila...</span>
-            </div>
-          ) : queue.length === 0 ? (
-            <div className="flex h-48 flex-col items-center justify-center px-4 text-center">
-              <CheckCircle2 className="h-6 w-6 text-status-ok" />
-              <p className="mt-2 text-xs font-medium text-ink-primary">
-                Fila HITL zerada
-              </p>
-              <p className="mt-1 text-xs text-ink-muted">
-                {includeCvReady
-                  ? "Nenhuma vaga aguardando revisão ou pronta para envio."
-                  : "Ative 'Incluir prontos para envio' acima para revisar currículos prontos."}
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-hairline">
-              {queue.map((job) => {
-                const selected = job.id === selectedJobId;
-                return (
-                  <div
-                    key={job.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setSelectedJobId(job.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        setSelectedJobId(job.id);
-                      }
-                    }}
-                    className={`w-full cursor-pointer border-l-2 px-3.5 py-3 text-left transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
-                      selected
-                        ? "border-l-accent bg-surface-2"
-                        : "border-l-transparent bg-transparent hover:bg-surface-2/50"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-1.5">
-                      <span className="line-clamp-2 text-xs font-medium leading-snug text-ink-primary">
-                        {job.title || "Vaga sem título"}
-                      </span>
-                      <StatusBadge status={job.status} size="xs" showDot={false} />
-                    </div>
-                    <div className="mt-1 flex items-center gap-1 text-xs text-ink-secondary">
-                      <Building2 className="h-3 w-3 shrink-0 text-ink-muted" />
-                      <span className="editorial-byline truncate text-xs">
-                        {job.company || "Empresa não informada"}
-                      </span>
-                    </div>
-                    {job.hitl_reason && (
-                      <p className="mt-1.5 line-clamp-2 rounded-[var(--radius-control)] border border-status-warn/25 bg-status-warn/10 px-2 py-1 text-[0.6875rem] leading-snug text-status-warn-fg">
-                        {job.hitl_reason}
-                      </p>
-                    )}
-                    {job.possible_duplicate_of && (
-                      <div className="mt-1.5">
-                        <DuplicateBadge
-                          duplicate={job.possible_duplicate_of}
-                          size="xs"
-                          dismissing={Boolean(dismissingDuplicateIds[job.id])}
-                          onDismiss={() => void handleDismissDuplicate(job.id)}
-                        />
-                      </div>
-                    )}
-                    <div className="mt-2 flex items-center justify-between gap-2">
-                      <PlatformBadge platform={job.source_platform} />
-                      <div className="tabular-nums-mono flex items-center gap-2 text-[0.6875rem] text-ink-muted">
-                        {job.has_pdf && (
-                          <FileText className="h-3 w-3 text-accent" />
-                        )}
-                        {job.match_score !== null && (
-                          <span className="text-ink-secondary">
-                            M {job.match_score}
-                          </span>
-                        )}
-                        {job.ats_score !== null && (
-                          <span className="text-ink-secondary">
-                            ATS {job.ats_score}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </aside>
-
-      {/* Right workspace: Compact editorial action bar + resizable JD & PDF */}
+      {/* Right workspace: Compact header + unified blocker banner + JD/PDF split */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {!selectedJobId ? (
           <div className="flex h-full flex-col items-center justify-center p-6 text-center">
@@ -729,8 +730,20 @@ export function HitlReviewPage({
               Nenhuma vaga selecionada para revisão
             </p>
             <p className="mt-1 max-w-sm text-xs text-ink-muted">
-              Quando o agente encontrar uma pergunta sensível, CAPTCHA ou etapa que exija confirmação humana, a vaga aparecerá automaticamente aqui.
+              Quando o agente encontrar uma pergunta sensível, CAPTCHA ou etapa
+              que exija confirmação humana, a vaga aparecerá automaticamente
+              aqui.
             </p>
+            {queueCollapsed && (
+              <button
+                type="button"
+                onClick={() => setQueueCollapsed(false)}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-3 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-accent/50"
+              >
+                <PanelLeftOpen className="h-3.5 w-3.5" />
+                <span>Expandir fila</span>
+              </button>
+            )}
           </div>
         ) : loadingDetail && !detail ? (
           <div className="flex h-full items-center justify-center gap-2 text-xs text-ink-muted">
@@ -743,359 +756,73 @@ export function HitlReviewPage({
           </div>
         ) : detail ? (
           <>
-            {/* Top action bar (compact to maximize vertical JD/PDF space) */}
-            <div className="shrink-0 space-y-2.5 border-b border-hairline bg-surface-1/75 px-5 py-3">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <StatusBadge status={detail.status} size="xs" />
-                    <PlatformBadge platform={detail.source_platform} />
-                    {detail.possible_duplicate_of && (
-                      <DuplicateBadge
-                        duplicate={detail.possible_duplicate_of}
-                        size="xs"
-                        dismissing={Boolean(dismissingDuplicateIds[detail.id])}
-                        onDismiss={() => void handleDismissDuplicate(detail.id)}
-                      />
-                    )}
-                    {detail.match_score !== null && (
-                      <span className="tabular-nums-mono whitespace-nowrap text-xs text-ink-secondary">
-                        Match {detail.match_score}
-                      </span>
-                    )}
-                    {detail.ats_score !== null && (
-                      <span className="tabular-nums-mono whitespace-nowrap text-xs text-ink-secondary">
-                        · ATS {detail.ats_score}
-                      </span>
-                    )}
-                  </div>
-                  <h2 className="editorial-headline editorial-title-long mt-1 text-2xl text-ink-primary lg:text-[1.75rem]">
-                    {detail.title || "Vaga sem título"}{" "}
-                    <span className="editorial-byline text-[1.0625rem] lg:text-xl">
-                      — {detail.company || "Empresa não informada"}
-                    </span>
-                  </h2>
-                </div>
+            <HitlWorkspaceHeader
+              detail={detail}
+              hitlOrigin={hitlOrigin}
+              queueCollapsed={queueCollapsed}
+              onExpandQueue={() => setQueueCollapsed(false)}
+              currentIndex={currentIndex}
+              queueLength={queue.length}
+              onSelectPrev={handleSelectPrev}
+              onSelectNext={handleSelectNext}
+              workspaceMode={effectiveWorkspaceMode}
+              onWorkspaceModeChange={setWorkspaceMode}
+              busyAction={busyAction}
+              pipelineRunning={pipelineRunning}
+              reexportingPdf={reexportingPdf}
+              canReexportPdf={Boolean(tailoredResumeId)}
+              dismissingDuplicate={Boolean(dismissingDuplicateIds[detail.id])}
+              onDismissDuplicate={() => void handleDismissDuplicate(detail.id)}
+              onOpenChromium={(urlOverride) =>
+                void handleOpenChromium(urlOverride)
+              }
+              onConfirmApplied={(notes) =>
+                handleMarkStatus("APPLIED", "applied", notes)
+              }
+              onConfirmApprove={(notes) =>
+                handleMarkStatus("TRIAGED_IN", "approve", notes)
+              }
+              onConfirmDiscard={(notes) =>
+                handleMarkStatus("TRIAGED_OUT", "discard", notes)
+              }
+              onRetryHitl={() => void handleRetryHitl()}
+              onReexportPdf={() => void handleReexportPdf()}
+              onOpenPdfInChromium={() => void onLaunchBrowser(pdfUrl)}
+              onCopyJd={() => void handleCopyJd()}
+              onCopyPdfPath={() => void handleCopyPdfPath()}
+              copiedJd={copiedJd}
+              onOverlayOpenChange={setHeaderOverlayOpen}
+            />
 
-                {/* Primary HITL actions — clean domain verbs, enums/flags in title tooltips */}
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() => void handleOpenChromium()}
-                    title={
-                      detail.hitl_url && detail.hitl_url !== detail.canonical_url
-                        ? `Abre URL HITL: ${detail.hitl_url}`
-                        : `Abre vaga: ${detail.canonical_url}`
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] bg-ink-primary px-3 py-1.5 text-xs font-medium text-canvas transition-opacity hover:opacity-90 disabled:opacity-50"
-                  >
-                    {busyAction === "browser" ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Globe className="h-3.5 w-3.5" />
-                    )}
-                    <span>Abrir Chromium</span>
-                  </button>
-
-                  {detail.hitl_url &&
-                    detail.hitl_url !== detail.canonical_url && (
-                      <button
-                        type="button"
-                        disabled={busyAction !== null}
-                        onClick={() =>
-                          void handleOpenChromium(detail.canonical_url)
-                        }
-                        title={`Abre link original da vaga: ${detail.canonical_url}`}
-                        className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-accent/50 disabled:opacity-50"
-                      >
-                        <Globe className="h-3.5 w-3.5 text-ink-secondary" />
-                        <span>Link da vaga</span>
-                      </button>
-                    )}
-
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() => void handleMarkStatus("APPLIED", "applied")}
-                    title="Marcar vaga como APPLIED"
-                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-status-ok/40 bg-status-ok/14 px-2.5 py-1.5 text-xs font-medium text-status-ok-fg transition-colors hover:bg-status-ok/22 disabled:opacity-50"
-                  >
-                    {busyAction === "applied" ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                    )}
-                    <span>Confirmar envio</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={busyAction !== null || pipelineRunning}
-                    onClick={() => void handleRetryHitl()}
-                    title={
-                      pipelineRunning
-                        ? "Aguarde a execução atual do pipeline terminar"
-                        : "Executar apply --retry-hitl para esta vaga"
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-hairline-strong bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-primary transition-colors hover:border-accent/50 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {busyAction === "retry" ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <RotateCcw className="h-3.5 w-3.5 text-accent" />
-                    )}
-                    <span>Retentar agente</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() =>
-                      void handleMarkStatus("TRIAGED_OUT", "discard")
-                    }
-                    title="Mover vaga para TRIAGED_OUT"
-                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 px-2.5 py-1.5 text-xs font-medium text-status-err-fg transition-colors hover:bg-status-err/22 disabled:opacity-50"
-                  >
-                    {busyAction === "discard" ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <XCircle className="h-3.5 w-3.5" />
-                    )}
-                    <span>Descartar</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Compact HITL reason banner with line-clamp-2 + blocker chips */}
-              {parsedHitl.summary && (
-                <div className="rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn/10 px-3 py-2 text-xs text-status-warn-fg">
-                  <div className="flex items-start gap-2">
-                    <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warn" />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-start justify-between gap-2">
-                        <p
-                          className={`min-w-0 flex-1 whitespace-pre-wrap leading-relaxed ${
-                            !reasonExpanded && parsedHitl.isTruncatable
-                              ? "line-clamp-2"
-                              : ""
-                          }`}
-                        >
-                          <span className="font-medium text-status-warn-fg">
-                            Motivo HITL:{" "}
-                          </span>
-                          <span>{parsedHitl.summary}</span>
-                        </p>
-                        {parsedHitl.isTruncatable && (
-                          <button
-                            type="button"
-                            onClick={() => setReasonExpanded((v) => !v)}
-                            className="inline-flex shrink-0 items-center gap-0.5 rounded-[var(--radius-control)] border border-status-warn/35 bg-canvas/50 px-1.5 py-0.5 text-[0.6875rem] font-medium text-status-warn-fg transition-colors hover:bg-canvas"
-                          >
-                            {reasonExpanded ? (
-                              <>
-                                <span>Recolher</span>
-                                <ChevronUp className="h-3 w-3" />
-                              </>
-                            ) : (
-                              <>
-                                <span>Expandir</span>
-                                <ChevronDown className="h-3 w-3" />
-                              </>
-                            )}
-                          </button>
-                        )}
-                      </div>
-
-                      {parsedHitl.chips.length > 0 && (
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                          {parsedHitl.chips.map((chip) => (
-                            <span
-                              key={chip}
-                              className="tabular-nums-mono rounded-[var(--radius-control)] border border-status-warn/35 bg-canvas/70 px-1.5 py-0.5 text-[0.6875rem] font-medium text-status-warn-fg"
-                            >
-                              {chip}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {detail.last_error && (
-                <div className="flex items-start gap-2 rounded-[var(--radius-control)] border border-status-err/35 bg-status-err/12 px-3 py-1.5 text-xs text-status-err-fg">
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate font-mono text-xs">
-                    {detail.last_error}
-                  </span>
-                </div>
-              )}
-
-              {/* Notes input + workspace layout mode switcher */}
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Notas opcionais ao confirmar envio ou descartar..."
-                  className="min-w-[200px] flex-1 rounded-[var(--radius-control)] border border-hairline bg-canvas px-2.5 py-1 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none"
-                />
-
-                {feedback && (
-                  <span
-                    className={`text-xs font-medium ${
-                      feedback.kind === "ok"
-                        ? "text-status-ok"
-                        : "text-status-err"
-                    }`}
-                  >
-                    {feedback.text}
-                  </span>
-                )}
-
-                <div
-                  role="group"
-                  aria-label="Modo de visualização do workspace"
-                  className="ml-auto inline-flex shrink-0 items-center rounded-[var(--radius-control)] border border-hairline bg-canvas p-0.5 text-xs"
-                >
-                  {(
-                    [
-                      { id: "split", label: "Lado a lado", icon: Columns2 },
-                      { id: "jd", label: "JD / Triagem", icon: null },
-                      { id: "pdf", label: "Currículo PDF", icon: null },
-                    ] as const
-                  ).map((mode) => {
-                    const active = workspaceMode === mode.id;
-                    const Icon = mode.icon;
-                    return (
-                      <button
-                        key={mode.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => setWorkspaceMode(mode.id)}
-                        className={`inline-flex items-center gap-1 rounded-[var(--radius-control)] px-2 py-0.5 font-medium transition-colors ${
-                          active
-                            ? "bg-surface-2 text-ink-primary"
-                            : "text-ink-muted hover:text-ink-primary"
-                        }`}
-                      >
-                        {Icon && <Icon className="h-3 w-3" />}
-                        <span>{mode.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
+            <HitlBlockerBanner
+              parsedHitl={parsedHitl}
+              lastError={detail.last_error}
+              expanded={reasonExpanded}
+              onToggleExpanded={() => setReasonExpanded((v) => !v)}
+            />
 
             {/* Resizable split or single-pane workspace: JD + Triage | PDF Preview */}
             <div
               ref={splitContainerRef}
               className="flex min-h-0 flex-1 overflow-hidden"
             >
-              {/* Left pane: JD + Triage reasoning + Missing requirements */}
               {showJdPane && (
-                <div
+                <HitlJdPane
+                  detail={detail}
+                  copiedJd={copiedJd}
+                  onCopyJd={() => void handleCopyJd()}
                   style={
-                    workspaceMode === "split"
+                    effectiveWorkspaceMode === "split"
                       ? { width: `${splitPct}%` }
                       : undefined
                   }
-                  className={`flex min-h-0 min-w-0 flex-col overflow-hidden bg-canvas ${
-                    workspaceMode === "split" ? "shrink-0" : "flex-1"
-                  }`}
-                >
-                  <div className="flex shrink-0 items-center justify-between border-b border-hairline bg-surface-1/60 px-4 py-2">
-                    <span className="text-xs font-medium text-ink-primary">
-                      Descrição da Vaga &amp; Triagem
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      {detail.raw_jd && (
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyJd()}
-                          className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[0.6875rem] text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
-                        >
-                          {copiedJd ? (
-                            <>
-                              <Check className="h-3 w-3 text-status-ok" />
-                              <span>Copiado</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3 w-3" />
-                              <span>Copiar JD</span>
-                            </>
-                          )}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void onLaunchBrowser(
-                            detail.hitl_url || detail.canonical_url,
-                          )
-                        }
-                        className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[0.6875rem] text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
-                      >
-                        <Globe className="h-3 w-3" />
-                        <span>Chromium</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="flex-1 space-y-5 overflow-y-auto p-5">
-                    {detail.triage_reasoning && (
-                      <div className="border-b border-hairline pb-4">
-                        <h3 className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
-                          Raciocínio da Triagem
-                        </h3>
-                        <p className="editorial-prose mt-2 whitespace-pre-wrap text-sm text-ink-primary">
-                          {detail.triage_reasoning}
-                        </p>
-                      </div>
-                    )}
-
-                    {detail.missing_requirements.length > 0 && (
-                      <div className="border-b border-hairline pb-4">
-                        <h3 className="text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
-                          Requisitos Ausentes ({detail.missing_requirements.length})
-                        </h3>
-                        <div className="mt-2 flex flex-wrap gap-1.5">
-                          {detail.missing_requirements.map((req, idx) => (
-                            <span
-                              key={`${req}-${idx}`}
-                              className="rounded-[var(--radius-control)] border border-status-warn/30 bg-status-warn/12 px-2 py-0.5 text-xs text-status-warn-fg"
-                            >
-                              {req}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    <div>
-                      <h3 className="mb-2 text-[0.6875rem] font-medium uppercase tracking-wider text-ink-muted">
-                        Job Description ({detail.raw_jd_length} chars)
-                      </h3>
-                      {detail.raw_jd ? (
-                        <div className="editorial-prose whitespace-pre-wrap text-sm text-ink-primary">
-                          {detail.raw_jd}
-                        </div>
-                      ) : (
-                        <div className="rounded-[var(--radius-control)] border border-dashed border-hairline bg-surface-1/40 p-4 text-center text-xs text-ink-muted">
-                          JD indisponível para esta vaga.
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
+                  className={
+                    effectiveWorkspaceMode === "split" ? "shrink-0" : "flex-1"
+                  }
+                />
               )}
 
-              {/* Resizable divider handle (split mode only) */}
-              {workspaceMode === "split" && (
+              {hasPdf && effectiveWorkspaceMode === "split" && (
                 <div
                   role="separator"
                   aria-orientation="vertical"
@@ -1135,80 +862,14 @@ export function HitlReviewPage({
                 </div>
               )}
 
-              {/* Right pane: Embedded PDF preview */}
               {showPdfPane && (
-                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-1/30">
-                  <div className="flex shrink-0 items-center justify-between border-b border-hairline bg-surface-1/60 px-4 py-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <FileText className="h-3.5 w-3.5 shrink-0 text-accent" />
-                      <span className="truncate text-xs font-medium text-ink-primary">
-                        Preview do Currículo (PDF)
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {tailoredResumeId && (
-                        <button
-                          type="button"
-                          disabled={reexportingPdf}
-                          onClick={() => void handleReexportPdf()}
-                          title="Baixa novamente o PDF oficial do Resume-Matcher sem re-executar o LLM"
-                          className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[0.6875rem] text-ink-secondary hover:border-accent/50 hover:text-ink-primary disabled:opacity-50"
-                        >
-                          <RefreshCw
-                            className={`h-3 w-3 text-accent ${reexportingPdf ? "animate-spin" : ""}`}
-                          />
-                          <span>
-                            {reexportingPdf ? "Re-exportando..." : "Re-exportar PDF"}
-                          </span>
-                        </button>
-                      )}
-                      {detail.has_pdf && (
-                        <button
-                          type="button"
-                          onClick={() => void onLaunchBrowser(pdfUrl)}
-                          className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-hairline bg-surface-2 px-2 py-0.5 text-[0.6875rem] text-ink-secondary hover:border-hairline-strong hover:text-ink-primary"
-                        >
-                          <Globe className="h-3 w-3" />
-                          <span>PDF no Chromium</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {detail.has_pdf ? (
-                    <div className="relative flex min-h-0 flex-1 flex-col bg-canvas">
-                      <PdfViewer
-                        key={detail.id}
-                        url={pdfUrl}
-                        className="min-h-0 flex-1"
-                        fill
-                      />
-                      <div className="flex shrink-0 items-center justify-between border-t border-hairline bg-surface-1 px-3.5 py-1.5 text-[0.6875rem] text-ink-muted">
-                        <span className="truncate font-mono">
-                          {detail.pdf_path ?? `curriculo_${detail.id}.pdf`}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => void onLaunchBrowser(pdfUrl)}
-                          className="shrink-0 text-accent hover:underline"
-                        >
-                          Abrir no Navegador
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
-                      <FileText className="h-7 w-7 text-ink-muted" />
-                      <p className="mt-2 text-xs font-medium text-ink-secondary">
-                        Nenhum PDF gerado para esta vaga
-                      </p>
-                      <p className="mt-1 max-w-xs text-xs text-ink-muted">
-                        Execute a etapa <code className="text-ink-primary">build-cv</code>{" "}
-                        para gerar o currículo adaptado antes de aplicar.
-                      </p>
-                    </div>
-                  )}
-                </div>
+                <HitlPdfPane
+                  detail={detail}
+                  pdfUrl={pdfUrl}
+                  canReexportPdf={Boolean(tailoredResumeId)}
+                  reexportingPdf={reexportingPdf}
+                  onReexportPdf={() => void handleReexportPdf()}
+                />
               )}
             </div>
           </>

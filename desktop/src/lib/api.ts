@@ -13,25 +13,47 @@ import type {
   CreateManualJobResponse,
   DismissDuplicateResponse,
   EditableSettingsPatch,
+  ExtractProfileRequest,
+  ExtractProfileResponse,
   FormQuestionListQuery,
   FormQuestionListResponse,
   FormQuestionRecord,
+  FxRateResponse,
   HealthResponse,
+  JobCareerKitResponse,
   JobDetail,
   JobListQuery,
   JobListResponse,
   LlmUsageEventsResponse,
+  MasterResumeDeleteResponse,
+  MasterResumeExtractRequest,
+  MasterResumeExtractResponse,
+  MasterResumeIngestResponse,
+  MasterResumePasteRequest,
+  MasterResumePreviewHtmlResponse,
+  MasterResumePreviewRequest,
+  MasterResumeSlot,
+  MasterResumeSlotId,
+  MasterResumeTranslateRequest,
+  MasterResumeTranslateResponse,
+  MasterResumeUpdateRequest,
+  MasterResumeUpdateResponse,
+  MasterResumesListResponse,
+  OnboardingModelTask,
   OpenRouterCreditsResponse,
   PipelineCancelResponse,
   PipelineRunRequest,
   PipelineStatusResponse,
   PlatformsResponse,
   PublicSettings,
+  RecommendedModelsResponse,
   ReexportJobPdfResponse,
   RestartServiceResponse,
   ServicesHealth,
   SessionDetailResponse,
   SessionListResponse,
+  SessionLogsQuery,
+  SessionLogsResponse,
   StartServiceResponse,
   StopServiceResponse,
   SummaryResponse,
@@ -375,7 +397,7 @@ export function listSessions(
 
 export function getSessionDetail(
   sessionId: string,
-  options: { limit?: number; offset?: number } = {},
+  options: SessionLogsQuery = {},
   signal?: AbortSignal,
 ): Promise<SessionDetailResponse> {
   return apiRequest<SessionDetailResponse>(
@@ -384,6 +406,33 @@ export function getSessionDetail(
     {
       limit: options.limit,
       offset: options.offset,
+      level: options.level && options.level !== "ALL" ? options.level : undefined,
+      q: options.q?.trim() || undefined,
+      hide_transport_noise:
+        options.hide_transport_noise !== undefined
+          ? options.hide_transport_noise
+          : undefined,
+    },
+  );
+}
+
+export function getSessionLogs(
+  sessionId: string,
+  options: SessionLogsQuery = {},
+  signal?: AbortSignal,
+): Promise<SessionLogsResponse> {
+  return apiRequest<SessionLogsResponse>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/logs`,
+    { signal },
+    {
+      limit: options.limit,
+      offset: options.offset,
+      level: options.level && options.level !== "ALL" ? options.level : undefined,
+      q: options.q?.trim() || undefined,
+      hide_transport_noise:
+        options.hide_transport_noise !== undefined
+          ? options.hide_transport_noise
+          : undefined,
     },
   );
 }
@@ -416,6 +465,221 @@ export function saveProfile(
     body: profile,
     signal,
   });
+}
+
+// ---------------------------------------------------------------------------
+// Master Resumes (FUT-2 — Slots PT-BR e EN)
+// ---------------------------------------------------------------------------
+
+export function getRecommendedModels(
+  task: OnboardingModelTask = "resume_extraction",
+  signal?: AbortSignal,
+): Promise<RecommendedModelsResponse> {
+  return apiRequest<RecommendedModelsResponse>(
+    "/api/onboarding/recommended-models",
+    { signal },
+    { task },
+  );
+}
+
+export async function extractOnboardingProfile(
+  payload: ExtractProfileRequest,
+  signal?: AbortSignal,
+): Promise<ExtractProfileResponse> {
+  const form = new FormData();
+  if (payload.master_slot) {
+    form.append("master_slot", payload.master_slot);
+  }
+  if (payload.resume_file) {
+    form.append("resume_file", payload.resume_file, payload.resume_file.name);
+  }
+  if (payload.resume_text && payload.resume_text.trim()) {
+    form.append("resume_text", payload.resume_text);
+  }
+  for (const file of payload.context_files ?? []) {
+    form.append("context_files", file, file.name);
+  }
+  if (payload.context_text && payload.context_text.trim()) {
+    form.append("context_text", payload.context_text);
+  }
+  if (payload.model && payload.model.trim()) {
+    form.append("model", payload.model.trim());
+  }
+
+  const response = await fetch(buildUrl("/api/onboarding/extract-profile"), {
+    method: "POST",
+    body: form,
+    signal,
+  });
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  return (await response.json()) as ExtractProfileResponse;
+}
+
+export function listMasterResumes(
+  signal?: AbortSignal,
+): Promise<MasterResumesListResponse> {
+  return apiRequest<MasterResumesListResponse>("/api/master-resumes", {
+    signal,
+  });
+}
+
+export function getMasterResume(
+  slot: MasterResumeSlotId,
+  signal?: AbortSignal,
+): Promise<MasterResumeSlot> {
+  return apiRequest<MasterResumeSlot>(
+    `/api/master-resumes/${encodeURIComponent(slot)}`,
+    { signal },
+  );
+}
+
+export async function uploadMasterResume(
+  slot: MasterResumeSlotId,
+  file: File,
+  options: { title?: string; signal?: AbortSignal } = {},
+): Promise<MasterResumeIngestResponse> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  if (options.title && options.title.trim()) {
+    form.append("title", options.title.trim());
+  }
+  const response = await fetch(
+    buildUrl(`/api/master-resumes/${encodeURIComponent(slot)}/upload`),
+    {
+      method: "POST",
+      body: form,
+      signal: options.signal,
+    },
+  );
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  return (await response.json()) as MasterResumeIngestResponse;
+}
+
+export function pasteMasterResume(
+  slot: MasterResumeSlotId,
+  payload: MasterResumePasteRequest,
+  signal?: AbortSignal,
+): Promise<MasterResumeIngestResponse> {
+  return apiRequest<MasterResumeIngestResponse>(
+    `/api/master-resumes/${encodeURIComponent(slot)}/paste`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export function extractMasterResume(
+  slot: MasterResumeSlotId,
+  payload: MasterResumeExtractRequest = {},
+  signal?: AbortSignal,
+): Promise<MasterResumeExtractResponse> {
+  return apiRequest<MasterResumeExtractResponse>(
+    `/api/master-resumes/${encodeURIComponent(slot)}/extract`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export function translateMasterResume(
+  slot: MasterResumeSlotId,
+  payload: MasterResumeTranslateRequest = {},
+  signal?: AbortSignal,
+): Promise<MasterResumeTranslateResponse> {
+  return apiRequest<MasterResumeTranslateResponse>(
+    `/api/master-resumes/${encodeURIComponent(slot)}/translate`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export function deleteMasterResume(
+  slot: MasterResumeSlotId,
+  signal?: AbortSignal,
+): Promise<MasterResumeDeleteResponse> {
+  return apiRequest<MasterResumeDeleteResponse>(
+    `/api/master-resumes/${encodeURIComponent(slot)}`,
+    {
+      method: "DELETE",
+      signal,
+    },
+  );
+}
+
+export function updateMasterResume(
+  slot: MasterResumeSlotId,
+  payload: MasterResumeUpdateRequest,
+  signal?: AbortSignal,
+): Promise<MasterResumeUpdateResponse> {
+  return apiRequest<MasterResumeUpdateResponse>(
+    `/api/master-resumes/${encodeURIComponent(slot)}`,
+    {
+      method: "PUT",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export function previewMasterResumeHtml(
+  slot: MasterResumeSlotId,
+  payload: MasterResumePreviewRequest = {},
+  signal?: AbortSignal,
+): Promise<MasterResumePreviewHtmlResponse> {
+  return apiRequest<MasterResumePreviewHtmlResponse>(
+    `/api/master-resumes/${encodeURIComponent(slot)}/preview-html`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export async function previewMasterResumePdf(
+  slot: MasterResumeSlotId,
+  payload: MasterResumePreviewRequest = {},
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  const response = await fetch(
+    buildUrl(`/api/master-resumes/${encodeURIComponent(slot)}/preview-pdf`),
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/pdf",
+      },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+      signal,
+    },
+  );
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  const buffer = await response.arrayBuffer();
+  return new Uint8Array(buffer);
+}
+
+export function getMasterResumePdfUrl(
+  slot: MasterResumeSlotId,
+  cacheBust?: string | number,
+): string {
+  return buildUrl(
+    `/api/master-resumes/${encodeURIComponent(slot)}/pdf`,
+    cacheBust !== undefined ? { v: String(cacheBust) } : undefined,
+  );
 }
 
 export function getSettings(signal?: AbortSignal): Promise<PublicSettings> {
@@ -637,6 +901,100 @@ export function getOpenRouterCredits(
   });
 }
 
+export function getFxRate(signal?: AbortSignal): Promise<FxRateResponse> {
+  return apiRequest<FxRateResponse>("/api/costs/fx-rate", {
+    signal,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Cover Letter & Interview Prep (FUT-5)
+// ---------------------------------------------------------------------------
+
+export function getJobCareerKit(
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<JobCareerKitResponse> {
+  return apiRequest<JobCareerKitResponse>(
+    `/api/jobs/${encodeURIComponent(jobId)}/career-kit`,
+    { signal },
+  );
+}
+
+export function generateJobCoverLetter(
+  jobId: string,
+  body: {
+    model?: string;
+    language?: "pt" | "en";
+    custom_instructions?: string;
+  } = {},
+): Promise<JobCareerKitResponse> {
+  return apiRequest<JobCareerKitResponse>(
+    `/api/jobs/${encodeURIComponent(jobId)}/cover-letter/generate`,
+    {
+      method: "POST",
+      body,
+    },
+  );
+}
+
+export function saveJobCoverLetter(
+  jobId: string,
+  coverLetter: string,
+): Promise<JobCareerKitResponse> {
+  return apiRequest<JobCareerKitResponse>(
+    `/api/jobs/${encodeURIComponent(jobId)}/cover-letter`,
+    {
+      method: "PUT",
+      body: { cover_letter: coverLetter },
+    },
+  );
+}
+
+export async function exportJobCoverLetterPdf(
+  jobId: string,
+  coverLetter?: string,
+): Promise<Uint8Array> {
+  const res = await fetch(
+    buildUrl(`/api/jobs/${encodeURIComponent(jobId)}/cover-letter/pdf`),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        coverLetter !== undefined ? { cover_letter: coverLetter } : {},
+      ),
+    },
+  );
+  if (!res.ok) {
+    let message = `Falha ao exportar PDF (${res.status})`;
+    try {
+      const errData = (await res.json()) as { error?: string };
+      if (errData?.error) message = errData.error;
+    } catch {
+      // ignore non-json error body
+    }
+    throw new ApiError(message, res.status);
+  }
+  const buf = await res.arrayBuffer();
+  return new Uint8Array(buf);
+}
+
+export function generateJobInterviewPrep(
+  jobId: string,
+  body: {
+    model?: string;
+    language?: "pt" | "en";
+  } = {},
+): Promise<JobCareerKitResponse> {
+  return apiRequest<JobCareerKitResponse>(
+    `/api/jobs/${encodeURIComponent(jobId)}/interview-prep/generate`,
+    {
+      method: "POST",
+      body,
+    },
+  );
+}
+
 export const api = {
   baseUrl: API_BASE_URL,
   getHealth,
@@ -652,14 +1010,33 @@ export const api = {
   getJobPdfUrl,
   fetchJobPdfBlob,
   reexportJobPdf,
+  getJobCareerKit,
+  generateJobCoverLetter,
+  saveJobCoverLetter,
+  exportJobCoverLetterPdf,
+  generateJobInterviewPrep,
   getPipelineStatus,
   runPipelineStep,
   cancelPipeline,
   listSessions,
   getSessionDetail,
+  getSessionLogs,
   getSessionArtifact,
   getProfile,
   saveProfile,
+  getRecommendedModels,
+  extractOnboardingProfile,
+  listMasterResumes,
+  getMasterResume,
+  uploadMasterResume,
+  pasteMasterResume,
+  extractMasterResume,
+  translateMasterResume,
+  updateMasterResume,
+  previewMasterResumeHtml,
+  previewMasterResumePdf,
+  getMasterResumePdfUrl,
+  deleteMasterResume,
   getSettings,
   patchSettings,
   getAccountsStatus,
@@ -676,4 +1053,5 @@ export const api = {
   listCostEvents,
   backfillCosts,
   getOpenRouterCredits,
+  getFxRate,
 } as const;
