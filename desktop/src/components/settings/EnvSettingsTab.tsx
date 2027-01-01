@@ -15,7 +15,6 @@ import {
   Save,
   Search,
   SlidersHorizontal,
-  Terminal,
   X,
 } from "lucide-react";
 import { Select } from "../Select";
@@ -39,7 +38,6 @@ import type { PublicSettings } from "@/lib/types";
 const SECTION_ICON: Record<EnvSectionId, typeof Cpu> = {
   llm_providers: Cpu,
   triage_limits: SlidersHorizontal,
-  cli_binaries: Terminal,
   browser_apply: Chrome,
   gmail_ingestion: Mail,
   resume_system: FileText,
@@ -671,7 +669,7 @@ export function EnvSettingsTab({
                 <p className="mt-1 text-xs text-ink-muted">
                   Tente buscar por outro termo em português ou pelo nome exato
                   da variável (ex.: <code>TRIAGE_MODEL</code>,{" "}
-                  <code>GMAIL_QUERY</code>, <code>AGY_CLI_BIN</code>).
+                  <code>GMAIL_QUERY</code>, <code>BROWSER_CDP_URL</code>).
                 </p>
                 <button
                   type="button"

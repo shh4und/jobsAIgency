@@ -7,7 +7,6 @@ import type {
   PdfEngineMode,
   PublicSettings,
   ResumeMatcherPromptId,
-  StageLlmProviderOverride,
 } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -17,23 +16,6 @@ import type {
 export interface EnvFormDraft {
   OPENROUTER_BASE_URL: string;
   LLM_PROVIDER: LlmProviderId;
-  TRIAGE_PROVIDER: StageLlmProviderOverride;
-  TAILORING_PROVIDER: StageLlmProviderOverride;
-  MASTER_CV_PROVIDER: StageLlmProviderOverride;
-  ONBOARDING_PROVIDER: StageLlmProviderOverride;
-  CAREER_KIT_PROVIDER: StageLlmProviderOverride;
-  APPLY_PROVIDER: StageLlmProviderOverride;
-  CLI_LLM_CONCURRENCY: string;
-  CLI_TRIAGE_CONCURRENCY: string;
-  CLI_LLM_TIMEOUT_SECONDS: string;
-  AGY_CLI_BIN: string;
-  CLAUDE_CLI_BIN: string;
-  CODEX_CLI_BIN: string;
-  OPENCODE_CLI_BIN: string;
-  AGY_CLI_MODEL: string;
-  CLAUDE_CLI_MODEL: string;
-  CODEX_CLI_MODEL: string;
-  OPENCODE_CLI_MODEL: string;
   TRIAGE_MODEL: string;
   BROWSER_AGENT_MODEL: string;
   BROWSER_AGENT_MODE: string;
@@ -66,7 +48,6 @@ export type EnvFieldKey = keyof EnvFormDraft | "OPENROUTER_API_KEY";
 
 export type EnvSectionId =
   | "llm_providers"
-  | "cli_binaries"
   | "triage_limits"
   | "browser_apply"
   | "gmail_ingestion"
@@ -105,9 +86,6 @@ export interface EnvSectionMeta {
 // ---------------------------------------------------------------------------
 
 export const NUMERIC_ENV_KEYS = new Set<keyof EnvFormDraft>([
-  "CLI_LLM_CONCURRENCY",
-  "CLI_TRIAGE_CONCURRENCY",
-  "CLI_LLM_TIMEOUT_SECONDS",
   "TRIAGE_CONCURRENCY",
   "TRIAGE_MIN_SCORE",
   "TRIAGE_MAX_REQUIRED_YEARS",
@@ -122,39 +100,10 @@ export const NUMERIC_ENV_KEYS = new Set<keyof EnvFormDraft>([
 export const LLM_PROVIDER_OPTIONS: ReadonlyArray<{
   value: LlmProviderId;
   label: string;
-}> = [
-  { value: "openrouter", label: "OpenRouter API (padrão)" },
-  { value: "agy_cli", label: "Antigravity CLI (agy — sem custo de API)" },
-  { value: "claude_cli", label: "Claude Code CLI (claude — sem custo de API)" },
-  { value: "codex_cli", label: "Codex CLI (codex — sem custo de API)" },
-  { value: "opencode_cli", label: "OpenCode CLI (opencode — sem custo de API)" },
-];
-
-const STAGE_OVERRIDE_OPTIONS: ReadonlyArray<EnvFieldOption> = [
-  { value: "", label: "Herdar provedor padrão global" },
-  ...LLM_PROVIDER_OPTIONS,
-];
-
-export const STAGE_PROVIDER_LABEL: Record<string, string> = {
-  triage: "Triagem",
-  "build-cv": "Build CV",
-  "master-cv": "Master CV",
-  "onboarding-profile": "Onboarding Perfil",
-  "onboarding-questions": "Onboarding Q&A",
-  "cover-letter": "Cover Letter",
-  "interview-prep": "Interview Prep",
-  apply: "Apply (Navegador)",
-};
-
-export const CLI_PROVIDER_BIN_KEY: Record<string, EnvFieldKey> = {
-  agy_cli: "AGY_CLI_BIN",
-  claude_cli: "CLAUDE_CLI_BIN",
-  codex_cli: "CODEX_CLI_BIN",
-  opencode_cli: "OPENCODE_CLI_BIN",
-};
+}> = [{ value: "openrouter", label: "OpenRouter API (padrão)" }];
 
 // ---------------------------------------------------------------------------
-// Sections & Field Definitions (45 editable .env fields)
+// Sections & Field Definitions (28 editable .env fields)
 // ---------------------------------------------------------------------------
 
 export const ENV_SECTIONS: ReadonlyArray<EnvSectionMeta> = [
@@ -162,7 +111,7 @@ export const ENV_SECTIONS: ReadonlyArray<EnvSectionMeta> = [
     id: "llm_providers",
     title: "Modelos & Provedores LLM",
     subtitle:
-      "Chave da API OpenRouter, provedor global, roteamento por etapa e modelos de IA.",
+      "Chave da API OpenRouter, provedor padrão e modelos de IA por etapa.",
     defaultOpen: true,
   },
   {
@@ -171,13 +120,6 @@ export const ENV_SECTIONS: ReadonlyArray<EnvSectionMeta> = [
     subtitle:
       "Notas de corte, teto diário de candidaturas e pré-triagem rápida TypeSafe Jev.",
     defaultOpen: true,
-  },
-  {
-    id: "cli_binaries",
-    title: "CLIs Locais & Binários",
-    subtitle:
-      "Concorrência, tempo limite, caminhos de executáveis e modelos opcionais dos CLIs locais.",
-    defaultOpen: false,
   },
   {
     id: "browser_apply",
@@ -209,7 +151,7 @@ export const ENV_FIELDS: ReadonlyArray<EnvFieldMeta> = [
     section: "llm_providers",
     label: "Chave da API OpenRouter",
     description:
-      "Por segurança, a chave atual nunca é reenviada. Preencha apenas para substituir a chave salva; opcional no modo 100% CLI.",
+      "Por segurança, a chave atual nunca é reenviada. Preencha apenas para substituir a chave salva.",
     type: "secret",
     colSpan2: true,
     placeholder: "sk-or-v1-...",
@@ -218,12 +160,12 @@ export const ENV_FIELDS: ReadonlyArray<EnvFieldMeta> = [
   {
     key: "LLM_PROVIDER",
     section: "llm_providers",
-    label: "Provedor LLM padrão global",
+    label: "Provedor LLM padrão",
     description:
-      "Selecione um CLI local para operar em modo 100% CLI sem precisar de chave OpenRouter.",
+      "Provedor ativo para chamadas de inteligência artificial do pipeline.",
     type: "select",
     options: LLM_PROVIDER_OPTIONS,
-    keywords: ["provider", "provedor", "cli", "openrouter", "global"],
+    keywords: ["provider", "provedor", "openrouter", "global"],
   },
   {
     key: "TRIAGE_MODEL",
@@ -257,64 +199,6 @@ export const ENV_FIELDS: ReadonlyArray<EnvFieldMeta> = [
     monoInput: true,
     placeholder: "mistralai/mistral-5-flash",
     keywords: ["browser", "apply", "agente", "visao", "navegador"],
-  },
-  {
-    key: "TRIAGE_PROVIDER",
-    section: "llm_providers",
-    label: "Provedor específico da triagem",
-    description: "Sobrescreve o provedor global apenas na etapa de triagem.",
-    type: "select",
-    options: STAGE_OVERRIDE_OPTIONS,
-    keywords: ["override", "triagem", "provedor", "cli"],
-  },
-  {
-    key: "TAILORING_PROVIDER",
-    section: "llm_providers",
-    label: "Provedor específico do Build CV",
-    description: "Sobrescreve o provedor global apenas na adaptação de currículos.",
-    type: "select",
-    options: STAGE_OVERRIDE_OPTIONS,
-    keywords: ["override", "build-cv", "curriculo", "provedor"],
-  },
-  {
-    key: "MASTER_CV_PROVIDER",
-    section: "llm_providers",
-    label: "Provedor do currículo master",
-    description:
-      "Sobrescreve o provedor global na extração e atualização de currículos master.",
-    type: "select",
-    options: STAGE_OVERRIDE_OPTIONS,
-    keywords: ["override", "master", "curriculo", "provedor"],
-  },
-  {
-    key: "ONBOARDING_PROVIDER",
-    section: "llm_providers",
-    label: "Provedor do onboarding de perfil",
-    description:
-      "Sobrescreve o provedor global na geração assistida de perfil e perguntas Q&A.",
-    type: "select",
-    options: STAGE_OVERRIDE_OPTIONS,
-    keywords: ["override", "onboarding", "perfil", "provedor"],
-  },
-  {
-    key: "CAREER_KIT_PROVIDER",
-    section: "llm_providers",
-    label: "Provedor do kit de carreira",
-    description:
-      "Sobrescreve o provedor global para geração de Cover Letter e Interview Prep.",
-    type: "select",
-    options: STAGE_OVERRIDE_OPTIONS,
-    keywords: ["override", "cover letter", "entrevista", "career kit"],
-  },
-  {
-    key: "APPLY_PROVIDER",
-    section: "llm_providers",
-    label: "Provedor específico do Apply (navegador)",
-    description:
-      "Sobrescreve o provedor global na etapa de candidaturas automatizadas (browser-use). Suporta CLIs locais com sessão stream-json persistente e todos os guardrails.",
-    type: "select",
-    options: STAGE_OVERRIDE_OPTIONS,
-    keywords: ["override", "apply", "navegador", "browser-use", "candidatura", "cli"],
   },
   {
     key: "OPENROUTER_BASE_URL",
@@ -442,133 +326,7 @@ export const ENV_FIELDS: ReadonlyArray<EnvFieldMeta> = [
     keywords: ["jev", "concorrencia", "paralelismo"],
   },
 
-  // ---- 3. CLIs Locais & Binários (recolhida por padrão) ----
-  {
-    key: "CLI_TRIAGE_CONCURRENCY",
-    section: "cli_binaries",
-    label: "Concorrência CLI na triagem (1–4)",
-    description:
-      "Limite conservador de chamadas simultâneas de triagem em provedores CLI.",
-    type: "number",
-    min: 1,
-    max: 4,
-    step: 1,
-    keywords: ["cli", "triagem", "concorrencia", "paralelismo"],
-  },
-  {
-    key: "CLI_LLM_CONCURRENCY",
-    section: "cli_binaries",
-    label: "Concorrência geral dos CLIs (1–8)",
-    description:
-      "Limite máximo de subprocessos CLI ativos simultaneamente nas demais etapas.",
-    type: "number",
-    min: 1,
-    max: 8,
-    step: 1,
-    keywords: ["cli", "concorrencia", "processos"],
-  },
-  {
-    key: "CLI_LLM_TIMEOUT_SECONDS",
-    section: "cli_binaries",
-    label: "Tempo limite por chamada CLI (segundos)",
-    description:
-      "Tempo máximo de espera por resposta antes de encerrar um comando CLI.",
-    type: "number",
-    min: 10,
-    max: 900,
-    step: 10,
-    keywords: ["cli", "timeout", "tempo limite"],
-  },
-  {
-    key: "AGY_CLI_BIN",
-    section: "cli_binaries",
-    label: "Caminho do binário Antigravity CLI",
-    description:
-      "Caminho explícito para o executável agy. Deixe vazio para detecção automática no PATH.",
-    type: "text",
-    monoInput: true,
-    placeholder: "/home/usuario/.local/bin/agy",
-    keywords: ["agy", "antigravity", "binario", "executavel", "caminho", "cli"],
-  },
-  {
-    key: "CLAUDE_CLI_BIN",
-    section: "cli_binaries",
-    label: "Caminho do binário Claude Code CLI",
-    description:
-      "Caminho explícito para o executável claude. Deixe vazio para detecção automática no PATH.",
-    type: "text",
-    monoInput: true,
-    placeholder: "/usr/local/bin/claude",
-    keywords: ["claude", "binario", "executavel", "caminho", "cli"],
-  },
-  {
-    key: "CODEX_CLI_BIN",
-    section: "cli_binaries",
-    label: "Caminho do binário Codex CLI",
-    description:
-      "Caminho explícito para o executável codex. Deixe vazio para detecção automática no PATH.",
-    type: "text",
-    monoInput: true,
-    placeholder: "/usr/local/bin/codex",
-    keywords: ["codex", "binario", "executavel", "caminho", "cli"],
-  },
-  {
-    key: "OPENCODE_CLI_BIN",
-    section: "cli_binaries",
-    label: "Caminho do binário OpenCode CLI",
-    description:
-      "Caminho explícito para o executável opencode. Deixe vazio para detecção automática no PATH.",
-    type: "text",
-    monoInput: true,
-    placeholder: "/usr/local/bin/opencode",
-    keywords: ["opencode", "binario", "executavel", "caminho", "cli"],
-  },
-  {
-    key: "AGY_CLI_MODEL",
-    section: "cli_binaries",
-    label: "Modelo opcional do Antigravity CLI",
-    description:
-      "Modelo específico passado ao agy (deixe vazio para usar o padrão do CLI).",
-    type: "text",
-    monoInput: true,
-    placeholder: "padrão do agy",
-    keywords: ["agy", "antigravity", "modelo", "cli"],
-  },
-  {
-    key: "CLAUDE_CLI_MODEL",
-    section: "cli_binaries",
-    label: "Modelo opcional do Claude Code CLI",
-    description:
-      "Modelo específico passado ao claude (ex.: sonnet, haiku ou vazio para padrão).",
-    type: "text",
-    monoInput: true,
-    placeholder: "sonnet / haiku / padrão",
-    keywords: ["claude", "modelo", "haiku", "sonnet", "cli"],
-  },
-  {
-    key: "CODEX_CLI_MODEL",
-    section: "cli_binaries",
-    label: "Modelo opcional do Codex CLI",
-    description:
-      "Modelo específico passado ao codex (deixe vazio para usar o padrão do CLI).",
-    type: "text",
-    monoInput: true,
-    placeholder: "padrão do codex",
-    keywords: ["codex", "modelo", "cli"],
-  },
-  {
-    key: "OPENCODE_CLI_MODEL",
-    section: "cli_binaries",
-    label: "Modelo opcional do OpenCode CLI",
-    description:
-      "Modelo no formato provider/model passado ao opencode.",
-    type: "text",
-    monoInput: true,
-    placeholder: "provider/model",
-    keywords: ["opencode", "modelo", "cli"],
-  },
-
-  // ---- 4. Navegador & Automação Apply ----
+  // ---- 3. Navegador & Automação Apply ----
   {
     key: "CHROMIUM_USER_DATA_DIR",
     section: "browser_apply",
@@ -795,23 +553,6 @@ export function publicSettingsToDraft(s: Partial<PublicSettings>): EnvFormDraft 
   return {
     OPENROUTER_BASE_URL: s.OPENROUTER_BASE_URL ?? "https://openrouter.ai/api/v1",
     LLM_PROVIDER: s.LLM_PROVIDER ?? "openrouter",
-    TRIAGE_PROVIDER: s.TRIAGE_PROVIDER ?? "",
-    TAILORING_PROVIDER: s.TAILORING_PROVIDER ?? "",
-    MASTER_CV_PROVIDER: s.MASTER_CV_PROVIDER ?? "",
-    ONBOARDING_PROVIDER: s.ONBOARDING_PROVIDER ?? "",
-    CAREER_KIT_PROVIDER: s.CAREER_KIT_PROVIDER ?? "",
-    APPLY_PROVIDER: s.APPLY_PROVIDER ?? "",
-    CLI_LLM_CONCURRENCY: String(s.CLI_LLM_CONCURRENCY ?? 2),
-    CLI_TRIAGE_CONCURRENCY: String(s.CLI_TRIAGE_CONCURRENCY ?? 2),
-    CLI_LLM_TIMEOUT_SECONDS: String(s.CLI_LLM_TIMEOUT_SECONDS ?? 180),
-    AGY_CLI_BIN: s.AGY_CLI_BIN ?? "",
-    CLAUDE_CLI_BIN: s.CLAUDE_CLI_BIN ?? "",
-    CODEX_CLI_BIN: s.CODEX_CLI_BIN ?? "",
-    OPENCODE_CLI_BIN: s.OPENCODE_CLI_BIN ?? "",
-    AGY_CLI_MODEL: s.AGY_CLI_MODEL ?? "",
-    CLAUDE_CLI_MODEL: s.CLAUDE_CLI_MODEL ?? "",
-    CODEX_CLI_MODEL: s.CODEX_CLI_MODEL ?? "",
-    OPENCODE_CLI_MODEL: s.OPENCODE_CLI_MODEL ?? "",
     TRIAGE_MODEL: s.TRIAGE_MODEL ?? "",
     BROWSER_AGENT_MODEL: s.BROWSER_AGENT_MODEL ?? "",
     BROWSER_AGENT_MODE: s.BROWSER_AGENT_MODE ?? "",

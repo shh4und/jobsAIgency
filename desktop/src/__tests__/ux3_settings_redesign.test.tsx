@@ -52,61 +52,6 @@ const problemAccounts: AccountsStatus = {
     browser_model: "mistralai/mistral-5-flash",
     jev_enabled: true,
   },
-  llm_providers: {
-    mode: "hybrid",
-    global_provider: "openrouter",
-    has_openrouter_key: false,
-    cli_only_no_openrouter_key: false,
-    installed_count: 1,
-    cli_triage_concurrency: 2,
-    cli_llm_concurrency: 2,
-    providers: {
-      agy_cli: {
-        provider: "agy_cli",
-        cli_name: "agy",
-        label: "Antigravity CLI (agy)",
-        available: true,
-        binary_path: "/usr/local/bin/agy",
-        configured_model: null,
-        cost_usd: 0,
-      },
-      claude_cli: {
-        provider: "claude_cli",
-        cli_name: "claude",
-        label: "Claude Code CLI (claude)",
-        available: false,
-        binary_path: null,
-        configured_model: null,
-        cost_usd: 0,
-      },
-      codex_cli: {
-        provider: "codex_cli",
-        cli_name: "codex",
-        label: "Codex CLI (codex)",
-        available: false,
-        binary_path: null,
-        configured_model: null,
-        cost_usd: 0,
-      },
-      opencode_cli: {
-        provider: "opencode_cli",
-        cli_name: "opencode",
-        label: "OpenCode CLI (opencode)",
-        available: false,
-        binary_path: null,
-        configured_model: null,
-        cost_usd: 0,
-      },
-    },
-    stages: {
-      triage: {
-        provider: "openrouter",
-        model: "deepseek/deepseek-v4.1-flash-1214",
-        is_cli: false,
-        ready: false,
-      },
-    },
-  },
   gmail: {
     credentials_present: true,
     token_present: false,
@@ -135,22 +80,6 @@ const baseSettings: PublicSettings = {
   openrouter_api_key_masked: "",
   OPENROUTER_BASE_URL: "https://openrouter.ai/api/v1",
   LLM_PROVIDER: "openrouter",
-  TRIAGE_PROVIDER: "",
-  TAILORING_PROVIDER: "",
-  MASTER_CV_PROVIDER: "",
-  ONBOARDING_PROVIDER: "",
-  CAREER_KIT_PROVIDER: "",
-  CLI_LLM_CONCURRENCY: 2,
-  CLI_TRIAGE_CONCURRENCY: 2,
-  CLI_LLM_TIMEOUT_SECONDS: 180,
-  AGY_CLI_BIN: "",
-  CLAUDE_CLI_BIN: "",
-  CODEX_CLI_BIN: "",
-  OPENCODE_CLI_BIN: "",
-  AGY_CLI_MODEL: "",
-  CLAUDE_CLI_MODEL: "",
-  CODEX_CLI_MODEL: "",
-  OPENCODE_CLI_MODEL: "",
   TRIAGE_MODEL: "deepseek/deepseek-v4.1-flash-1214",
   BROWSER_AGENT_MODEL: "mistralai/mistral-5-flash",
   BROWSER_AGENT_MODE: "ultrafast",
@@ -283,9 +212,6 @@ describe("UX-3B: SettingsPage Redesign", () => {
     const triageBtn = screen.getByRole("button", {
       name: /Limites, Triagem & Pipeline/i,
     });
-    const cliBtn = screen.getByRole("button", {
-      name: /CLIs Locais & Binários/i,
-    });
     const browserBtn = screen.getByRole("button", {
       name: /Navegador & Automação Apply/i,
     });
@@ -298,13 +224,11 @@ describe("UX-3B: SettingsPage Redesign", () => {
 
     expect(llmBtn.getAttribute("aria-expanded")).toBe("true");
     expect(triageBtn.getAttribute("aria-expanded")).toBe("true");
-    expect(cliBtn.getAttribute("aria-expanded")).toBe("false");
     expect(browserBtn.getAttribute("aria-expanded")).toBe("false");
     expect(gmailBtn.getAttribute("aria-expanded")).toBe("false");
     expect(systemBtn.getAttribute("aria-expanded")).toBe("false");
 
     fireEvent.click(screen.getByRole("button", { name: "Expandir tudo" }));
-    expect(cliBtn.getAttribute("aria-expanded")).toBe("true");
     expect(browserBtn.getAttribute("aria-expanded")).toBe("true");
     expect(gmailBtn.getAttribute("aria-expanded")).toBe("true");
     expect(systemBtn.getAttribute("aria-expanded")).toBe("true");
@@ -326,8 +250,8 @@ describe("UX-3B: SettingsPage Redesign", () => {
     const searchInput = screen.getByLabelText("Buscar configuração no .env");
 
     // Search by ENV_VAR inside a collapsed section
-    fireEvent.change(searchInput, { target: { value: "OPENCODE_CLI_BIN" } });
-    expect(screen.getByLabelText(/OPENCODE_CLI_BIN/i)).toBeTruthy();
+    fireEvent.change(searchInput, { target: { value: "BROWSER_CDP_URL" } });
+    expect(screen.getByLabelText(/BROWSER_CDP_URL/i)).toBeTruthy();
     expect(screen.getByText(/1 campo encontrado/i)).toBeTruthy();
 
     // Search by Portuguese label / accent-insensitive description
@@ -347,28 +271,22 @@ describe("UX-3B: SettingsPage Redesign", () => {
     expect(screen.getByText("Modelos & Provedores LLM")).toBeTruthy();
   });
 
-  it("exposes all 4 *_CLI_BIN fields and HEADLESS switch and includes them in PATCH payload", async () => {
+  it("exposes browser fields and HEADLESS switch and includes them in PATCH payload", async () => {
     render(<SettingsPage initialTab="env" />);
 
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: /CLIs Locais & Binários/i }),
+        screen.getByRole("button", { name: /Navegador & Automação Apply/i }),
       ).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Expandir tudo" }));
 
-    fireEvent.change(screen.getByLabelText(/AGY_CLI_BIN/i), {
-      target: { value: "/bin/agy" },
+    fireEvent.change(screen.getByLabelText(/CHROMIUM_EXECUTABLE_PATH/i), {
+      target: { value: "/opt/bin/chromium" },
     });
-    fireEvent.change(screen.getByLabelText(/CLAUDE_CLI_BIN/i), {
-      target: { value: "/bin/claude" },
-    });
-    fireEvent.change(screen.getByLabelText(/CODEX_CLI_BIN/i), {
-      target: { value: "/bin/codex" },
-    });
-    fireEvent.change(screen.getByLabelText(/OPENCODE_CLI_BIN/i), {
-      target: { value: "/bin/opencode" },
+    fireEvent.change(screen.getByLabelText(/BROWSER_CDP_URL/i), {
+      target: { value: "http://127.0.0.1:9222" },
     });
 
     const headlessSwitch = screen.getByRole("switch", {
@@ -382,10 +300,8 @@ describe("UX-3B: SettingsPage Redesign", () => {
 
     await waitFor(() => {
       expect(apiMock.patchSettings).toHaveBeenCalledWith({
-        AGY_CLI_BIN: "/bin/agy",
-        CLAUDE_CLI_BIN: "/bin/claude",
-        CODEX_CLI_BIN: "/bin/codex",
-        OPENCODE_CLI_BIN: "/bin/opencode",
+        CHROMIUM_EXECUTABLE_PATH: "/opt/bin/chromium",
+        BROWSER_CDP_URL: "http://127.0.0.1:9222",
         HEADLESS: true,
       });
     });
@@ -461,7 +377,7 @@ describe("UX-3B: SettingsPage Redesign", () => {
     apiMock.patchSettings.mockRejectedValueOnce(
       new MockApiError("Erro de validação", 422, [
         {
-          loc: ["body", "CLAUDE_CLI_BIN"],
+          loc: ["body", "CHROMIUM_EXECUTABLE_PATH"],
           msg: "Executável não encontrado",
           type: "value_error",
         },
@@ -492,11 +408,11 @@ describe("UX-3B: SettingsPage Redesign", () => {
       ).toBeTruthy();
     });
 
-    // Collapsed section containing CLAUDE_CLI_BIN must have been auto-expanded and scrolled
-    const cliSectionBtn = screen.getByRole("button", {
-      name: /CLIs Locais & Binários/i,
+    // Collapsed section containing CHROMIUM_EXECUTABLE_PATH must have been auto-expanded and scrolled
+    const browserSectionBtn = screen.getByRole("button", {
+      name: /Navegador & Automação Apply/i,
     });
-    expect(cliSectionBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(browserSectionBtn.getAttribute("aria-expanded")).toBe("true");
     await waitFor(() => {
       expect(scrollSpy).toHaveBeenCalled();
     });

@@ -8,17 +8,11 @@ import {
   RefreshCw,
   Server,
   Sparkles,
-  Terminal,
   UserCheck,
   X,
 } from "lucide-react";
 import { CopyableText } from "../CopyableText";
-import {
-  CLI_PROVIDER_BIN_KEY,
-  STAGE_PROVIDER_LABEL,
-  type EnvFieldKey,
-  type ParsedApiError,
-} from "./envSchema";
+import { type EnvFieldKey, type ParsedApiError } from "./envSchema";
 import type { AccountsStatus, ServicesHealth } from "@/lib/types";
 
 const PORTALS: ReadonlyArray<{
@@ -138,11 +132,7 @@ export function AccountsStatusTab({
   const gmail = accounts?.gmail;
   const profile = accounts?.profile;
   const browser = accounts?.browser;
-  const llmProviders = accounts?.llm_providers;
 
-  const hasUnreadyStage = llmProviders
-    ? Object.values(llmProviders.stages).some((route) => !route.ready)
-    : false;
   const resumeEngine = services?.native_resume_engine;
   const resumeNeedsConfig = Boolean(
     resumeEngine && (!resumeEngine.healthy || resumeEngine.typst_available === false),
@@ -235,12 +225,7 @@ export function AccountsStatusTab({
               <StatusPill
                 ok={openrouter.configured}
                 okLabel="Chave ativa"
-                failLabel={
-                  llmProviders?.mode === "cli_only"
-                    ? "Opcional (modo CLI)"
-                    : "Sem API key"
-                }
-                warn={llmProviders?.mode === "cli_only"}
+                failLabel="Sem API key"
               />
             ) : (
               <span className="h-5 w-20 animate-pulse rounded-full bg-surface-2" />
@@ -284,9 +269,7 @@ export function AccountsStatusTab({
               {!openrouter.configured && (
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2">
                   <span className="text-[0.6875rem] text-ink-muted">
-                    {llmProviders?.mode === "cli_only"
-                      ? "Adicione uma chave se quiser usar OpenRouter em alguma etapa."
-                      : "Informe sua chave para ativar chamadas via OpenRouter."}
+                    Informe sua chave para ativar chamadas via OpenRouter.
                   </span>
                   <EnvActionLink
                     label="Configurar chave no .env"
@@ -549,122 +532,6 @@ export function AccountsStatusTab({
           )}
         </div>
       </div>
-
-      {/* CLI LLM Providers Status */}
-      {llmProviders && (
-        <div className="editorial-rule space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="font-sans text-lg font-semibold tracking-tight text-ink-primary">
-                Provedores LLM via CLI Local
-              </h3>
-              <p className="text-xs text-ink-muted">
-                Alternativa sem custo de API OpenRouter (<code>$0.00</code> em{" "}
-                <code>llm_usage_events</code>) para todas as etapas do pipeline
-                (texto → JSON e Apply no navegador).
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              {(llmProviders.installed_count === 0 || hasUnreadyStage) && (
-                <EnvActionLink
-                  label="Configurar provedores no .env"
-                  onClick={() => onJumpToEnvField("LLM_PROVIDER")}
-                />
-              )}
-              <StatusPill
-                ok={llmProviders.installed_count > 0}
-                okLabel={
-                  llmProviders.mode === "cli_only"
-                    ? "Modo 100% CLI ativo"
-                    : llmProviders.mode === "hybrid"
-                      ? "Modo Híbrido (API + CLI)"
-                      : `${llmProviders.installed_count} CLI(s) detectado(s)`
-                }
-                failLabel="Nenhum CLI no PATH"
-                warn
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-            {Object.values(llmProviders.providers).map((prov) => {
-              const binKey = CLI_PROVIDER_BIN_KEY[prov.provider];
-              return (
-                <div
-                  key={prov.provider}
-                  className="flex flex-col justify-between rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-3"
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <Terminal className="h-3.5 w-3.5 shrink-0 text-accent" />
-                        <span className="truncate text-xs font-semibold text-ink-primary">
-                          {prov.label}
-                        </span>
-                      </div>
-                      <StatusPill
-                        ok={prov.available}
-                        okLabel="Instalado"
-                        failLabel="Ausente"
-                        warn
-                      />
-                    </div>
-                    <div className="mt-2 space-y-1 border-t border-hairline pt-2 text-[0.6875rem] text-ink-muted">
-                      <div className="truncate font-mono">
-                        {prov.binary_path ?? `${prov.cli_name} não encontrado`}
-                      </div>
-                      <div>
-                        Modelo:{" "}
-                        <span className="font-mono text-ink-secondary">
-                          {prov.configured_model || "padrão do CLI"}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {!prov.available && binKey && (
-                    <div className="mt-2 border-t border-hairline pt-2">
-                      <EnvActionLink
-                        label="Definir binário no .env"
-                        onClick={() => onJumpToEnvField(binKey)}
-                      />
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="rounded-[var(--radius-card)] border border-hairline bg-surface-1 p-3">
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-ink-primary">
-                Roteamento ativo por etapa (padrão global:{" "}
-                <code>{llmProviders.global_provider}</code>)
-              </span>
-              <span className="tabular-nums-mono text-ink-muted">
-                Concorrência CLI triagem: {llmProviders.cli_triage_concurrency}
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {Object.entries(llmProviders.stages).map(([stageId, route]) => (
-                <span
-                  key={stageId}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[0.6875rem] ${
-                    route.ready
-                      ? "border-hairline bg-canvas text-ink-secondary"
-                      : "border-status-warn/40 bg-status-warn/10 text-status-warn"
-                  }`}
-                >
-                  <span className="font-medium text-ink-primary">
-                    {STAGE_PROVIDER_LABEL[stageId] ?? stageId}:
-                  </span>
-                  <span className="font-mono">{route.provider}</span>
-                </span>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Native Resume Engine Status */}
       <div className="editorial-rule space-y-3">

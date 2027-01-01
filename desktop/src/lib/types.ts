@@ -648,65 +648,13 @@ export type JevTriageMode = "pre_filter" | "only";
 export type ResumeMatcherPromptId = "nudge" | "keywords" | "full" | "heavy";
 export type OpenRouterReasoningMode = "enabled_false" | "effort_none" | "off";
 export type PdfEngineMode = "auto" | "typst" | "playwright";
-export type LlmProviderId =
-  | "openrouter"
-  | "agy_cli"
-  | "claude_cli"
-  | "codex_cli"
-  | "opencode_cli";
-export type StageLlmProviderOverride = "" | LlmProviderId;
-
-export interface CliProviderProbe {
-  provider: Exclude<LlmProviderId, "openrouter">;
-  cli_name: string;
-  label: string;
-  available: boolean;
-  binary_path: string | null;
-  configured_model: string | null;
-  cost_usd: number;
-}
-
-export interface StageLlmRouteStatus {
-  provider: LlmProviderId;
-  model: string;
-  is_cli: boolean;
-  ready: boolean;
-}
-
-export interface LlmProvidersStatus {
-  mode: "openrouter" | "hybrid" | "cli_only";
-  global_provider: LlmProviderId;
-  has_openrouter_key: boolean;
-  cli_only_no_openrouter_key: boolean;
-  installed_count: number;
-  cli_triage_concurrency: number;
-  cli_llm_concurrency: number;
-  providers: Record<string, CliProviderProbe>;
-  stages: Record<string, StageLlmRouteStatus>;
-}
+export type LlmProviderId = "openrouter";
 
 export interface PublicSettings {
   has_openrouter_key: boolean;
   openrouter_api_key_masked: string;
   OPENROUTER_BASE_URL: string;
   LLM_PROVIDER?: LlmProviderId;
-  TRIAGE_PROVIDER?: StageLlmProviderOverride;
-  TAILORING_PROVIDER?: StageLlmProviderOverride;
-  MASTER_CV_PROVIDER?: StageLlmProviderOverride;
-  ONBOARDING_PROVIDER?: StageLlmProviderOverride;
-  CAREER_KIT_PROVIDER?: StageLlmProviderOverride;
-  APPLY_PROVIDER?: StageLlmProviderOverride;
-  CLI_LLM_CONCURRENCY?: number;
-  CLI_TRIAGE_CONCURRENCY?: number;
-  CLI_LLM_TIMEOUT_SECONDS?: number;
-  AGY_CLI_BIN?: string;
-  CLAUDE_CLI_BIN?: string;
-  CODEX_CLI_BIN?: string;
-  OPENCODE_CLI_BIN?: string;
-  AGY_CLI_MODEL?: string;
-  CLAUDE_CLI_MODEL?: string;
-  CODEX_CLI_MODEL?: string;
-  OPENCODE_CLI_MODEL?: string;
   TRIAGE_MODEL: string;
   BROWSER_AGENT_MODEL: string;
   BROWSER_AGENT_MODE: string;
@@ -753,7 +701,6 @@ export interface AccountsStatus {
     browser_model: string;
     jev_enabled: boolean;
   };
-  llm_providers?: LlmProvidersStatus;
   gmail: {
     credentials_present: boolean;
     token_present: boolean;
@@ -1207,8 +1154,7 @@ export type RecommendedModelTier =
   | "balanced"
   | "high_precision"
   | "configured"
-  | "economic"
-  | "cli_subscription";
+  | "economic";
 
 export interface RecommendedModelPreset {
   id: string;
