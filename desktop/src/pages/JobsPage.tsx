@@ -51,6 +51,10 @@ import {
   getPlatformLabel,
 } from "../components/StatusBadge";
 import { ApiError, api, getJobPdfUrl } from "../lib/api";
+import {
+  hasAiPipelineStep,
+  type AgentPromptRequest,
+} from "../lib/agentPrompts";
 import { parseJobError } from "../lib/errorParser";
 import { pushNotification } from "../lib/notifications";
 import { isTauri, renderCoverLetterPdfTypst, revealInFileManager } from "../lib/tauri";
@@ -358,6 +362,8 @@ export interface JobsPageProps {
   initialStatus?: JobStatus | "ALL";
   summary?: SummaryResponse | null;
   refreshSignal: number;
+  agentMode?: boolean;
+  onOpenAgentPrompt?: (request: AgentPromptRequest) => void;
   onLaunchBrowser: (url: string) => Promise<void>;
   onSummaryChanged: () => void;
   onRunStep?: (request: PipelineRunRequest) => Promise<void>;
@@ -368,6 +374,8 @@ export function JobsPage({
   initialStatus = "ALL",
   summary,
   refreshSignal,
+  agentMode = false,
+  onOpenAgentPrompt,
   onLaunchBrowser,
   onSummaryChanged,
   onRunStep,
@@ -1004,6 +1012,26 @@ export function JobsPage({
   }
 
   async function handleRunNextPipelineStep(request: PipelineRunRequest) {
+    if (agentMode && onOpenAgentPrompt && hasAiPipelineStep(request.step, request.steps)) {
+      const targetJobId = request.job_id ?? detail?.id ?? null;
+      const task =
+        request.step === "triage"
+          ? "triage_job"
+          : request.step === "build-cv"
+            ? "tailor_job"
+            : request.step === "apply"
+              ? "apply_assist"
+              : "pipeline_agent";
+      onOpenAgentPrompt({
+        task,
+        jobId: targetJobId,
+        jobTitle: detail?.title ?? null,
+        company: detail?.company ?? null,
+        hitlReason: detail?.hitl_reason ?? null,
+        hitlUrl: detail?.hitl_url ?? detail?.canonical_url ?? null,
+      });
+      return;
+    }
     if (!onRunStep) return;
     setRunningNextStep(true);
     try {
@@ -1320,10 +1348,25 @@ export function JobsPage({
   }
 
   async function handleRetryFailedJob() {
-    if (!detail || !onRunStep) return;
+    if (!detail) return;
+    const req = inferRetryRequest(detail, parsedError?.stage ?? null);
+    if (agentMode && onOpenAgentPrompt && hasAiPipelineStep(req.step, req.steps)) {
+      onOpenAgentPrompt({
+        task:
+          req.step === "triage"
+            ? "triage_job"
+            : req.step === "build-cv"
+              ? "tailor_job"
+              : "apply_assist",
+        jobId: detail.id,
+        jobTitle: detail.title,
+        company: detail.company,
+      });
+      return;
+    }
+    if (!onRunStep) return;
     setRetryingError(true);
     try {
-      const req = inferRetryRequest(detail, parsedError?.stage ?? null);
       await onRunStep(req);
       pushNotification(
         {
@@ -2789,6 +2832,8 @@ export function JobsPage({
                       jobId={detail.id}
                       jobTitle={detail.title}
                       company={detail.company}
+                      agentMode={agentMode}
+                      onOpenAgentPrompt={onOpenAgentPrompt}
                       mode={
                         inspectorTab === "interview_prep"
                           ? "interview_prep"

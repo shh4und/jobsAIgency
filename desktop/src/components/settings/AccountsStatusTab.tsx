@@ -12,8 +12,9 @@ import {
   X,
 } from "lucide-react";
 import { CopyableText } from "../CopyableText";
+import { CodingAgentGuideCard } from "./CodingAgentGuideCard";
 import { type EnvFieldKey, type ParsedApiError } from "./envSchema";
-import type { AccountsStatus, ServicesHealth } from "@/lib/types";
+import type { AccountsStatus, LlmProviderId, ServicesHealth } from "@/lib/types";
 
 const PORTALS: ReadonlyArray<{
   id: string;
@@ -108,6 +109,8 @@ export interface AccountsStatusTabProps {
   error: ParsedApiError | null;
   lastCheckedAt: string | null;
   launchingPortalId: string | null;
+  switchingProvider?: boolean;
+  onSwitchProvider?: (provider: LlmProviderId) => void;
   onRefresh: () => void;
   onDismissError: () => void;
   onLaunchPortal: (portalId: string, label: string, url: string) => void;
@@ -122,6 +125,8 @@ export function AccountsStatusTab({
   error,
   lastCheckedAt,
   launchingPortalId,
+  switchingProvider = false,
+  onSwitchProvider,
   onRefresh,
   onDismissError,
   onLaunchPortal,
@@ -132,6 +137,9 @@ export function AccountsStatusTab({
   const gmail = accounts?.gmail;
   const profile = accounts?.profile;
   const browser = accounts?.browser;
+  const agentMode = Boolean(
+    accounts?.agent_mode || accounts?.llm_provider === "agent",
+  );
 
   const resumeEngine = services?.native_resume_engine;
   const resumeNeedsConfig = Boolean(
@@ -203,6 +211,15 @@ export function AccountsStatusTab({
         </div>
       )}
 
+      {/* Modo de IA: OpenRouter API vs Coding Agent (MCP / CLI + Prompts Prontos) */}
+      {onSwitchProvider && (
+        <CodingAgentGuideCard
+          agentMode={agentMode}
+          switchingProvider={switchingProvider}
+          onSwitchProvider={onSwitchProvider}
+        />
+      )}
+
       {/* Anchored 2x2 Editorial Accounts Grid */}
       <div className="grid grid-cols-1 gap-px border border-hairline bg-hairline md:grid-cols-2">
         {/* OpenRouter */}
@@ -223,8 +240,12 @@ export function AccountsStatusTab({
             </div>
             {openrouter ? (
               <StatusPill
-                ok={openrouter.configured}
-                okLabel="Chave ativa"
+                ok={openrouter.configured || agentMode}
+                okLabel={
+                  openrouter.configured
+                    ? "Chave ativa"
+                    : "Opcional (Modo Agente)"
+                }
                 failLabel="Sem API key"
               />
             ) : (
@@ -266,7 +287,7 @@ export function AccountsStatusTab({
                 </div>
               </dl>
 
-              {!openrouter.configured && (
+              {!openrouter.configured && !agentMode && (
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2">
                   <span className="text-[0.6875rem] text-ink-muted">
                     Informe sua chave para ativar chamadas via OpenRouter.

@@ -17,6 +17,7 @@ import {
 } from "../components/settings/envSchema";
 import type {
   AccountsStatus,
+  LlmProviderId,
   PublicSettings,
   ServicesHealth,
 } from "@/lib/types";
@@ -28,6 +29,7 @@ export interface SettingsPageProps {
   onNavigateToProfile?: () => void;
   initialTab?: SettingsTab;
   onDirtyChange?: (dirty: boolean) => void;
+  onAgentModeChange?: (agentMode: boolean) => void;
 }
 
 export function SettingsPage({
@@ -35,6 +37,7 @@ export function SettingsPage({
   onNavigateToProfile,
   initialTab = "accounts",
   onDirtyChange,
+  onAgentModeChange,
 }: SettingsPageProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
 
@@ -51,6 +54,7 @@ export function SettingsPage({
   const [launchingPortalId, setLaunchingPortalId] = useState<string | null>(
     null,
   );
+  const [switchingProvider, setSwitchingProvider] = useState<boolean>(false);
   const accountsLoadedRef = useRef<boolean>(false);
 
   // --- Aba 4: Configurações (.env) (lazy-loaded, draft preserved across tabs) ---
@@ -91,11 +95,14 @@ export function SettingsPage({
               category: "system",
               kind: "info",
               title: "Diagnóstico atualizado",
-              body: "Status das contas, CLIs locais e motor de currículos verificado.",
+              body: "Status das contas, modo de IA e motor de currículos verificado.",
             },
             { durationMs: 3200, recordInHistory: false },
           );
         }
+        onAgentModeChange?.(
+          Boolean(acc.agent_mode || acc.llm_provider === "agent"),
+        );
       } catch (err) {
         if (signal?.aborted) return;
         const parsed = parseApiError(err);
@@ -228,6 +235,61 @@ export function SettingsPage({
     setActiveTab("env");
   }, []);
 
+  const handleSwitchProvider = useCallback(
+    async (provider: LlmProviderId) => {
+      setSwitchingProvider(true);
+      try {
+        const updated = await api.patchSettings({ LLM_PROVIDER: provider });
+        const nextAgentMode = Boolean(
+          updated.agent_mode || updated.LLM_PROVIDER === "agent",
+        );
+        setAccounts((prev) =>
+          prev
+            ? {
+                ...prev,
+                llm_provider: provider,
+                agent_mode: nextAgentMode,
+              }
+            : prev,
+        );
+        if (envLoadedRef.current) {
+          setEnvBaseline(updated);
+          setEnvDraft((prev) =>
+            prev ? { ...prev, LLM_PROVIDER: provider } : publicSettingsToDraft(updated),
+          );
+        }
+        onAgentModeChange?.(nextAgentMode);
+        pushNotification(
+          {
+            category: "system",
+            kind: "success",
+            title: nextAgentMode
+              ? "Modo Coding Agent ativado"
+              : "Modo OpenRouter API ativado",
+            body: nextAgentMode
+              ? "As ações de IA agora exibem prompts prontos para copiar e colar no seu agente de código."
+              : "As ações de IA voltaram a executar via API OpenRouter.",
+          },
+          { durationMs: 4500, recordInHistory: false },
+        );
+      } catch (err) {
+        const parsed = parseApiError(err);
+        pushNotification(
+          {
+            category: "system",
+            kind: "error",
+            title: "Não foi possível alternar o modo de IA",
+            body: parsed.message,
+          },
+          { durationMs: 6000, recordInHistory: false },
+        );
+      } finally {
+        setSwitchingProvider(false);
+      }
+    },
+    [onAgentModeChange],
+  );
+
   // -------------------------------------------------------------------------
   // Aba 4 (.env) Computed, Dirty Guard & Actions
   // -------------------------------------------------------------------------
@@ -349,6 +411,9 @@ export function SettingsPage({
       setEnvBaseline(updated);
       setEnvDraft(publicSettingsToDraft(updated));
       setApiKeyInput("");
+      onAgentModeChange?.(
+        Boolean(updated.agent_mode || updated.LLM_PROVIDER === "agent"),
+      );
       pushNotification(
         {
           category: "system",
@@ -481,6 +546,8 @@ export function SettingsPage({
             error={statusError}
             lastCheckedAt={lastCheckedAt}
             launchingPortalId={launchingPortalId}
+            switchingProvider={switchingProvider}
+            onSwitchProvider={(prov) => void handleSwitchProvider(prov)}
             onRefresh={() => void refreshAccountsAndServices(undefined, true)}
             onDismissError={() => setStatusError(null)}
             onLaunchPortal={(id, label, url) =>

@@ -2,6 +2,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowRight,
+  Bot,
   Briefcase,
   Check,
   ChevronDown,
@@ -273,6 +274,8 @@ export interface DashboardPageProps {
   summary: SummaryResponse | null;
   pipeline: PipelineStatusResponse | null;
   loading: boolean;
+  agentMode?: boolean;
+  onOpenAgentSettings?: () => void;
   onNavigateToJobs: (status?: JobStatus | "ALL") => void;
   onNavigateToHitl: () => void;
   onNavigateToSession: (sessionId: string) => void;
@@ -285,6 +288,8 @@ export function DashboardPage({
   summary,
   pipeline,
   loading,
+  agentMode = false,
+  onOpenAgentSettings,
   onNavigateToJobs,
   onNavigateToHitl,
   onNavigateToSession,
@@ -1393,6 +1398,33 @@ export function DashboardPage({
                 <h2 className="font-sans text-xl font-semibold tracking-tight text-ink-primary">
                   Disparar Etapas
                 </h2>
+                {agentMode && (
+                  <div
+                    data-testid="dashboard-agent-mode-banner"
+                    className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent/35 bg-accent-subtle/60 px-3 py-2 text-xs text-ink-secondary"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Bot className="h-3.5 w-3.5 shrink-0 text-accent" />
+                      <span>
+                        <strong className="text-ink-primary">
+                          Modo Coding Agent ativo:
+                        </strong>{" "}
+                        Ingestão e Coleta de JD rodam localmente; etapas de IA
+                        (Triagem, Build CV, Apply) abrem prompts prontos para
+                        copiar e colar.
+                      </span>
+                    </span>
+                    {onOpenAgentSettings && (
+                      <button
+                        type="button"
+                        onClick={onOpenAgentSettings}
+                        className="shrink-0 font-medium text-accent hover:underline"
+                      >
+                        Guia &amp; exemplos →
+                      </button>
+                    )}
+                  </div>
+                )}
                 <p className="editorial-byline mt-0.5 text-xs">
                   Execute o pipeline completo em 1 clique ou monte uma sequência personalizada de etapas
                 </p>

@@ -36,6 +36,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { ApiError, api } from "../lib/api";
+import type { AgentPromptRequest } from "../lib/agentPrompts";
 import { pushNotification } from "../lib/notifications";
 import {
   isTauri,
@@ -561,6 +562,8 @@ interface MasterResumeEditorProps {
   defaultTemplateSettings: ResumeTemplateSettings;
   defaultExtractionModel?: string;
   recommendedExtractionModels?: RecommendedModelPreset[];
+  agentMode?: boolean;
+  onOpenAgentPrompt?: (request: AgentPromptRequest) => void;
   onClose: () => void;
   onSaved: (updated: MasterResumeSlot) => Promise<void> | void;
 }
@@ -571,6 +574,8 @@ export function MasterResumeEditor({
   defaultTemplateSettings: _defaultTemplateSettings,
   defaultExtractionModel,
   recommendedExtractionModels,
+  agentMode = false,
+  onOpenAgentPrompt,
   onClose,
   onSaved,
 }: MasterResumeEditorProps) {
@@ -1063,6 +1068,15 @@ export function MasterResumeEditor({
   }, [pdfBytes, slot.slot, title]);
 
   const handleReextractInEditor = useCallback(async () => {
+    if (agentMode && onOpenAgentPrompt) {
+      setShowReextractModal(false);
+      onOpenAgentPrompt({
+        task: "extract_master",
+        slot: slot.slot,
+        sourceFilename: slot.source_filename ?? null,
+      });
+      return;
+    }
     setReextractError(null);
     if (
       selectedExtractionPreset === CUSTOM_MODEL_OPTION &&

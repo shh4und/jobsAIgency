@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
+import type { AgentPromptRequest } from "@/lib/agentPrompts";
 import type {
   ExtractProfileResponse,
   MasterResumeSlot,
@@ -62,11 +63,15 @@ export function ProfileAiGeneratorPanel({
   onDraftGenerated,
   onClose,
   inModal = false,
+  agentMode = false,
+  onOpenAgentPrompt,
 }: {
   hasExistingProfile: boolean;
   onDraftGenerated: (result: ExtractProfileResponse) => void;
   onClose?: () => void;
   inModal?: boolean;
+  agentMode?: boolean;
+  onOpenAgentPrompt?: (request: AgentPromptRequest) => void;
 }) {
   const [loadingOptions, setLoadingOptions] = useState<boolean>(true);
   const [masterSlots, setMasterSlots] = useState<MasterResumeSlot[]>([]);
@@ -242,6 +247,15 @@ export function ProfileAiGeneratorPanel({
   ]);
 
   const handleGenerate = async () => {
+    if (agentMode && onOpenAgentPrompt) {
+      onClose?.();
+      onOpenAgentPrompt({
+        task: "generate_profile",
+        slot: sourceMode === "master" ? selectedSlot : undefined,
+        contextText: contextText.trim() || standaloneText.trim() || null,
+      });
+      return;
+    }
     setErrorMessage(null);
     if (contextFiles.length > MAX_CONTEXT_DOCS) {
       setErrorMessage(

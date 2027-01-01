@@ -1,4 +1,4 @@
-import { Loader2, Square, TerminalSquare } from "lucide-react";
+import { Bot, Loader2, Square, TerminalSquare } from "lucide-react";
 import type { NotificationActionTarget } from "../lib/notifications";
 import type { PipelineStatusResponse } from "../lib/types";
 import { NotificationCenter } from "./NotificationCenter";
@@ -48,20 +48,24 @@ export interface TopBarProps {
   activeView: NavView;
   pipeline: PipelineStatusResponse | null;
   cancellingPipeline: boolean;
+  agentMode?: boolean;
   onCancelPipeline: () => void;
   onOpenSession?: (sessionId: string) => void;
   onNavigateNotificationAction?: (action: NotificationActionTarget) => void;
   onOpenNotificationSettings?: () => void;
+  onOpenAgentSettings?: () => void;
 }
 
 export function TopBar({
   activeView,
   pipeline,
   cancellingPipeline,
+  agentMode = false,
   onCancelPipeline,
   onOpenSession,
   onNavigateNotificationAction,
   onOpenNotificationSettings,
+  onOpenAgentSettings,
 }: TopBarProps) {
   const viewInfo = VIEW_META[activeView];
   const isRunning = Boolean(pipeline?.running && pipeline.active);
@@ -79,8 +83,21 @@ export function TopBar({
         </p>
       </div>
 
-      {/* Right: Active run indicator (global Cancel) + Alert Center */}
+      {/* Right: Coding Agent mode pill + Active run indicator (global Cancel) + Alert Center */}
       <div className="flex shrink-0 items-center gap-2">
+        {agentMode && (
+          <button
+            type="button"
+            onClick={onOpenAgentSettings}
+            title="Modo Coding Agent ativo (sem API key) — clique para ver o guia MCP/CLI e prompts prontos"
+            data-testid="topbar-agent-mode-pill"
+            className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent-subtle px-2.5 py-1 text-xs font-medium text-accent transition hover:border-accent/70"
+          >
+            <Bot className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden sm:inline">Coding Agent</span>
+          </button>
+        )}
+
         {isRunning && activeTask ? (
           <div className="flex items-center gap-2.5 rounded-[var(--radius-control)] border border-accent/35 bg-accent-subtle px-2.5 py-1.5">
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />

@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
+import type { AgentPromptRequest } from "@/lib/agentPrompts";
 import { pushNotification } from "@/lib/notifications";
 import { evaluateEssentialProfileFields } from "@/lib/profileValidation";
 import { ProfileAiGeneratorPanel } from "../components/ProfileAiGeneratorPanel";
@@ -40,6 +41,9 @@ import type { CandidateProfile, ExtractProfileResponse } from "@/lib/types";
 
 export interface ProfilePageProps {
   onDirtyChange?: (dirty: boolean) => void;
+  agentMode?: boolean;
+  onOpenAgentPrompt?: (request: AgentPromptRequest) => void;
+  refreshSignal?: number;
 }
 
 const DEFAULT_PROFILE_TEMPLATE: CandidateProfile = {
@@ -251,7 +255,11 @@ function ProfileErrorAlert({
   );
 }
 
-export function ProfilePage({ onDirtyChange }: ProfilePageProps = {}) {
+export function ProfilePage({
+  onDirtyChange,
+  agentMode = false,
+  onOpenAgentPrompt,
+}: ProfilePageProps = {}) {
   const [profile, setProfile] = useState<CandidateProfile | null>(null);
   const [profileBaselineJson, setProfileBaselineJson] = useState<string>("");
   const [profileJsonText, setProfileJsonText] = useState<string>("");
@@ -1077,6 +1085,8 @@ export function ProfilePage({ onDirtyChange }: ProfilePageProps = {}) {
           <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-[var(--radius-card)] border border-hairline-strong bg-surface-1 shadow-2xl">
             <ProfileAiGeneratorPanel
               inModal
+              agentMode={agentMode}
+              onOpenAgentPrompt={onOpenAgentPrompt}
               hasExistingProfile={!profileMissing && Boolean(profileBaselineJson)}
               onDraftGenerated={handleDraftGenerated}
               onClose={() => setShowAiGeneratorModal(false)}

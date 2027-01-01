@@ -648,11 +648,12 @@ export type JevTriageMode = "pre_filter" | "only";
 export type ResumeMatcherPromptId = "nudge" | "keywords" | "full" | "heavy";
 export type OpenRouterReasoningMode = "enabled_false" | "effort_none" | "off";
 export type PdfEngineMode = "auto" | "typst" | "playwright";
-export type LlmProviderId = "openrouter";
+export type LlmProviderId = "openrouter" | "agent";
 
 export interface PublicSettings {
   has_openrouter_key: boolean;
   openrouter_api_key_masked: string;
+  agent_mode?: boolean;
   OPENROUTER_BASE_URL: string;
   LLM_PROVIDER?: LlmProviderId;
   TRIAGE_MODEL: string;
@@ -694,6 +695,8 @@ export type EditableSettingsPatch = Partial<
 // ---------------------------------------------------------------------------
 
 export interface AccountsStatus {
+  llm_provider?: LlmProviderId;
+  agent_mode?: boolean;
   openrouter: {
     configured: boolean;
     base_url: string;
@@ -1413,6 +1416,11 @@ export interface TaskFailedPayload extends TaskRunState {
   duration_seconds?: number;
 }
 
+export interface SettingsUpdatedPayload {
+  LLM_PROVIDER?: LlmProviderId;
+  agent_mode?: boolean;
+}
+
 export type ServerEvent =
   | { type: "log"; ts: string; payload: LogEventPayload }
   | { type: "task_started"; ts: string; payload: TaskRunState }
@@ -1423,13 +1431,15 @@ export type ServerEvent =
   | { type: "question_pending"; ts: string; payload: QuestionPendingPayload }
   | { type: "daily_limit_reached"; ts: string; payload: DailyLimitReachedPayload }
   | { type: "expiring_jobs_alert"; ts: string; payload: ExpiringJobsAlertPayload }
-  | { type: "db_updated"; ts: string; payload: DbUpdatedPayload };
+  | { type: "db_updated"; ts: string; payload: DbUpdatedPayload }
+  | { type: "settings_updated"; ts: string; payload: SettingsUpdatedPayload };
 
 export interface HelloPayload {
   summary: PipelineSummary;
   pipeline: PipelineStatusResponse;
   recent_events: ServerEvent[];
   expiring_jobs?: ExpiringJobItem[];
+  agent_mode?: boolean;
 }
 
 export type WsIncomingMessage =

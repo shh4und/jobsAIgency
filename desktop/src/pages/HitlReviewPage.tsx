@@ -9,6 +9,7 @@ import {
   HitlWorkspaceHeader,
 } from "../components/hitl/HitlWorkspaceHeader";
 import { ApiError, api, getJobPdfUrl } from "../lib/api";
+import type { AgentPromptRequest } from "../lib/agentPrompts";
 import { getHitlOrigin, parseHitlReason } from "../lib/hitlParser";
 import { pushNotification } from "../lib/notifications";
 import type {
@@ -98,6 +99,8 @@ function compareJobs(
 export interface HitlReviewPageProps {
   refreshSignal: number;
   pipelineRunning: boolean;
+  agentMode?: boolean;
+  onOpenAgentPrompt?: (request: AgentPromptRequest) => void;
   onLaunchBrowser: (url: string) => Promise<void>;
   onRunApplyRetryHitl: (jobId: string) => Promise<void>;
   onSummaryChanged: () => void;
@@ -106,6 +109,8 @@ export interface HitlReviewPageProps {
 export function HitlReviewPage({
   refreshSignal,
   pipelineRunning,
+  agentMode = false,
+  onOpenAgentPrompt,
   onLaunchBrowser,
   onRunApplyRetryHitl,
   onSummaryChanged,
@@ -406,6 +411,17 @@ export function HitlReviewPage({
 
   async function handleRetryHitl() {
     if (!detail) return;
+    if (agentMode && onOpenAgentPrompt) {
+      onOpenAgentPrompt({
+        task: "apply_assist",
+        jobId: detail.id,
+        jobTitle: detail.title,
+        company: detail.company,
+        hitlReason: detail.hitl_reason,
+        hitlUrl: detail.hitl_url ?? detail.canonical_url,
+      });
+      return;
+    }
     setBusyAction("retry");
     try {
       await onRunApplyRetryHitl(detail.id);

@@ -100,7 +100,13 @@ export const NUMERIC_ENV_KEYS = new Set<keyof EnvFormDraft>([
 export const LLM_PROVIDER_OPTIONS: ReadonlyArray<{
   value: LlmProviderId;
   label: string;
-}> = [{ value: "openrouter", label: "OpenRouter API (padrão)" }];
+}> = [
+  { value: "openrouter", label: "OpenRouter API (chamadas automáticas)" },
+  {
+    value: "agent",
+    label: "Coding Agent (Claude Code, Codex, Antigravity, Cursor — sem API key)",
+  },
+];
 
 // ---------------------------------------------------------------------------
 // Sections & Field Definitions (28 editable .env fields)
@@ -160,12 +166,12 @@ export const ENV_FIELDS: ReadonlyArray<EnvFieldMeta> = [
   {
     key: "LLM_PROVIDER",
     section: "llm_providers",
-    label: "Provedor LLM padrão",
+    label: "Modo / Provedor LLM padrão",
     description:
-      "Provedor ativo para chamadas de inteligência artificial do pipeline.",
+      "Escolha OpenRouter API para chamadas automáticas ou Coding Agent para operar sem API key via MCP / job-agent-tool.",
     type: "select",
     options: LLM_PROVIDER_OPTIONS,
-    keywords: ["provider", "provedor", "openrouter", "global"],
+    keywords: ["provider", "provedor", "openrouter", "agent", "coding", "mcp", "global"],
   },
   {
     key: "TRIAGE_MODEL",

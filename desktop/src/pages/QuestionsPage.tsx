@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  Bot,
   Check,
   EyeOff,
   Info,
@@ -30,12 +31,15 @@ import {
   languageLabel,
 } from "../components/questions/questionLabels";
 import { ApiError, api } from "../lib/api";
+import type { AgentPromptRequest } from "../lib/agentPrompts";
 import { formatDateTime as formatStandardDateTime } from "../lib/dateFormat";
 import { pushNotification, type NotificationKind } from "../lib/notifications";
 import type { FormQuestionRecord, FormQuestionStatus } from "../lib/types";
 
 export interface QuestionsPageProps {
   refreshSignal: number;
+  agentMode?: boolean;
+  onOpenAgentPrompt?: (request: AgentPromptRequest) => void;
   onSummaryChanged: () => void;
 }
 
@@ -145,6 +149,8 @@ function filterKey(value: string | null | undefined): string {
 
 export function QuestionsPage({
   refreshSignal,
+  agentMode = false,
+  onOpenAgentPrompt,
   onSummaryChanged,
 }: QuestionsPageProps) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("PENDING");
@@ -592,6 +598,24 @@ export function QuestionsPage({
           </div>
 
           <div className="flex items-center gap-2">
+            {agentMode && onOpenAgentPrompt && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenAgentPrompt({
+                    task: "answer_questions",
+                    questionId: selectedItem?.id ?? null,
+                    questionText: selectedItem?.question_text ?? null,
+                    pendingCount: counts.PENDING,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-accent/45 bg-accent-subtle px-3 py-1.5 text-xs font-medium text-accent transition hover:border-accent/70"
+              >
+                <Bot className="h-3.5 w-3.5" />
+                <span>Prompt p/ Agente</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setCreateMode((v) => !v)}

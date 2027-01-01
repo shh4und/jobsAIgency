@@ -38,6 +38,7 @@ import {
 } from "../components/MasterResumeEditor";
 import { PdfViewer } from "../components/PdfViewer";
 import { ApiError, api } from "../lib/api";
+import type { AgentPromptRequest } from "../lib/agentPrompts";
 import { formatDateTime as formatStandardDateTime } from "../lib/dateFormat";
 import { pushNotification } from "../lib/notifications";
 import {
@@ -127,6 +128,8 @@ interface MasterSlotCardProps {
   defaultExtractionModel: string;
   recommendedExtractionModels: RecommendedModelPreset[];
   openingEditor: boolean;
+  agentMode?: boolean;
+  onOpenAgentPrompt?: (request: AgentPromptRequest) => void;
   onOpenEditor: (slotId: MasterResumeSlotId) => Promise<void>;
   onRefreshAll: () => Promise<void>;
 }
@@ -139,6 +142,8 @@ function MasterSlotCard({
   defaultExtractionModel,
   recommendedExtractionModels,
   openingEditor,
+  agentMode = false,
+  onOpenAgentPrompt,
   onOpenEditor,
   onRefreshAll,
 }: MasterSlotCardProps) {
@@ -441,6 +446,13 @@ function MasterSlotCard({
   }, [limits.min_text_chars, onRefreshAll, pasteText, slot.label, slot.slot, slot.title]);
 
   const handleTranslate = useCallback(async () => {
+    if (agentMode && onOpenAgentPrompt) {
+      onOpenAgentPrompt({
+        task: "translate_master",
+        targetSlot: translateTargetSlot,
+      });
+      return;
+    }
     setErrorMessage(null);
     setWarningNotice(null);
     if (
@@ -532,6 +544,15 @@ function MasterSlotCard({
   }, [onRefreshAll, slot.label, slot.slot, slot.title, titleDraft]);
 
   const handleExtractStructured = useCallback(async () => {
+    if (agentMode && onOpenAgentPrompt) {
+      setShowReextractModal(false);
+      onOpenAgentPrompt({
+        task: "extract_master",
+        slot: slot.slot,
+        sourceFilename: slot.source_filename ?? null,
+      });
+      return;
+    }
     setErrorMessage(null);
     setWarningNotice(null);
     setReextractModalError(null);
@@ -1751,7 +1772,17 @@ function MasterSlotCard({
   );
 }
 
-export function MasterResumesPage() {
+export interface MasterResumesPageProps {
+  agentMode?: boolean;
+  onOpenAgentPrompt?: (request: AgentPromptRequest) => void;
+  refreshSignal?: number;
+}
+
+export function MasterResumesPage({
+  agentMode = false,
+  onOpenAgentPrompt,
+  refreshSignal = 0,
+}: MasterResumesPageProps = {}) {
   const [slots, setSlots] = useState<MasterResumeSlot[]>([]);
   const [readyCount, setReadyCount] = useState(0);
   const [needsReviewCount, setNeedsReviewCount] = useState(0);
@@ -1811,7 +1842,7 @@ export function MasterResumesPage() {
 
   useEffect(() => {
     void loadSlots();
-  }, [loadSlots]);
+  }, [loadSlots, refreshSignal]);
 
   const handleOpenEditor = useCallback(async (slotId: MasterResumeSlotId) => {
     setOpeningEditorSlotId(slotId);
@@ -1839,6 +1870,8 @@ export function MasterResumesPage() {
         defaultTemplateSettings={defaultTemplateSettings}
         defaultExtractionModel={defaultExtractionModel}
         recommendedExtractionModels={recommendedExtractionModels}
+        agentMode={agentMode}
+        onOpenAgentPrompt={onOpenAgentPrompt}
         onClose={() => {
           setActiveEditorSlot(null);
           void loadSlots();
@@ -1918,6 +1951,8 @@ export function MasterResumesPage() {
                   defaultExtractionModel={defaultExtractionModel}
                   recommendedExtractionModels={recommendedExtractionModels}
                   openingEditor={openingEditorSlotId === slot.slot}
+                  agentMode={agentMode}
+                  onOpenAgentPrompt={onOpenAgentPrompt}
                   onOpenEditor={handleOpenEditor}
                   onRefreshAll={loadSlots}
                 />

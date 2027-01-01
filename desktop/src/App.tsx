@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AgentPromptDialog } from "./components/AgentPromptDialog";
 import { LiveLogDrawer, type LiveLogEntry } from "./components/LiveLogDrawer";
 import { Sidebar, type NavView } from "./components/Sidebar";
 import { ToastStack } from "./components/ToastStack";
 import { TopBar } from "./components/TopBar";
+import {
+  hasAiPipelineStep,
+  type AgentPromptRequest,
+} from "./lib/agentPrompts";
 import { ApiError, api } from "./lib/api";
 import { useAppearance } from "./lib/appearance";
 import {
@@ -145,6 +150,7 @@ function serverEventToLogEntry(
         message: `${event.payload.count} vaga(s) em CV Pronto/HITL expiram nas próximas ${event.payload.within_hours}h.`,
       };
     case "db_updated":
+    case "settings_updated":
       return null;
   }
 }
@@ -176,6 +182,9 @@ export default function App() {
   const [cancellingPipeline, setCancellingPipeline] = useState(false);
 
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [agentMode, setAgentMode] = useState(false);
+  const [agentPromptRequest, setAgentPromptRequest] =
+    useState<AgentPromptRequest | null>(null);
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [profileDirty, setProfileDirty] = useState(false);
   const [pendingNav, setPendingNav] = useState<{
@@ -206,15 +215,27 @@ export default function App() {
   }, []);
 
   const refreshCoreData = useCallback(async () => {
-    const [summaryResult, pipelineResult] = await Promise.allSettled([
-      api.getSummary(),
-      api.getPipelineStatus(),
-    ]);
+    const [summaryResult, pipelineResult, settingsResult] =
+      await Promise.allSettled([
+        api.getSummary(),
+        api.getPipelineStatus(),
+        typeof api.getSettings === "function"
+          ? api.getSettings()
+          : Promise.resolve(null),
+      ]);
     if (summaryResult.status === "fulfilled") {
       setSummary(summaryResult.value);
     }
     if (pipelineResult.status === "fulfilled") {
       setPipeline(pipelineResult.value);
+    }
+    if (settingsResult.status === "fulfilled" && settingsResult.value) {
+      setAgentMode(
+        Boolean(
+          settingsResult.value.agent_mode ||
+            settingsResult.value.LLM_PROVIDER === "agent",
+        ),
+      );
     }
     if (inTauri) {
       const status = await getBackendStatus().catch(() => null);
@@ -257,6 +278,9 @@ export default function App() {
       if (message.type === "hello") {
         setSummary((prev) => mergeSummary(prev, message.payload.summary));
         setPipeline(message.payload.pipeline);
+        if (typeof message.payload.agent_mode === "boolean") {
+          setAgentMode(message.payload.agent_mode);
+        }
         setLoadingInitial(false);
 
         if (message.payload.summary?.max_daily_applications === undefined) {
@@ -316,6 +340,14 @@ export default function App() {
             setSummary((prev) => mergeSummary(prev, message.payload.summary));
           }
           setRefreshSignal((n) => n + 1);
+          break;
+        }
+        case "settings_updated": {
+          if (typeof message.payload?.agent_mode === "boolean") {
+            setAgentMode(message.payload.agent_mode);
+          } else if (message.payload?.LLM_PROVIDER) {
+            setAgentMode(message.payload.LLM_PROVIDER === "agent");
+          }
           break;
         }
         case "task_started": {
@@ -548,6 +580,37 @@ export default function App() {
 
   const handleRunStep = useCallback(
     async (request: PipelineRunRequest) => {
+      if (agentMode && hasAiPipelineStep(request.step, request.steps)) {
+        const steps = request.steps ?? (request.step ? [request.step] : []);
+        const onlyStep = steps.length === 1 ? steps[0] : null;
+        if (onlyStep === "triage") {
+          setAgentPromptRequest(
+            request.job_id
+              ? { task: "triage_job", jobId: request.job_id }
+              : { task: "triage_batch", maxJobs: request.max_jobs ?? null },
+          );
+        } else if (onlyStep === "build-cv") {
+          setAgentPromptRequest(
+            request.job_id
+              ? { task: "tailor_job", jobId: request.job_id }
+              : { task: "tailor_batch", maxJobs: request.max_jobs ?? null },
+          );
+        } else if (onlyStep === "apply") {
+          setAgentPromptRequest({
+            task: "apply_assist",
+            jobId: request.job_id ?? null,
+          });
+        } else {
+          setAgentPromptRequest({
+            task: "pipeline_agent",
+            jobId: request.job_id ?? null,
+            maxJobs: request.max_jobs ?? null,
+            steps: request.steps,
+          });
+        }
+        return;
+      }
+
       const task = await api.runPipelineStep(request);
       setPipeline((prev) => ({
         running: true,
@@ -572,7 +635,7 @@ export default function App() {
         { recordInHistory: false },
       );
     },
-    [],
+    [agentMode],
   );
 
   const handleCancelPipeline = useCallback(async () => {
@@ -765,6 +828,28 @@ export default function App() {
 
   const { prefs: appearance, toggleSidebar } = useAppearance();
 
+  // Auto-refresh when returning to the window while Coding Agent mode is active
+  useEffect(() => {
+    if (!agentMode) return;
+    let lastRefresh = 0;
+    const triggerRefresh = () => {
+      const now = Date.now();
+      if (now - lastRefresh < 1500) return;
+      lastRefresh = now;
+      void refreshCoreData();
+      setRefreshSignal((n) => n + 1);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") triggerRefresh();
+    };
+    window.addEventListener("focus", triggerRefresh);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", triggerRefresh);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [agentMode, refreshCoreData]);
+
   // Automatically collapse LiveLogDrawer when navigating to SessionsPage (avoids stacked log consoles)
   useEffect(() => {
     if (activeView === "sessions") {
@@ -821,12 +906,14 @@ export default function App() {
           activeView={activeView}
           pipeline={pipeline}
           cancellingPipeline={cancellingPipeline}
+          agentMode={agentMode}
           onCancelPipeline={() => void handleCancelPipeline()}
           onOpenSession={handleNavigateToSession}
           onNavigateNotificationAction={handleNavigateNotificationAction}
           onOpenNotificationSettings={() =>
             handleNavigateToSettings("notifications")
           }
+          onOpenAgentSettings={() => handleNavigateToSettings("accounts")}
         />
 
         {/* Main view viewport */}
@@ -836,6 +923,8 @@ export default function App() {
               summary={summary}
               pipeline={pipeline}
               loading={loadingInitial}
+              agentMode={agentMode}
+              onOpenAgentSettings={() => handleNavigateToSettings("accounts")}
               onNavigateToJobs={handleNavigateToJobs}
               onNavigateToHitl={() => setActiveView("hitl")}
               onNavigateToSession={handleNavigateToSession}
@@ -850,6 +939,8 @@ export default function App() {
               initialStatus={jobsInitialStatus}
               summary={summary}
               refreshSignal={refreshSignal}
+              agentMode={agentMode}
+              onOpenAgentPrompt={setAgentPromptRequest}
               onLaunchBrowser={(url) => handleLaunchBrowser(url)}
               onSummaryChanged={handleSummaryChanged}
               onRunStep={handleRunStep}
@@ -861,6 +952,8 @@ export default function App() {
             <HitlReviewPage
               refreshSignal={refreshSignal}
               pipelineRunning={Boolean(pipeline?.running)}
+              agentMode={agentMode}
+              onOpenAgentPrompt={setAgentPromptRequest}
               onLaunchBrowser={(url) => handleLaunchBrowser(url)}
               onRunApplyRetryHitl={handleRunApplyRetryHitl}
               onSummaryChanged={handleSummaryChanged}
@@ -870,6 +963,8 @@ export default function App() {
           {activeView === "questions" && (
             <QuestionsPage
               refreshSignal={refreshSignal}
+              agentMode={agentMode}
+              onOpenAgentPrompt={setAgentPromptRequest}
               onSummaryChanged={handleSummaryChanged}
             />
           )}
@@ -885,10 +980,21 @@ export default function App() {
             />
           )}
 
-          {activeView === "master-resumes" && <MasterResumesPage />}
+          {activeView === "master-resumes" && (
+            <MasterResumesPage
+              agentMode={agentMode}
+              onOpenAgentPrompt={setAgentPromptRequest}
+              refreshSignal={refreshSignal}
+            />
+          )}
 
           {activeView === "profile" && (
-            <ProfilePage onDirtyChange={setProfileDirty} />
+            <ProfilePage
+              agentMode={agentMode}
+              onOpenAgentPrompt={setAgentPromptRequest}
+              refreshSignal={refreshSignal}
+              onDirtyChange={setProfileDirty}
+            />
           )}
 
           {activeView === "settings" && (
@@ -897,8 +1003,14 @@ export default function App() {
               onLaunchBrowser={(url: string) => handleLaunchBrowser(url)}
               onNavigateToProfile={() => handleSelectView("profile")}
               onDirtyChange={setSettingsDirty}
+              onAgentModeChange={setAgentMode}
             />
           )}
+
+          <AgentPromptDialog
+            request={agentPromptRequest}
+            onClose={() => setAgentPromptRequest(null)}
+          />
 
           {pendingNav && (
             <div

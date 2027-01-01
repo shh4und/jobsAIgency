@@ -28,6 +28,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { ApiError, api } from "../lib/api";
+import type { AgentPromptRequest } from "../lib/agentPrompts";
 import { formatDateTime } from "../lib/dateFormat";
 import { pushNotification } from "../lib/notifications";
 import type {
@@ -46,6 +47,8 @@ export interface JobCareerKitPanelProps {
   company?: string | null;
   mode?: CareerKitMode;
   enabled?: boolean;
+  agentMode?: boolean;
+  onOpenAgentPrompt?: (request: AgentPromptRequest) => void;
   onDirtyChange?: (isDirty: boolean) => void;
   onPopoverOpenChange?: (open: boolean) => void;
   onRenderCoverLetterPdfLocal?: (params: {
@@ -411,6 +414,8 @@ export function JobCareerKitPanel({
   company,
   mode = "combined",
   enabled = true,
+  agentMode = false,
+  onOpenAgentPrompt,
   onDirtyChange,
   onPopoverOpenChange,
   onRenderCoverLetterPdfLocal,
@@ -572,12 +577,35 @@ export function JobCareerKitPanel({
   }, [jobId, effectiveClModel, clLang, clInstructions, hydrateFromKit]);
 
   const handleGenerateCoverLetterClick = useCallback(() => {
+    if (agentMode && onOpenAgentPrompt) {
+      onOpenAgentPrompt({
+        task: "cover_letter",
+        jobId,
+        jobTitle: jobTitle ?? kit?.job_title ?? null,
+        company: company ?? kit?.company ?? null,
+        language: clLang,
+        customInstructions: clInstructions.trim() || null,
+      });
+      return;
+    }
     if (isClDirty) {
       setConfirmRegenCl(true);
       return;
     }
     void runGenerateCoverLetter();
-  }, [isClDirty, runGenerateCoverLetter]);
+  }, [
+    agentMode,
+    onOpenAgentPrompt,
+    jobId,
+    jobTitle,
+    company,
+    kit?.job_title,
+    kit?.company,
+    clLang,
+    clInstructions,
+    isClDirty,
+    runGenerateCoverLetter,
+  ]);
 
   const handleSaveCoverLetter = useCallback(async () => {
     setSavingCl(true);
@@ -681,6 +709,16 @@ export function JobCareerKitPanel({
   }, [clDraft, kit, onRenderCoverLetterPdfLocal, jobId, company]);
 
   const handleGenerateInterviewPrep = useCallback(async () => {
+    if (agentMode && onOpenAgentPrompt) {
+      onOpenAgentPrompt({
+        task: "interview_prep",
+        jobId,
+        jobTitle: jobTitle ?? kit?.job_title ?? null,
+        company: company ?? kit?.company ?? null,
+        language: ipLang,
+      });
+      return;
+    }
     setGeneratingIp(true);
     try {
       const updated = await api.generateJobInterviewPrep(jobId, {
