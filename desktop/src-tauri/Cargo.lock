@@ -2625,7 +2625,7 @@ dependencies = [
 
 [[package]]
 name = "job-agent-desktop"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
